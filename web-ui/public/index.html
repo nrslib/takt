@@ -148,6 +148,7 @@
                   <select id="project" name="project" required></select>
                   <button id="directory-picker-button" class="secondary-button" type="button" disabled data-i18n="app.add">追加</button>
                 </div>
+                <button id="open-project-summaries" class="secondary-button" type="button" data-i18n="app.summaryTitle">成果のまとめ</button>
                 <p id="project-help" data-i18n="app.directoryHelp">登録済みの実行先を選ぶか、新しいディレクトリを追加します。</p>
               </div>
 
@@ -201,6 +202,10 @@
               ></textarea>
               <button id="chat-send-button" type="submit" aria-label="メッセージを送信" title="⌘ Enterで送信" data-i18n-aria-label="app.sendMessage" data-i18n-title="app.sendShortcut">↑</button>
             </div>
+            <div class="chat-voice-controls">
+              <button id="chat-voice-button" type="button" aria-label="音声入力を開始" aria-pressed="false" hidden>音声入力を開始</button>
+              <span id="chat-voice-status" role="status"></span>
+            </div>
             <div class="chat-command-row">
               <button id="chat-setup-button" class="chat-command-button" type="button" data-i18n="app.setup">/setup</button>
               <button id="chat-go-button" class="chat-command-button" type="button" data-i18n="app.go">/go</button>
@@ -211,6 +216,20 @@
         </section>
       </aside>
     </main>
+
+    <dialog id="project-summaries" class="directory-dialog" aria-labelledby="project-summaries-title">
+      <div class="directory-dialog-header">
+        <h2 id="project-summaries-title" data-i18n="app.summaryTitle">成果のまとめ</h2>
+        <form method="dialog">
+          <button class="secondary-button" data-i18n="app.close">閉じる</button>
+        </form>
+      </div>
+      <p id="project-summaries-status" class="form-message" role="status"></p>
+      <ul id="project-summaries-list"></ul>
+      <button id="project-summaries-more" class="secondary-button" type="button" data-i18n="app.summaryMore" hidden>さらに表示</button>
+      <p id="project-summary-status" class="form-message" role="status"></p>
+      <iframe id="project-summary-page" title="成果のまとめ" data-i18n-title="app.summaryTitle" sandbox="" width="100%" height="440" hidden></iframe>
+    </dialog>
 
     <dialog id="directory-dialog" class="directory-dialog" aria-labelledby="directory-dialog-title">
       <div class="directory-dialog-header">

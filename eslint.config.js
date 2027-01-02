@@ -97,6 +97,10 @@ export default tseslint.config(
       parserOptions: { projectService: false },
     },
   },
+  {
+    files: ['web-ui/public/speech-input.js'],
+    languageOptions: { parserOptions: { projectService: false } },
+  },
   ...daemonOverrides,
   {
     files: ['src/**/*.{ts,tsx}'],

@@ -96,7 +96,16 @@ Pi's exception handler does not add update advice. If you are using an older SDK
 
 ## Manager
 
-In the manager TUI, `Ctrl+R` opens inquiries and `Ctrl+G` opens ongoing goals. Both keys work while manager is processing. Type `/make-goal` in the input box and press `Enter` to create a goal proposal from the current conversation. Even when a proposal is already displayed, this only regenerates it; it does not register the goal. Use `↑↓` to choose **Register goal** or **Return to conversation without registering**, then press `Enter`. The default returns to the conversation and dismisses the proposal. Select **Register goal** to register it. Insufficient material is reported so you can continue the conversation. Typing `/` in the input box shows `/make-goal` as a completion candidate; press `Tab` to accept it. Send `/clear` to start the conversation over: manager's AI begins a new session and earlier messages are no longer shown, while goals and proposals stay as they are. Input starting with `/` other than `/make-goal`, `/verify`, and `/clear` is sent to manager as a regular message. See [Managing goals](./goal-management.md) for menu operations.
+In the manager TUI, `Ctrl+R` opens inquiries and `Ctrl+G` opens ongoing goals. Both keys work while manager is processing.
+
+Enter one of the following commands in the input box and press `Enter` to request proposals from the current conversation. The comment is optional for both commands.
+
+- `/make-goal [comment]` creates or updates one proposal. The comment applies to that proposal.
+- `/make-goals [comment]` creates a batch of new proposals. Manager follows the comment if provided, or creates proposals for all items agreed on in the conversation if you omit it.
+
+In earlier versions, Director treated `/make-goal` with a comment as a batch request. Manager recognized only the exact `/make-goal` command without a comment and treated the form with a comment as an ordinary message. Use `/make-goals` to request a batch now. Each new proposal awaits individual approval before it is registered as a goal. If there is insufficient material, manager tells you so you can continue the conversation. Typing `/` in the input box offers `/make-goal`, `/make-goals`, `/verify`, and `/clear` as completion candidates. Press `Tab` to accept the selected candidate.
+
+Send `/clear` to start the conversation over. Manager's AI begins a new session and stops displaying earlier messages. Goals and proposals are kept. Input starting with `/` that does not match one of these commands is sent to manager as a regular message. Ordinary consultation does not create new proposals. See [Managing goals](./goal-management.md) for menu operations.
 
 Opening manager starts the daemon if needed and waits until it is ready. The TUI sends conversation requests to the daemon and displays results. Accepted turns continue after the TUI closes. Reopening for the same repository or workspace, or opening a second TUI for that assignment, connects to the same conversation and restores any summary awaiting approval. Previous messages, completed tool history, and replies are also shown again in the conversation log, in that order for each turn (Thinking and text shown between tool calls are not). See [Managing goals](./goal-management.md) for message acceptance and waiting, storage, and interruption after a daemon restart.
 
@@ -157,6 +166,8 @@ Messages sent through `takt_tell_manager` are saved even while manager is busy. 
 ## Web UI startup and execution records
 
 Run `takt ui` to start the local Web UI on `http://127.0.0.1:20525`, or pass `--port`. If an instance for the same `TAKT_CONFIG_DIR` is already running, the command prints its actual URL and PID without starting another process. Use `takt ui stop` for a graceful stop and `takt ui restart [--port <number>]` to stop and start it again.
+
+The Web UI server records stop requests, received `SIGINT`, `SIGTERM`, and `SIGHUP` signals, and uncaught exceptions including fatal unhandled promise rejections in `$TAKT_CONFIG_DIR/logs/web-ui-exit.jsonl` (default `~/.takt/logs/web-ui-exit.jsonl`). Each line contains the time, PID, and reason, with a built-in exception type and a known system error code where available. An immediate termination such as `SIGKILL` or a write failure can leave no record.
 
 Director connects to the daemon running under the same `TAKT_CONFIG_DIR`. Its first connection starts a resident daemon if none is running. The daemon runs independently of the Web UI. Use `takt daemon stop` to stop it.
 

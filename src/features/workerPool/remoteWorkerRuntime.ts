@@ -1,13 +1,15 @@
+import { getProjectConfigDir } from '../../infra/config/project/projectConfigPaths.js';
 import type { InspectedWorker } from '../../core/worker-pool/inspection.js';
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod/v4';
 import { WORKER_FRAME_MAX_BYTES, WORKER_LEASE_MS, WORKER_PROTOCOL_VERSION, RemoteAssignmentSchema, WorkerRejectedError,
-  executionIdentity, sameExecution, type RemoteAssignment, type RemoteTaskRecord,
+  executionIdentity, sameExecution, type RemoteAssignment, type RemoteExecutionIdentity, type RemoteTaskRecord,
   type WorkerConnectionSink, type WorkerRegistration, type WorkerRequest,
   type RemoteProjectRequest, type RemoteProjectReply } from '../../core/worker-pool/remoteProtocol.js';
 import { WorkerRegistry, WORKER_PULL_RESPONSES_DIRECTORY } from '../../infra/worker-pool/workerRegistry.js';
 import { readPrivateFile, writePrivateFile } from '../../infra/daemon/privateFile.js';
+import type { MeasureSaveWrite } from '../../infra/daemon/lock.js';
 import type { TaskDispatcher } from '../daemon/taskDispatcher.js';
 import type { RemoteCredentialsConfig } from '../../core/models/daemon-config-schema.js';
 import { resolveRemoteCredentials } from './remoteCredentials.js';
@@ -85,6 +87,17 @@ export class RemoteWorkerRuntime {
       && !this.input.dispatcher.hasProjectSnapshot(projectId);
   }
 
+  private requireCredentialAssignment(assignment: RemoteExecutionIdentity, sink: WorkerConnectionSink): RemoteTaskRecord {
+    if (this.closed || this.connections.get(assignment.workerId)?.sink !== sink) {
+      throw new WorkerRejectedError('Worker connection is no longer current');
+    }
+    const record = this.records.find((record) => record.status === 'running' && sameExecution(record.assignment, assignment)
+      && this.input.dispatcher.hasProjectSnapshot(record.assignment.projectId)
+      && record.assignment.leaseExpiresAt > this.input.now());
+    if (record === undefined) throw new WorkerRejectedError('Remote credential assignment is no longer valid');
+    return record;
+  }
+
   private observeProjects(): RemoteTaskRecord[] {
     const snapshots = this.input.dispatcher.remoteSnapshots();
     const canReconcile = snapshots.every(({ projectId, kind }) => kind === 'observed'
@@ -151,9 +164,9 @@ export class RemoteWorkerRuntime {
     for (const [key, pending] of this.pending) {
       const connection = this.connections.get(pending.request.workerId);
       if (connection?.sink !== pending.sink) { this.pending.delete(key); continue; }
-      const failure = await this.registry.authorize(connection.token, async (registration) => {
+      const failure = await this.registry.authorize(connection.token, async (registration, measureWrite) => {
         try {
-          await this.answerPull(pending.request, registration, pending.sink);
+          await this.answerPull(pending.request, registration, pending.sink, measureWrite);
           return undefined;
         } catch (error) { return { error }; }
       }).catch((error: unknown) => {
@@ -194,7 +207,7 @@ export class RemoteWorkerRuntime {
     return this.serialize(async () => {
       if (this.closed) throw new WorkerRejectedError('Daemon worker listener is stopping');
       if (request.kind !== 'execution' || request.command.kind === 'credentials') await this.refresh();
-      await this.registry.authorize(token, async (registration) => {
+      await this.registry.authorize(token, async (registration, measureWrite) => {
         if (registration.name !== request.workerId || registration.registrationGeneration !== request.registrationGeneration) {
           throw new WorkerRejectedError('Worker registration does not match the connection');
         }
@@ -221,7 +234,7 @@ export class RemoteWorkerRuntime {
         const envelope = this.envelope(request, request.requestId);
         if (request.kind === 'pull') {
           this.pending.set(responseKey(request), { request, sink });
-          await this.answerPull(request, registration, sink);
+          await this.answerPull(request, registration, sink, measureWrite);
         } else if (request.kind === 'heartbeat') {
           const stop = [];
           for (const active of request.active) {
@@ -256,19 +269,22 @@ export class RemoteWorkerRuntime {
             return;
           }
           if (request.command.kind === 'credentials') {
-            const record = this.records.find((record) => record.status === 'running' && sameExecution(record.assignment, request.assignment)
-              && this.input.dispatcher.hasProjectSnapshot(record.assignment.projectId)
-              && record.assignment.leaseExpiresAt > this.input.now());
-            if (record === undefined) throw new WorkerRejectedError('Remote credential assignment is no longer valid');
+            const record = this.requireCredentialAssignment(request.assignment, sink);
+            let environment: Record<string, string> = {};
+            let resolutionError: string | undefined;
             try {
-              const environment = resolveRemoteCredentials(this.input.credentials, process.env);
-              if (Object.values(environment).some((value) => value.includes(token))) throw new Error('Worker connection token cannot be used as a task credential');
-              sink.send({ ...envelope, kind: 'execution', response: { kind: 'credentials',
-                environment } });
+              const resolved = await resolveRemoteCredentials(this.input.credentials, process.env, {
+                global: this.input.directory,
+                project: getProjectConfigDir(record.assignment.projectId),
+              });
+              if (Object.values(resolved).some((value) => value.includes(token))) throw new Error('Worker connection token cannot be used as a task credential');
+              environment = resolved;
             } catch (error) {
-              sink.send({ ...envelope, kind: 'execution', response: { kind: 'credentials', environment: {},
-                error: error instanceof Error ? error.message : 'Remote credential resolution failed' } });
+              resolutionError = error instanceof Error ? error.message : 'Remote credential resolution failed';
             }
+            this.requireCredentialAssignment(request.assignment, sink);
+            sink.send({ ...envelope, kind: 'execution', response: { kind: 'credentials', environment,
+              ...(resolutionError === undefined ? {} : { error: resolutionError }) } });
             return;
           }
           const result = await this.project(request.assignment.projectId, { kind: 'execution', assignment: request.assignment,
@@ -299,8 +315,9 @@ export class RemoteWorkerRuntime {
     });
   }
 
-  private async answerPull(request: Extract<WorkerRequest, { kind: 'pull' }>, registration: WorkerRegistration, sink: WorkerConnectionSink): Promise<void> {
-    const assignment = await this.pull(request, registration);
+  private async answerPull(request: Extract<WorkerRequest, { kind: 'pull' }>, registration: WorkerRegistration, sink: WorkerConnectionSink,
+    measureWrite: MeasureSaveWrite): Promise<void> {
+    const assignment = await this.pull(request, registration, measureWrite);
     if (assignment === undefined) return;
     this.pending.delete(responseKey(request));
     const envelope = this.envelope(request, request.requestId);
@@ -321,7 +338,8 @@ export class RemoteWorkerRuntime {
     return result.record.assignment;
   }
 
-  private async pull(request: Extract<WorkerRequest, { kind: 'pull' }>, registration: WorkerRegistration): Promise<RemoteAssignment | null | undefined> {
+  private async pull(request: Extract<WorkerRequest, { kind: 'pull' }>, registration: WorkerRegistration,
+    measureWrite: MeasureSaveWrite): Promise<RemoteAssignment | null | undefined> {
     const key = responseKey(request);
     const path = join(this.responseDirectory, request.registrationGeneration, `${createHash('sha256').update(key).digest('hex')}.json`);
     const bytes = await readPrivateFile(path, WORKER_FRAME_MAX_BYTES);
@@ -350,7 +368,8 @@ export class RemoteWorkerRuntime {
     }
     const response: SavedResponse = { workerId: request.workerId, registrationGeneration: request.registrationGeneration,
       requestId: request.requestId, assignment };
-    await writePrivateFile(path, JSON.stringify(response));
+    const content = JSON.stringify(response);
+    await measureWrite(() => writePrivateFile(path, content));
     return assignment;
   }
 

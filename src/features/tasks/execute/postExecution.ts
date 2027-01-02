@@ -5,10 +5,18 @@
  * instructBranch (takt list).
  */
 
+import type { PullRequestContext } from '../../../core/workflow/pr-context.js';
+import { PR_STATUS_TIMEOUT_MS } from '../../../core/workflow/system/pr-execution-context.js';
+import { resolveConfigValue } from '../../../infra/config/index.js';
+import { observeRemoteHeadBeforePush } from '../../../infra/goals/git-command.js';
 import { autoCommitAndPush } from '../../../infra/task/index.js';
+import { runGitCommandAbortable } from '../../../infra/task/clone-exec.js';
 import { pushBranch } from '../../../infra/task/git.js';
+import { GIT_TRACE2_DISABLED } from '../../../infra/task/git-environment-settings.js';
 import { info, error, success } from '../../../shared/ui/index.js';
 import { createLogger, getErrorMessage } from '../../../shared/utils/index.js';
+import { buildChildProcessEnv } from '../../../shared/utils/child-process-env.js';
+import { toLocalBranchRef } from '../../../shared/utils/gitBranchValidation.js';
 import {
   buildPrBody,
   buildTaktManagedPrOptions,
@@ -17,6 +25,10 @@ import {
   stripTaktManagedPrMarker,
 } from '../../../infra/git/index.js';
 import type { ExistingPr, Issue, CreatePrResult, GitProvider } from '../../../infra/git/index.js';
+import { observeExistingPrSummary, prSummaryUpdateOptions, savePublishedPrSummary,
+  type PrSummaryObservation } from '../../../infra/pr-summary/service.js';
+import type { RunSummarySource } from '../../../infra/pr-summary/evidence.js';
+import { verifySummaryPrTarget } from '../../../infra/pr-summary/target.js';
 import type { ExecuteTaskOptions, WorkflowExecutionEventSink } from './types.js';
 import { readPrivateFileState, writePrivateFile } from '../../../shared/utils/private-file.js';
 import { prepareLoopAnalysisReportForPublication } from './loopAnalysisReportPublication.js';
@@ -44,10 +56,12 @@ export interface PostExecutionOptions {
   shouldCreatePr: boolean;
   managedPr?: boolean;
   shouldPublishBranchToOrigin?: boolean;
+  prContext?: PullRequestContext;
   draftPr: boolean;
   workflowIdentifier?: string;
   issues?: Issue[];
   orderContent?: string;
+  summaryRun?: RunSummarySource;
   repo?: string;
   outputMode?: ExecuteTaskOptions['outputMode'];
   eventSink?: WorkflowExecutionEventSink;
@@ -99,6 +113,36 @@ export async function commentLoopAnalysisReportOnPr(
   return existingPr;
 }
 
+async function observePrReviewOrigin(options: PostExecutionOptions): Promise<PrSummaryObservation | undefined> {
+  const { projectCwd, prContext, branch, abortSignal } = options;
+  if (prContext === undefined || branch !== prContext.headBranch) return;
+  try {
+    if (abortSignal?.aborted || resolveConfigValue(projectCwd, 'prSummary')?.enabled === false) return;
+    const provider = options.gitProvider ?? getGitProvider();
+    if (provider.fetchPrDetails === undefined) return;
+    const deadline = AbortSignal.timeout(PR_STATUS_TIMEOUT_MS);
+    const signal = abortSignal === undefined ? deadline : AbortSignal.any([abortSignal, deadline]);
+    const details = await provider.fetchPrDetails(prContext.prNumber, projectCwd, signal);
+    if (details.prUrl === undefined || details.number !== prContext.prNumber
+      || details.headBranch !== branch || details.baseBranch !== prContext.baseBranch) return;
+    const target = verifySummaryPrTarget(projectCwd, details.prUrl, { number: prContext.prNumber });
+    const env = { ...buildChildProcessEnv(), ...GIT_TRACE2_DISABLED, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '', GCM_INTERACTIVE: '0' };
+    const { stdout } = await runGitCommandAbortable(projectCwd, ['remote', 'get-url', '--push', '--all', 'origin'], signal, env);
+    const pushUrls = stdout.trimEnd().split(/\r?\n/u);
+    if (pushUrls.length !== details.headRepositoryPushUrls.length
+      || pushUrls.some((url, index) => url !== details.headRepositoryPushUrls[index])) return;
+
+    const head = await observeRemoteHeadBeforePush(projectCwd, pushUrls, toLocalBranchRef(branch), { signal, env });
+    if (head === undefined) return;
+    return { url: target.url, number: target.number, head, headBranch: branch, baseBranch: details.baseBranch };
+  } catch (cause) {
+    log.warn('Could not observe the PR review branch before publication', {
+      kind: cause instanceof Error ? cause.name : 'UnknownError',
+    });
+    return undefined;
+  }
+}
+
 /**
  * Auto-commit, push, and optionally create a PR after successful task execution.
  */
@@ -132,7 +176,17 @@ export async function postExecutionFlow(options: PostExecutionOptions): Promise<
     return { taskFailed: true, taskError: LOCAL_PUSH_FAILURE_MESSAGE };
   }
 
-  if (commitResult.publishedHead && branch && (shouldPublishBranchToOrigin === true || shouldCreatePr)) {
+  const head = commitResult.publishedHead;
+  if (head && branch && (shouldPublishBranchToOrigin === true || shouldCreatePr)) {
+    let previousSummary: PrSummaryObservation | undefined;
+    if (options.goalId === undefined) {
+      if (!shouldCreatePr) {
+        previousSummary = await observePrReviewOrigin(options);
+      } else if (options.summaryRun !== undefined) {
+        previousSummary = await observeExistingPrSummary(projectCwd, () => (options.gitProvider ?? getGitProvider()).findExistingPr(branch, projectCwd),
+          { headBranch: branch, baseBranch: options.baseBranch, signal: abortSignal });
+      }
+    }
     abortSignal?.throwIfAborted();
     try {
       pushBranch(projectCwd, branch);
@@ -159,16 +213,27 @@ export async function postExecutionFlow(options: PostExecutionOptions): Promise<
       }
       return { prFailed: true, prError: pushFailureMessage };
     }
-  }
-
-  if (commitResult.publishedHead && branch && shouldCreatePr) {
-    return publishTaskPullRequest({ ...options, branch });
+    if (shouldCreatePr) {
+      return publishTaskPullRequest({ ...options, branch, summaryCommit: {
+        executionDirectory: execCwd, head, previousSummary,
+      } });
+    }
+    if (previousSummary !== undefined && previousSummary.head !== head) {
+      await savePublishedPrSummary({
+        cwd: projectCwd, executionDirectory: execCwd, url: previousSummary.url, selection: { number: previousSummary.number },
+        head, run: options.summaryRun, signal: abortSignal,
+        ...prSummaryUpdateOptions(previousSummary, previousSummary, head),
+      });
+    }
   }
 
   return {};
 }
 
-type PullRequestPublicationOptions = Omit<PostExecutionOptions, 'execCwd' | 'shouldCreatePr' | 'shouldPublishBranchToOrigin'> & { branch: string };
+type PullRequestPublicationOptions = Omit<PostExecutionOptions, 'execCwd' | 'shouldCreatePr' | 'shouldPublishBranchToOrigin' | 'prContext'> & {
+  branch: string;
+  summaryCommit?: { executionDirectory: string; head: string; previousSummary?: PrSummaryObservation };
+};
 
 /** Publish PR metadata after the caller has committed and pushed the branch. */
 export async function publishTaskPullRequest(options: PullRequestPublicationOptions): Promise<PostExecutionResult> {
@@ -186,10 +251,18 @@ export async function publishTaskPullRequest(options: PullRequestPublicationOpti
   const resolvedGitProvider = gitProvider ?? getGitProvider();
   const report = workflowIdentifier ? `Workflow \`${workflowIdentifier}\` completed successfully.` : 'Task completed successfully.';
   const existingPr = resolvedGitProvider.findExistingPr(branch, projectCwd);
+  const summarize = async (url: string, selection: { number?: number; repo?: string }, existing?: ExistingPr) => {
+    if (options.summaryCommit === undefined || options.summaryRun === undefined || options.goalId !== undefined) return;
+    const { executionDirectory, head, previousSummary } = options.summaryCommit;
+    const update = existing === undefined ? {} : prSummaryUpdateOptions(previousSummary, existing, head);
+    await savePublishedPrSummary({ cwd: projectCwd, executionDirectory,
+      url, selection, head, headBranch: branch, baseBranch, run: options.summaryRun, signal: abortSignal, ...update });
+  };
   const prBody = stripTaktManagedPrMarker(buildPrBody(issues, report, orderContent));
   if (existingPr) {
     abortSignal?.throwIfAborted();
     const commentResult = resolvedGitProvider.commentOnPr(existingPr.number, prBody, projectCwd);
+    await summarize(existingPr.url, { number: existingPr.number }, existingPr);
     if (commentResult.success) {
       if (emitStatusLog) {
         success(`PR updated with comment: ${existingPr.url}`);
@@ -231,6 +304,7 @@ export async function publishTaskPullRequest(options: PullRequestPublicationOpti
         success(`PR created: ${prResult.url}`);
       }
       if (prResult.url && options.goalId === undefined) {
+        await summarize(prResult.url, { repo });
         await runLinkedCacciaSafely(projectCwd, prResult.url, options.workflowHasCaccia, abortSignal, display);
         await runLinkedMergeSafely(projectCwd, prResult.url, abortSignal, display, options.parentTaskName);
       }

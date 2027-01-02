@@ -32,6 +32,10 @@ export type PrivateFileReadSnapshot =
   | { readonly state: Extract<PrivateFileState, { exists: false }> }
   | { readonly state: Extract<PrivateFileState, { exists: true }>; readonly content: Buffer };
 type PublicationGuardResult = boolean | { publish: boolean; content: string | Buffer };
+interface PrivateFilePublication {
+  beforePublish(): void;
+  afterPublish(): void;
+}
 
 export function ensurePrivateDirectory(path: string): void {
   const absolute = resolve(path);
@@ -103,7 +107,7 @@ function withCleanup(action: () => void, cleanup: () => void): void {
 }
 
 function writeAtomic(path: string, initialContent: string | Buffer, mode: number, rejectExisting: boolean,
-  guard?: () => PublicationGuardResult, expected?: PrivateFileState): { published: boolean; stat?: Stats } {
+  guard?: () => PublicationGuardResult, expected?: PrivateFileState, publication?: PrivateFilePublication): { published: boolean; stat?: Stats } {
   const absolute = resolve(path);
   const original = fileStat(absolute);
   if (expected !== undefined) assertExpected(absolute, expected);
@@ -143,6 +147,7 @@ function writeAtomic(path: string, initialContent: string | Buffer, mode: number
     }
     const temporaryStat = fileStat(temporary);
     if (temporaryStat === undefined || !hasMatchingIdentity(stat, temporaryStat)) throw new PrivateArtifactPublicationConflictError(`Temporary private file changed: ${temporary}`);
+    publication?.beforePublish();
     if (rejectExisting) {
       try { linkSync(temporary, absolute); } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new PrivateArtifactPublicationConflictError(`Private artifact file already exists: ${absolute}`, { cause: error });
@@ -159,6 +164,7 @@ function writeAtomic(path: string, initialContent: string | Buffer, mode: number
       }
     }
     published = true;
+    publication?.afterPublish();
   }, () => {
     if (created) {
       try { unlinkSync(temporary); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
@@ -174,8 +180,12 @@ export function appendPrivateFile(path: string, content: string): void {
   finally { closeSync(descriptor); }
 }
 
-export function writePrivateFile(path: string, content: string): void { writePrivateFileWithMode(path, content, 0o600); }
-export function writePrivateFileWithMode(path: string, content: string | Buffer, mode: number): void { writeAtomic(path, content, mode, false); }
+export function writePrivateFile(path: string, content: string, publication?: PrivateFilePublication): void {
+  writeAtomic(path, content, 0o600, false, undefined, undefined, publication);
+}
+export function writePrivateFileWithMode(path: string, content: string | Buffer, mode: number, publication?: PrivateFilePublication): void {
+  writeAtomic(path, content, mode, false, undefined, undefined, publication);
+}
 export function writePrivateFileWithModeGuarded(path: string, content: string | Buffer, mode: number, guard: () => PublicationGuardResult): boolean {
   return writeAtomic(path, content, mode, false, guard).published;
 }

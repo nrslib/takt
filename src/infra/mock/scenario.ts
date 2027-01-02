@@ -39,7 +39,7 @@ export class ScenarioQueue {
   /**
    * Consume the next matching entry for the given agent.
    */
-  consume(personaName: string): ScenarioEntry | undefined {
+  consume(personaName: string, requirePersonaMatch = false): ScenarioEntry | undefined {
     // Try persona-specific match first
     const personaIndex = this.entries.findIndex(
       (e) => e.persona !== undefined && e.persona === personaName,
@@ -47,6 +47,8 @@ export class ScenarioQueue {
     if (personaIndex >= 0) {
       return this.entries.splice(personaIndex, 1)[0];
     }
+
+    if (requirePersonaMatch) return undefined;
 
     // Fall back to first unspecified entry
     const anyIndex = this.entries.findIndex((e) => e.persona === undefined);

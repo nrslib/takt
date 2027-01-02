@@ -72,6 +72,12 @@ AI often repeats the same patterns, including mistakes.
 
 {{machine_check:ai-antipattern/redundant-optional-call}}
 
+## Empty Exception Handlers
+
+{{machine_check:ai-antipattern/empty-catch}}
+
+Review empty exception handlers to determine whether the exception needs handling or whether the code should explain why it is ignored.
+
 ## Callback + External Variable Capture Abuse
 
 AI tends to implement data retrieval via callbacks and external variable capture when return values would suffice.

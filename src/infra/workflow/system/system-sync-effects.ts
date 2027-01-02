@@ -1,9 +1,12 @@
-import type { SystemStepServicesOptions } from '../../../core/workflow/system/system-step-services.js';
-import { syncPrCloneEffect } from './system-pr-code-effects.js';
+import type { SystemStepPrReviewData } from '../../../core/workflow/system/system-step-services.js';
+import { syncPrCloneEffect, type SystemStepServicesWithPrSummary } from './system-pr-code-effects.js';
 import { runSyncConflictResolver } from '../../service/runSyncConflictResolver.js';
 import { captureSyncConflictFiles } from '../../service/syncConflictFiles.js';
 import { buildSafeGitEnvironment } from '../../task/git-environment.js';
+import { GIT_TRACE2_DISABLED } from '../../task/git-environment-settings.js';
 import { execFileSync } from 'node:child_process';
+import { toRemoteTrackingBranchRef } from '../../../shared/utils/gitBranchValidation.js';
+import { savePublishedPrSummary } from '../../pr-summary/service.js';
 import {
   abortMerge,
   fastForwardPrBranch,
@@ -30,6 +33,20 @@ function updatePrHeadBranch(projectCwd: string, worktreePath: string, headRefNam
   fastForwardPrBranch(worktreePath, headRefName);
 }
 
+async function pushAndSummarizeSyncedPr(
+  options: SystemStepServicesWithPrSummary, directory: string, number: number, pr: SystemStepPrReviewData,
+): Promise<void> {
+  const previousHead = execFileSync('git', ['rev-parse', '--verify', toRemoteTrackingBranchRef(pr.headRefName)], {
+    cwd: directory, encoding: 'utf8', stdio: 'pipe', env: { ...process.env, ...GIT_TRACE2_DISABLED },
+  }).trim();
+  pushSynced(directory, options.projectCwd, pr.headRefName);
+  const publish = options.publishPrSummary ?? savePublishedPrSummary;
+  await publish({
+    cwd: options.projectCwd, executionDirectory: directory, url: pr.url, selection: { number }, previousHead, waitForPreviousHead: true,
+    headBranch: pr.headRefName, baseBranch: pr.baseRefName, signal: options.abortSignal, retainedExecutionDirectory: options.projectCwd,
+  });
+}
+
 function getPrSyncSession(
   prSyncSessionStore: Map<number, PrSyncSession>,
   projectCwd: string,
@@ -40,7 +57,7 @@ function getPrSyncSession(
 }
 
 export async function syncWithRootEffect(
-  options: SystemStepServicesOptions,
+  options: SystemStepServicesWithPrSummary,
   payload: { pr: number },
 ): Promise<Record<string, unknown>> {
   if (options.prExecutionContext) return syncPrCloneEffect(options, payload, false);
@@ -79,7 +96,7 @@ export async function syncWithRootEffect(
     }
 
     try {
-      pushSynced(worktreePath, options.projectCwd, pr.headRefName);
+      await pushAndSummarizeSyncedPr(options, worktreePath, payload.pr, pr);
       return { success: true, failed: false, conflicted: false };
     } catch (error) {
       return { success: false, failed: true, conflicted: false, error: String(error) };
@@ -94,7 +111,7 @@ export async function syncWithRootEffect(
 }
 
 export async function resolveConflictsWithAiEffect(
-  options: SystemStepServicesOptions,
+  options: SystemStepServicesWithPrSummary,
   payload: { pr: number },
 ): Promise<Record<string, unknown>> {
   if (options.prExecutionContext) return syncPrCloneEffect(options, payload, true);
@@ -141,7 +158,7 @@ export async function resolveConflictsWithAiEffect(
 
     if (!hasConflict) {
       try {
-        pushSynced(worktreePath, options.projectCwd, pr.headRefName);
+        await pushAndSummarizeSyncedPr(options, worktreePath, payload.pr, pr);
         return { success: true, failed: false, conflicted: false };
       } catch (error) {
         return { success: false, failed: true, conflicted: false, error: String(error) };
@@ -196,7 +213,7 @@ export async function resolveConflictsWithAiEffect(
     }
 
     try {
-      pushSynced(worktreePath, options.projectCwd, pr.headRefName);
+      await pushAndSummarizeSyncedPr(options, worktreePath, payload.pr, pr);
     } catch (error) {
       return { success: false, failed: true, conflicted: false, error: getCommandErrorDetail(error) };
     }

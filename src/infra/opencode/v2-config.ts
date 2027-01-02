@@ -2,8 +2,10 @@ import type { ConfigEntry } from '@opencode/client';
 import { loadTemplate } from '../../shared/prompts/index.js';
 import { buildOpenCodeV2ExternalDirectoryRules } from './external-directories.js';
 import { parseProviderModel } from '../../shared/utils/providerModel.js';
+import { PROTECTED_MCP_LOCAL_ENVIRONMENT } from './v2-contract.js';
 
 type V2Config = Extract<ConfigEntry, { type: 'document' }>['info'];
+export type OpenCodeConfigModel = NonNullable<V2Config['model']>;
 
 type McpServerConfig = { enabled?: boolean; timeout?: number } & (
   | { type: 'local'; command: string[]; environment?: Record<string, string> }
@@ -16,7 +18,7 @@ type McpServerConfig = { enabled?: boolean; timeout?: number } & (
 );
 
 export function buildV2ServerConfig(
-  model: string | undefined,
+  model: OpenCodeConfigModel | undefined,
   apiKey: string | undefined,
   plugin: string,
   mcp: Record<string, unknown> | undefined,
@@ -25,9 +27,12 @@ export function buildV2ServerConfig(
   contextWindow?: number,
   workspaceAccess?: import('../providers/types.js').OpenCodeWorkspaceAccess,
   readonlyDirectories?: readonly string[],
+  protectedMcp = false,
 ): V2Config {
   const contextModel = model !== undefined && contextWindow !== undefined
-    ? parseProviderModel(model, 'OpenCode model')
+    ? typeof model === 'string'
+      ? parseProviderModel(model.split('#', 1)[0]!, 'OpenCode model')
+      : { providerID: model.providerID, modelID: model.model }
     : undefined;
   const providers: NonNullable<V2Config['providers']> = {
     ...(apiKey === undefined ? {} : { opencode: { settings: { apiKey } } }),
@@ -46,7 +51,13 @@ export function buildV2ServerConfig(
       ...(config.timeout === undefined ? {} : { timeout: { startup: config.timeout, catalog: config.timeout, execution: config.timeout } }),
     };
     servers[name] = config.type === 'local'
-      ? { ...common, type: 'local', command: config.command, environment: config.environment }
+      ? {
+          ...common, type: 'local', command: config.command,
+          environment: protectedMcp ? {
+            ...config.environment,
+            ...PROTECTED_MCP_LOCAL_ENVIRONMENT,
+          } : config.environment,
+        }
       : { ...common, type: 'remote', url: config.url, headers: config.headers, oauth: config.oauth === false ? false : config.oauth === undefined ? undefined : {
         client_id: config.oauth.clientId, client_secret: config.oauth.clientSecret, scope: config.oauth.scope,
         callback_port: config.oauth.callbackPort, redirect_uri: config.oauth.redirectUri,

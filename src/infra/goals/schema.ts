@@ -151,6 +151,7 @@ const summaryShape = {
   objective: goalText,
   outOfScope: z.array(goalText),
   acceptanceCriteria: z.array(goalText).min(1),
+  compatibility: goalText.optional(),
   constraints: z.array(goalText),
   specifications: GoalSpecificationsSchema.optional(),
 };
@@ -158,7 +159,7 @@ const summaryShape = {
 export const GoalAgreementSchema = z.object(summaryShape).strict();
 export type GoalAgreement = z.infer<typeof GoalAgreementSchema>;
 export const GoalAgreementChangeSchema = z.object({
-  path: z.enum(['objective', 'outOfScope', 'acceptanceCriteria', 'constraints', 'specifications.gherkin', 'specifications.quint', 'specifications.alloy']),
+  path: z.enum(['objective', 'outOfScope', 'acceptanceCriteria', 'compatibility', 'constraints', 'specifications.gherkin', 'specifications.quint', 'specifications.alloy']),
   previous: z.string().max(512), proposed: z.string().max(512), truncated: z.boolean(),
 }).strict();
 export type GoalAgreementChange = z.infer<typeof GoalAgreementChangeSchema>;
@@ -191,12 +192,16 @@ export const GoalCreateInputSchema = GoalSummaryInputSchema.extend({
 
 export type ManagerGoalSummary = z.infer<typeof GoalSummarySchema>;
 
+const GoalPullRequestSchema = z.object({ number: z.number().int().safe().positive(), url: z.url() }).strict();
+
 export const GoalCompletionSchema = z.object({
   goalBranch: goalBranch,
   goalSha,
   targetBranch: goalBranch,
   summary: goalText,
   humanChecks: goalText.optional(),
+  pendingPullRequestBody: GoalPullRequestSchema.optional(),
+  recoveredPullRequestBody: GoalPullRequestSchema.optional(),
   changeSummary: z.object({
     filesChanged: z.number().int().nonnegative(),
     additions: z.number().int().nonnegative(),
@@ -257,7 +262,7 @@ export const GoalRecordObjectSchema = z.object({
     id: z.uuid(), recordedAt: z.iso.datetime(),
   })).optional(),
   completion: GoalCompletionSchema.optional(),
-  pullRequest: z.object({ number: z.number().int().safe().positive(), url: z.url() }).strict().optional(),
+  pullRequest: GoalPullRequestSchema.optional(),
   trackingIssue: TrackingIssueSchema.optional(),
 }).strict();
 const readableGoal = GoalRecordObjectSchema.extend({ pullRequestFailure: z.unknown().optional() })

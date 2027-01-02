@@ -7,7 +7,7 @@ vi.mock('node:child_process', async (original) => ({ ...await original<typeof im
 vi.mock('../shared/utils/spawn.js', () => ({ spawnManagedProcess: doubles.spawn }));
 vi.mock('../infra/task/git-environment.js', () => ({ buildSafeGitEnvironment: doubles.environment }));
 vi.mock('../infra/goals/store.js', () => ({ GoalStore: class { get = doubles.get; getSync() { return structuredClone(goal); } update = doubles.update; } }));
-import { fetchGoalIntegrationBranchSha, goalGitText, hasGoalMergeBase, hasGoalRemoteBranch, hasUnpublishedPrWork, isGoalCommitIncluded, isGoalContentIncluded, isGoalContentIncludedSync, resolveGoalBranchSha, runGoalGit } from '../infra/goals/git-command.js';
+import { fetchGoalIntegrationBranchSha, goalGitText, hasGoalMergeBase, hasGoalRemoteBranch, hasUnpublishedPrWork, isGoalCommitIncluded, isGoalContentIncluded, isGoalContentIncludedSync, observeRemoteHeadBeforePush, resolveGoalBranchSha, runGoalGit } from '../infra/goals/git-command.js';
 import { checkGoalCompletion } from '../infra/goals/integration.js';
 const sourceSha = 'a'.repeat(40);
 const targetSha = 'b'.repeat(40);
@@ -73,6 +73,29 @@ it.each([0, 2])('propagates cancellation when remote branch inspection finishes 
   } });
 
   await expect(hasGoalRemoteBranch('/project', 'main', controller.signal)).rejects.toBe(error);
+});
+
+it.each(['caller', 'deadline'] as const)('discards an HTTPS ref returned at the %s abort', async (source) => {
+  const controller = new AbortController();
+  const reason = new Error('HTTPS observation stopped');
+  const timeout = vi.spyOn(AbortSignal, 'timeout');
+  if (source === 'deadline') timeout.mockReturnValueOnce(controller.signal);
+  const ref = 'refs/heads/main';
+  const process = managedOutput([Buffer.from(`${targetSha}\t${ref}\n`)], 0, '');
+  doubles.spawn.mockReturnValueOnce({ ...process, wait: async () => {
+    const result = await process.wait();
+    controller.abort(reason);
+    return result;
+  } });
+  try {
+    const observed = observeRemoteHeadBeforePush('/project', ['https://git.example/project.git'], ref, {
+      env: {}, signal: source === 'caller' ? controller.signal : undefined,
+    });
+    if (source === 'caller') await expect(observed).rejects.toBe(reason);
+    else await expect(observed).resolves.toBeUndefined();
+  } finally {
+    timeout.mockRestore();
+  }
 });
 it.each([
   ['refs/heads/main', true],

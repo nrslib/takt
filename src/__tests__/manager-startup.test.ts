@@ -100,7 +100,7 @@ describe('manager IPC startup and teardown', () => {
       expect(doubles.construct).not.toHaveBeenCalled();
       return cancelled ? null : other.id;
     });
-    await runManager({ cwd: process.cwd() });
+    await runManager({ cwd: process.env.TAKT_CONFIG_DIR! });
     expect(selectOption).toHaveBeenCalledWith(expect.any(String), [
       { value: workspace.id, label: '開発 (1)' }, { value: other.id, label: '別の担当 (2)' },
     ]);
@@ -164,7 +164,7 @@ describe('daemon manager runtime preparation', () => {
     doubles.preflight.mockImplementationOnce(async ({ outputSchema }) => {
       assertStrictStructuredOutputSchema(outputSchema);
       validateStructuredOutputAgainstSchema({ message: '確認', summary: {
-        title: null, objective: 'CSV出力', outOfScope: [], acceptanceCriteria: ['CSV取得'], repositoryDirectory: null,
+        title: null, objective: 'CSV出力', compatibility: '既存の列順を維持する', outOfScope: [], acceptanceCriteria: ['CSV取得'], repositoryDirectory: null,
         startBranch: null, integrationBranch: null, constraints: [], specifications: null,
       } }, outputSchema);
     });

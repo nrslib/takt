@@ -51,10 +51,11 @@ export function removeTaktGoalTask(input: RemoveGoalTaskInput, deps: McpOperatio
     if (target.mergeTask && target.remoteAssignment === undefined) {
       const path = target.worktreePath;
       await new TaskDeletionService(new TaskStore(input.cwd)).deleteLocalTaskWithInspection(target, async () => {
-        if (path === undefined || lstatIfExists(path) === null) return;
+        if (path === undefined || lstatIfExists(path) === null) return path;
         if (input.discardUnmerged !== true) await inspectClone(path);
         signal.throwIfAborted();
         cleanupPrMergeClone(input.cwd, path);
+        return path;
       });
     } else {
       const task = runner.listAllTaskItems().find((item) => item.name === input.taskName);

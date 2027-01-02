@@ -1,5 +1,7 @@
+import { withProviderCredentialRedaction } from '../provider-credential-redaction.js';
 import type { AgentResponse } from '../../core/models/index.js';
 import { AGENT_FAILURE_CATEGORIES } from '../../shared/types/agent-failure.js';
+import { SessionDiscardedBeforeDispatch } from '../../shared/types/session-dispatch.js';
 import type { StreamEvent } from '../../shared/types/provider.js';
 import { createLogger, getErrorMessage, stripAnsi } from '../../shared/utils/index.js';
 import { redactExecutionSecrets } from '../../shared/utils/execution-secrets.js';
@@ -698,6 +700,7 @@ export class KiroClient {
         sessionId: resolvedSessionId,
       };
     } catch (rawError) {
+      if (rawError instanceof SessionDiscardedBeforeDispatch) throw rawError;
       const error = rawError as KiroExecError;
       const isVerificationError = rawError instanceof KiroSessionVerificationError;
       const verificationFailed = isVerificationError
@@ -767,5 +770,5 @@ export async function callKiro(
   prompt: string,
   options: KiroCallOptions,
 ): Promise<AgentResponse> {
-  return defaultClient.call(agentType, prompt, options);
+  return withProviderCredentialRedaction([options.kiroApiKey], options, (resolved) => defaultClient.call(agentType, prompt, resolved));
 }

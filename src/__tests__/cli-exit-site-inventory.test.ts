@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
@@ -30,7 +30,7 @@ const inventory: readonly InventoryEntry[] = [
     diagnostic: 'shared/ui error() before each exit; the pipeline exit code follows its own shared/ui error() output' },
   { file: 'src/app/daemon-turn/index.ts', enclosing: 'fatal', syntax: 'exitCode', count: 2, diagnostic: 'machine-facing daemon child; not a terminal error of the CLI' },
   { file: 'src/app/daemon-turn/index.ts', enclosing: 'exitAfter', syntax: 'exitCode', count: 2, diagnostic: 'machine-facing daemon child; not a terminal error of the CLI' },
-  { file: 'src/app/mcp/index.ts', enclosing: '<module>', syntax: 'exitCode', count: 1, diagnostic: 'MCP server process; not a terminal error of the CLI' },
+  { file: 'src/app/mcp/index.ts', enclosing: 'reportStdioError', syntax: 'exitCode', count: 1, diagnostic: 'MCP startup or shutdown failure on stderr' },
   { file: 'src/app/mcp/manager.ts', enclosing: '<module>', syntax: 'exitCode', count: 1, diagnostic: 'MCP server process; not a terminal error of the CLI' },
   { file: 'src/app/worker-pool-project/index.ts', enclosing: '<module>', syntax: 'exitCode', count: 2, diagnostic: 'machine-facing worker child; not a terminal error of the CLI' },
   { file: 'src/app/worker-pool-project/index.ts', enclosing: 'stop', syntax: 'exitCode', count: 1, diagnostic: 'machine-facing worker child; not a terminal error of the CLI' },
@@ -54,6 +54,8 @@ const inventory: readonly InventoryEntry[] = [
     diagnostic: 'machine-facing DeepSeek runtime child' },
   { file: 'src/infra/deepseek-harness/runtime-supervisor.mjs', enclosing: '<module>', syntax: 'exitCode', count: 2,
     diagnostic: 'machine-facing DeepSeek runtime child' },
+  { file: 'src/infra/pr-summary/capture-browser-worker.ts', enclosing: '<module>', syntax: 'exitCode', count: 1,
+    diagnostic: 'browser capture child; the parent records why the screenshot was skipped in the summary' },
   { file: 'src/shared/prompt/confirm.ts', enclosing: 'promptTerminalLineWithCancel', syntax: 'exit', count: 1, diagnostic: 'SIGINT exit, not a failure' },
   { file: 'src/shared/prompt/select.ts', enclosing: 'processKey', syntax: 'exit', count: 1, diagnostic: 'Ctrl+C exit, not a failure' },
   { file: 'src/shared/utils/updateNotifierWorker.ts', enclosing: '<module>', syntax: 'exitCode', count: 1, diagnostic: 'machine-facing update-check child' },
@@ -107,9 +109,11 @@ function countSites(sites: readonly ExitSite[]): Map<string, number> {
 }
 
 function sourceFiles(): string[] {
-  return execFileSync('git', ['ls-files', 'src/*.ts', 'src/*.tsx', 'src/*.mjs'], { encoding: 'utf8' })
-    .split('\n')
-    .filter((file) => file !== '' && !file.startsWith('src/__tests__/'));
+  return execFileSync('git', [
+    'ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', 'src/*.ts', 'src/*.tsx', 'src/*.mjs',
+  ], { encoding: 'utf8' })
+    .split('\0')
+    .filter((file) => file !== '' && !file.startsWith('src/__tests__/') && existsSync(file));
 }
 
 describe('explicit non-zero exits', () => {

@@ -2,7 +2,8 @@ import { isDirectorHumanInstruction } from '../../core/daemon/directorAuthorizat
 import type { DirectorInquiryWithdrawal } from '../../core/daemon/directorInquiry.js';
 import type { AcceptedEvent } from '../../core/daemon/events.js';
 import { FileEventStore } from '../../infra/daemon/eventStore.js';
-import type { FileLockContentionOptions } from '../../infra/daemon/lock.js';
+import type { FileLockOptions } from '../../infra/daemon/fileLocks.js';
+import type { MeasureSaveWrite } from '../../infra/daemon/lock.js';
 import { conversationId } from '../../infra/conversations/identity.js';
 import { withManagerLifecycleLock } from '../../infra/conversations/managerLifecycleLock.js';
 import { withRepositoryAssignmentLocks } from '../../infra/conversations/assignmentLock.js';
@@ -42,16 +43,16 @@ export async function withdrawDirectorManagerInquiry(
 
   const reason = `Superseded by human instruction relayed in operation ${operationId}`;
   const routing = new DaemonRouting(configDirectory);
-  const lockOptions: FileLockContentionOptions | undefined = failIfAssignmentLocked ? { failIfLocked: true } : undefined;
-  const question = await withManagerLifecycleLock(configDirectory, target.managerId, signal, async () => {
+  const lockOptions: FileLockOptions = { daemonSave: true, ...(failIfAssignmentLocked ? { failIfLocked: true } : {}) };
+  const question = await withManagerLifecycleLock(configDirectory, target.managerId, signal, async (measureLifecycleWrite) => {
     const assignment = (await routing.assignments()).find((item) => conversationId(item) === target.managerId);
     if (assignment === undefined || assignment.kind === 'daemon') throw new Error('Manager is outside the daemon assignment');
     const cwd = 'cwd' in target ? target.cwd : assignment.kind === 'repository' ? assignment.repositoryDirectory : undefined;
-    const withdraw = async (): Promise<GoalQuestion> => {
+    const withdraw = async (measureWrite: MeasureSaveWrite): Promise<GoalQuestion> => {
       if (await new DirectorManagerStateStore(configDirectory).isFired(target.managerId)
         || !await routing.permits(assignment, target.managerId)) throw new Error('Manager is outside the daemon assignment');
       if (!('cwd' in target)) {
-        return new StandaloneInquiryStore(configDirectory, assignment).withdraw(target.inquiryId, reason, validate);
+        return new StandaloneInquiryStore(configDirectory, assignment).withdraw(target.inquiryId, reason, validate, measureWrite);
       }
       const assigned = await routing.display(assignment);
       if (!assigned.repositoryDirectories.includes(target.cwd)
@@ -61,10 +62,12 @@ export async function withdrawDirectorManagerInquiry(
       const goal = await new GoalStore(target.cwd).update(target.goalId, (current) => {
         validate(findGoalQuestion(current, target.questionId));
         return withdrawGoalQuestion(current, target.questionId, reason);
-      });
+      }, undefined, measureWrite);
       return findGoalQuestion(goal, target.questionId);
     };
-    return cwd === undefined ? withdraw() : withRepositoryAssignmentLocks(configDirectory, [cwd], signal, withdraw, lockOptions);
+    return cwd === undefined ? withdraw(measureLifecycleWrite)
+      : withRepositoryAssignmentLocks(configDirectory, [cwd], signal, (measureAssignmentWrite) =>
+        withdraw((write) => measureLifecycleWrite(() => measureAssignmentWrite(write))), lockOptions);
   }, lockOptions);
   if (question.status === 'pending') throw new Error('The inquiry is still pending');
   return { status: question.status };

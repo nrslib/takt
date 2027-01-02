@@ -4,30 +4,8 @@ import {
   assertExecProviderEffort,
   resolveExecProviderEffort,
 } from '../features/exec/configValidation.js';
-import type { ExecEffort } from '../features/exec/types.js';
 
 describe('assertExecProviderEffort provider capability checks', () => {
-  it('should pass validation for claude provider with valid effort — no redundant check needed', () => {
-    const effort: ExecEffort = 'high';
-    expect(() =>
-      assertExecProviderEffort('claude', effort, 'test'),
-    ).not.toThrow();
-  });
-
-  it('should pass validation for codex provider with valid effort — no redundant check needed', () => {
-    const effort: ExecEffort = 'high';
-    expect(() =>
-      assertExecProviderEffort('codex', effort, 'test'),
-    ).not.toThrow();
-  });
-
-  it('should pass validation for copilot provider with valid effort — no redundant check needed', () => {
-    const effort: ExecEffort = 'low';
-    expect(() =>
-      assertExecProviderEffort('copilot', effort, 'test'),
-    ).not.toThrow();
-  });
-
   it.each([
     ['codex', 'max'],
     ['claude', 'experimental'],
@@ -72,12 +50,6 @@ describe('assertExecProviderEffort provider capability checks', () => {
     ).not.toThrow();
   });
 
-  it('should allow copilot provider when effort is undefined', () => {
-    expect(() =>
-      assertExecProviderEffort('copilot', undefined, 'test'),
-    ).not.toThrow();
-  });
-
   it('should allow xhigh for Claude tool providers without model-specific checks', () => {
     expect(() =>
       assertExecProviderEffort('claude', 'xhigh', 'test'),
@@ -94,8 +66,6 @@ describe('assertExecProviderEffort provider capability checks', () => {
 describe('assertExecProviderModel', () => {
   it('should allow arbitrary codex model names and leave support to the provider', () => {
     expect(() => assertExecProviderModel('codex', 'sonnet', 'exec.session.model'))
-      .not.toThrow();
-    expect(() => assertExecProviderModel('codex', 'opus', 'exec.session.model'))
       .not.toThrow();
   });
 

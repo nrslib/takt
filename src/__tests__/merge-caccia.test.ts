@@ -47,6 +47,7 @@ import { TaskStore } from '../infra/task/store.js';
 import { GoalStore } from '../infra/goals/store.js';
 import { completeGoal } from '../infra/goals/integration.js';
 import * as goalGit from '../infra/goals/git-command.js';
+import * as goalOrigin from '../infra/goals/origin.js';
 import { setGoalExecutionStatus } from '../infra/goals/execution.js';
 import { GoalAbortMonitor, GoalAbortedError } from '../features/tasks/execute/goalAbortMonitor.js';
 import { goalId, goalRecord } from './helpers/goal-fixtures.js';
@@ -118,7 +119,7 @@ describe('Merge workflows own Caccia execution', () => {
           files: [], truncated: false, totalsTruncated: false } } });
     const runner = new TaskRunner(project);
     const worktreePath = join(project, 'merge-clone');
-    runner.enqueuePrMergeTask({ goalId, prUrl, prNumber: details.number, headBranch: details.headBranch,
+    await runner.enqueuePrMergeTask({ goalId, prUrl, prNumber: details.number, headBranch: details.headBranch,
       baseBranch: details.baseBranch, headSha, headRepositoryUrl: details.headRepositoryUrl,
       headRepositoryPushUrls: details.headRepositoryPushUrls, until, workflow: 'custom-merge',
       method: 'squash', worktreePath, threatCheckMaxDiffBytes: 100_000 });
@@ -202,6 +203,7 @@ describe('Merge workflows own Caccia execution', () => {
     const release = deferred<void>();
     const policy = { question: true, awaiting_merge: true, completed: true, progress: true, blocked: true, custom: true };
     vi.spyOn(goalGit, 'hasUnpublishedPrWork').mockResolvedValue(false);
+    vi.spyOn(goalOrigin, 'hasGoalOrigin').mockResolvedValue(true);
     mocks.workflow.mockImplementationOnce(async () => {
       started.resolve();
       await release.promise;

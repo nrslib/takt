@@ -239,6 +239,9 @@ async function executeAndCommit(
     // Providers are loaded only after the private owner token was consumed by
     // the worker entrypoint. The workflow run itself writes below state/runs.
     const { runWorkflowExecution } = await import('../tasks/execute/workflowExecutionApi.js');
+    const { beginRunSummary, saveCompletedRunSummary } = await import('../../infra/pr-summary/service.js');
+    const projectCwd = repository.locations.projectDirectory;
+    const summaryBase = await beginRunSummary(projectCwd, executionCwd);
     const executionRequest = task.executionRequest;
     const result = await runWorkflowExecution({
       task: task.task,
@@ -276,12 +279,14 @@ async function executeAndCommit(
       sessionStorageDirectory: repository.paths.sessionsDirectory,
       skipWorktreeRuntimeProtection: true,
     });
+    const summaryRun = { task: task.task, runDirectory: result.runDirectory, reportDirectory: result.reportDirectory };
     let postExecutionFailure: { readonly code: string; readonly message: string } | undefined;
     let prUrl: string | undefined;
     if (result.success && task.worktree !== false) {
       const { postExecutionFlow } = await import('../tasks/execute/postExecution.js');
       const postResult = await postExecutionFlow({
         workflowHasCaccia: result.workflowHasCaccia,
+        ...(result.runDirectory === undefined ? {} : { summaryRun }),
         execCwd: executionCwd,
         projectCwd: repository.locations.projectDirectory,
         task: task.task,
@@ -307,6 +312,10 @@ async function executeAndCommit(
       }
     }
     const succeeded = result.success && postExecutionFailure === undefined;
+    if (succeeded && prUrl === undefined && summaryBase !== undefined && result.runDirectory !== undefined) {
+      await saveCompletedRunSummary({ ...summaryRun, cwd: projectCwd, executionDirectory: executionCwd,
+        base: summaryBase, runId });
+    }
     await repository.terminal({
       taskId: task.taskId,
       generation: task.generation,

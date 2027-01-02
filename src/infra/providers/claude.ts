@@ -23,11 +23,13 @@ function toClaudeOptions(options: ProviderCallOptions): ClaudeCallOptions {
     : options.providerOptions?.claude?.skills?.enabled;
   return {
     cwd: options.cwd,
-    callerManagedSession: options.callerManagedSession,
+    callerManagedSession: options.sessionRetryPolicy === 'single_attempt' ? true : options.callerManagedSession,
+    ...(options.sessionRetryPolicy === 'return_resume_refusal' ? { returnResumeRefusal: true } : {}),
     strictToolAllowlist: options.strictToolAllowlist,
     mcpOnlySideEffects: options.mcpOnlySideEffects,
     abortSignal: options.abortSignal,
     sessionId: options.sessionId,
+    sessionDispatchGuard: options.sessionDispatchGuard,
     internalAgentIsolation: options.internalAgentIsolation,
     ...(options.allowReadonlyFileRead ? { allowReadonlyFileRead: true } : {}),
     ...(options.readonlyFileReadPaths === undefined
@@ -47,7 +49,7 @@ function toClaudeOptions(options: ProviderCallOptions): ClaudeCallOptions {
     onPermissionRequest: options.onPermissionRequest,
     onAskUserQuestion: options.onAskUserQuestion,
     bypassPermissions: options.bypassPermissions,
-    anthropicApiKey: options.anthropicApiKey ?? resolveAnthropicApiKey(),
+    anthropicApiKey: options.anthropicApiKey ?? resolveAnthropicApiKey(options.projectCwd ?? options.cwd),
     baseUrl: options.providerOptions?.claude?.baseUrl,
     outputSchema: options.outputSchema,
     imageAttachments: options.imageAttachments,
@@ -69,6 +71,7 @@ function toClaudeLaunchOptions(options: ProviderCallOptions): ClaudeCallOptions 
 }
 
 export class ClaudeProvider implements Provider {
+  readonly validatesSessionAtDispatch = true;
   readonly nativeStructuredOutputToolName = PROVIDER_NATIVE_STRUCTURED_OUTPUT_TOOL_NAME;
   readonly supportsMcpOnlySideEffects = true;
   readonly supportsStrictToolAllowlist = true;

@@ -1,4 +1,4 @@
-import { lstat, mkdir, mkdtemp, readFile, unlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 // NTFS file IDs carry a sequence number in their top 16 bits, so `ino` often exceeds
 // Number.MAX_SAFE_INTEGER on Windows. A test turns this on to report such IDs everywhere.
 const largeInodes = vi.hoisted(() => ({ enabled: false }));
+const removeAfterStat = vi.hoisted(() => ({ path: undefined as string | undefined }));
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   const widen = <Stats extends { ino: number | bigint }>(stats: Stats): Stats => {
@@ -14,7 +15,14 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   };
   return {
     ...actual,
-    lstat: (async (...args: Parameters<typeof actual.lstat>) => widen(await actual.lstat(...args))) as typeof actual.lstat,
+    lstat: (async (...args: Parameters<typeof actual.lstat>) => {
+      const stats = await actual.lstat(...args);
+      if (args[0] === removeAfterStat.path) {
+        removeAfterStat.path = undefined;
+        await actual.unlink(args[0]);
+      }
+      return widen(stats);
+    }) as typeof actual.lstat,
     open: (async (...args: Parameters<typeof actual.open>) => {
       const handle = await actual.open(...args);
       const stat = handle.stat.bind(handle);
@@ -32,6 +40,26 @@ import {
 import { getProcessIdentity } from '../infra/task/process.js';
 
 describe('Web UI instance lock', () => {
+  it('reports a successful stop when the lock is removed during the stop poll', async () => {
+    const configDirectory = await mkdtemp(join(tmpdir(), 'takt-web-ui-lock-'));
+    const lock = await acquireWebUiInstanceLock(configDirectory, 4178);
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      removeAfterStat.path = lock.path;
+      return new Response(null, { status: 202 });
+    });
+    try {
+      await expect(stopWebUiInstance(configDirectory)).resolves.toMatchObject({
+        disposition: 'stopped', instance: { pid: process.pid, port: 4178 },
+      });
+      await expect(readWebUiInstance(configDirectory)).resolves.toBeUndefined();
+    } finally {
+      fetch.mockRestore();
+      removeAfterStat.path = undefined;
+      await lock.release();
+      await rm(configDirectory, { recursive: true, force: true });
+    }
+  });
+
   it.each([
     '日 10/ 4 19:28:57 2026', 'Sun Oct  4 10:28:57 2026',
     'ps-lstart-utc-v1:garbage', 'ps-lstart-utc-v1:Sun Feb 29 10:28:57 2026',

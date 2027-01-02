@@ -1,5 +1,5 @@
 import { dirname, join, resolve } from 'node:path';
-import { resolveSectionMapWithSource, type FacetResolutionContext, type MachineCheckDirectiveContext, type ResolvedSectionMap, type WorkflowSections } from './resource-resolver.js';
+import { resolveSectionMapWithSource, type FacetResolutionContext, type MachineCheckDirectiveContext, type ResolvedSectionMap, type ResolveRefToContentWithSourceOptions, type WorkflowSections } from './resource-resolver.js';
 import { resolveRefToContentWithSource } from './resource-resolver.js';
 import type { ResolvedFacetPool, ResolvedFacetPoolCandidate, ResolvedFacetContent } from '../../../core/models/workflow-types.js';
 import { loadExternalFacetPoolFile, type ResolvedExternalFacetPoolResource } from './facetPoolResourceResolver.js';
@@ -84,7 +84,7 @@ function resolveCandidate(
   baseDir: string,
   context: FacetResolutionContext | undefined,
   machineCheckContext: MachineCheckDirectiveContext | undefined,
-  resolveOptions?: { readonly strictBareName?: boolean; readonly trustedRoot?: string; readonly requireFile?: boolean },
+  resolveOptions: ResolveRefToContentWithSourceOptions,
 ): ResolvedFacetPoolCandidate {
   const policyRefs = normalizeRefs(candidate.policy);
   const knowledgeRefs = normalizeRefs(candidate.knowledge);
@@ -167,7 +167,6 @@ function compileExternalPool(
   );
   const candidates = pool.candidates.map((candidate) =>
     resolveCandidate(candidate, sections, resource.sourceDir, artifactContext, context, {
-      strictBareName: true,
       trustedRoot,
       requireFile: true,
     }),

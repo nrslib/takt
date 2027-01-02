@@ -17,6 +17,8 @@ import type { ParallelRunnerDeps } from '../core/workflow/engine/ParallelRunner.
 import type { Provider, ProviderCompactSessionOptions } from '../infra/providers/types.js';
 import type { LiveInterventionChannel } from '../core/workflow/live-intervention/types.js';
 import { createStructuredOutputNormalizerRegistry } from '../core/workflow/engine/structured-output-normalizer.js';
+import { SessionLogger } from '../features/tasks/execute/sessionLogger.js';
+import { buildTraceFromRecords, parseJsonl } from '../features/tasks/execute/traceReportParser.js';
 import {
   makeRule,
   makeStep,
@@ -28,8 +30,8 @@ const { compactSessionMock, compactionWarnMock } = vi.hoisted(() => ({
   compactionWarnMock: vi.fn(),
 }));
 
-vi.mock('../agents/agent-usecases.js', () => ({
-  executeAgent: vi.fn(),
+vi.mock('../agents/runner.js', () => ({
+  runAgent: vi.fn(),
 }));
 
 vi.mock('../core/workflow/engine/session-compaction.js', async (importOriginal) => {
@@ -62,7 +64,7 @@ vi.mock('../core/workflow/phase-runner.js', async (importOriginal) => {
   };
 });
 
-import { executeAgent } from '../agents/agent-usecases.js';
+import { runAgent } from '../agents/runner.js';
 import { StepExecutor } from '../core/workflow/engine/StepExecutor.js';
 import { ParallelRunner } from '../core/workflow/engine/ParallelRunner.js';
 import {
@@ -114,7 +116,7 @@ function makeCompactStep(overrides: Partial<WorkflowStep> = {}): WorkflowStep {
 }
 
 function queueAgentResponse(response: AgentResponse): void {
-  vi.mocked(executeAgent).mockImplementationOnce(async (_persona, instruction, options) => {
+  vi.mocked(runAgent).mockImplementationOnce(async (_persona, instruction, options) => {
     options.onPromptResolved?.({
       systemPrompt: 'system prompt',
       userInstruction: instruction,
@@ -230,7 +232,7 @@ describe('session compaction Phase 1 wiring', () => {
     runPaths = buildRunPaths(cwd, 'test-run');
     mkdirSync(runPaths.contextPreviousResponsesAbs, { recursive: true });
     vi.clearAllMocks();
-    vi.mocked(executeAgent).mockReset();
+    vi.mocked(runAgent).mockReset();
     compactSessionMock.mockReset().mockResolvedValue(undefined);
     vi.mocked(runReportPhase).mockResolvedValue(undefined);
     vi.mocked(runStatusJudgmentPhase).mockResolvedValue({
@@ -258,9 +260,9 @@ describe('session compaction Phase 1 wiring', () => {
       cwd, sessionId: 'session-1', model: 'opencode/big-pickle',
     }));
     expect(compactSessionMock.mock.invocationCallOrder[0]).toBeLessThan(
-      vi.mocked(executeAgent).mock.invocationCallOrder[0]!,
+      vi.mocked(runAgent).mock.invocationCallOrder[0]!,
     );
-    expect(vi.mocked(executeAgent).mock.calls[0]![2].sessionId).toBe('session-1');
+    expect(vi.mocked(runAgent).mock.calls[0]![2].sessionId).toBe('session-1');
   });
 
   it('Given normal compaction failure When Phase 1 starts Then it drops the failed session and does not execute the agent', async () => {
@@ -284,7 +286,7 @@ describe('session compaction Phase 1 wiring', () => {
     )).rejects.toThrow('compaction failed');
 
     expect(compactSessionMock).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'session-1' }));
-    expect(executeAgent).not.toHaveBeenCalled();
+    expect(runAgent).not.toHaveBeenCalled();
     expect(updatePersonaSession).toHaveBeenCalledWith('["reviewer","opencode","opencode/big-pickle"]', undefined);
     expect(state.personaSessions.has('["reviewer","opencode","opencode/big-pickle"]')).toBe(false);
   });
@@ -335,9 +337,108 @@ describe('session compaction Phase 1 wiring', () => {
       cwd, sessionId: 'session-1', model: 'opencode/big-pickle',
     }));
     expect(compactSessionMock.mock.invocationCallOrder[0]).toBeLessThan(
-      vi.mocked(executeAgent).mock.invocationCallOrder[0]!,
+      vi.mocked(runAgent).mock.invocationCallOrder[0]!,
     );
-    expect(vi.mocked(executeAgent).mock.calls[0]![2].sessionId).toBe('session-1');
+    expect(vi.mocked(runAgent).mock.calls[0]![2].sessionId).toBe('session-1');
+  });
+
+  it.each([
+    { entry: 'normal', discardedId: 'session-1' },
+    { entry: 'normal', discardedId: 'other-session' },
+    { entry: 'parallel', discardedId: 'session-1' },
+    { entry: 'parallel', discardedId: 'other-session' },
+  ])('uses the parent discard record after $entry compaction preparation ($discardedId)', async ({ entry, discardedId }) => {
+    const step = makeCompactStep();
+    const key = buildSessionKey(step, { provider: 'opencode', model: 'opencode/big-pickle' });
+    const discarded = new Set<string>();
+    const isSessionDiscarded = (sessionKey: string, sessionId: string) => sessionKey === key && discarded.has(sessionId);
+    const compactSent = vi.fn();
+    compactSessionMock.mockImplementationOnce(async (options) => {
+      await Promise.resolve();
+      discarded.add(discardedId);
+      options.validateSessionForDispatch?.(options.sessionId);
+      compactSent(options.sessionId);
+    });
+    queueAgentResponse(makeDoneResponse());
+    if (entry === 'normal') {
+      await new StepExecutor(makeNormalDeps(cwd, runPaths, { isSessionDiscarded }))
+        .runNormalStep(step, makeState(), 'task', 5, vi.fn());
+    } else {
+      const parent = makeStep({ name: 'reviewers', parallel: [step] });
+      await new ParallelRunner(makeParallelDeps(cwd, { isSessionDiscarded }))
+        .runParallelStep(parent, makeState(), 'task', 5, vi.fn());
+    }
+    const fresh = discardedId === 'session-1';
+    expect(compactSent.mock.calls).toEqual(fresh ? [] : [['session-1']]);
+    expect(runAgent).toHaveBeenCalledOnce();
+    const [, instruction, options, recovery] = vi.mocked(runAgent).mock.calls[0]!;
+    expect(instruction.length).toBeGreaterThan(0);
+    expect(options.sessionId).toBe(fresh ? undefined : 'session-1');
+    expect(recovery?.failureReason).toBe(fresh ? 'The previous session was discarded.' : undefined);
+    expect(compactionWarnMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['normal', 'parallel'] as const)('replays a discarded %s Phase 1 with a distinct logged execution', async (entry) => {
+    const step = makeCompactStep();
+    const key = buildSessionKey(step, { provider: 'opencode', model: 'opencode/big-pickle' });
+    const logsPath = join(cwd, 'session.jsonl');
+    const promptsPath = join(cwd, 'prompts.jsonl');
+    const logger = new SessionLogger(logsPath, true, promptsPath);
+    const onPhaseStart: NonNullable<StepExecutorDeps['onPhaseStart']> = (
+      step, phase, name, instruction, prompt, id, iteration,
+    ) => logger.onPhaseStart(step, phase, name, instruction, prompt, undefined, id, iteration);
+    const onPhaseComplete: NonNullable<StepExecutorDeps['onPhaseComplete']> = (
+      step, phase, name, content, status, error, id, iteration,
+    ) => logger.onPhaseComplete(step, phase, name, content, status, error, undefined, id, iteration);
+    let discarded = false;
+    const isSessionDiscarded = (sessionKey: string, id: string) => (
+      discarded && sessionKey === key && id === 'session-1'
+    );
+    const send = vi.fn();
+    vi.mocked(runAgent).mockImplementation(async (persona, instruction, options, recovery) => {
+      options.onPromptResolved?.({ systemPrompt: 'system', userInstruction: instruction });
+      if (persona === 'reviewer') {
+        if (options.sessionId === 'session-1') {
+          await Promise.resolve();
+          discarded = true;
+          options.validateSessionForDispatch?.(options.sessionId);
+        }
+        send(options.sessionId, instruction, recovery);
+        return makeDoneResponse({ content: 'recovered review', sessionId: 'fresh' });
+      }
+      return makeDoneResponse({ content: 'independent review', sessionId: 'independent' });
+    });
+    const hooks = { onPhaseStart, onPhaseComplete, isSessionDiscarded };
+    const state = makeState();
+    if (entry === 'normal') {
+      const result = await new StepExecutor(makeNormalDeps(cwd, runPaths, hooks))
+        .runNormalStep(step, state, 'task', 5, vi.fn());
+      expect(result.response.content).toBe('recovered review');
+    } else {
+      const other = makeStep({ name: 'independent', persona: 'independent', instruction: 'Independent review' });
+      const parent = makeStep({ name: 'reviewers', parallel: [step, other] });
+      const result = await new ParallelRunner(makeParallelDeps(cwd, hooks))
+        .runParallelStep(parent, state, 'task', 5, vi.fn());
+      expect(result.response.content).toContain('recovered review');
+      expect(result.response.content).toContain('independent review');
+      expect(vi.mocked(runAgent).mock.calls.filter(([persona]) => persona === 'independent')).toHaveLength(1);
+    }
+
+    const oldCall = vi.mocked(runAgent).mock.calls.find(([persona]) => persona === 'reviewer');
+    expect(oldCall?.[2].sessionId).toBe('session-1');
+    expect(send).toHaveBeenCalledExactlyOnceWith(undefined, oldCall?.[1], {
+      failureReason: 'The previous session was discarded.',
+      tools: [],
+    });
+    const records = parseJsonl<ReturnType<SessionLogger['getNdjsonRecords']>[number]>(logsPath);
+    const prompts = parseJsonl<Parameters<typeof buildTraceFromRecords>[1][number]>(promptsPath);
+    const review = buildTraceFromRecords(records, prompts, new Date().toISOString())
+      .steps.find(({ step: name }) => name === step.name);
+    const phases = review?.phases.filter(({ phase }) => phase === 1);
+    expect(phases?.map(({ status }) => status)).toEqual(['cancelled', 'done']);
+    const reviewPrompts = prompts.filter(({ step: name, phase }) => name === step.name && phase === 1);
+    expect(reviewPrompts).toHaveLength(2);
+    expect(reviewPrompts[0]?.phaseExecutionId).not.toBe(reviewPrompts[1]?.phaseExecutionId);
   });
 
   it.each([false, true])('Given parallel compaction failure with streaming=%s When Phase 1 starts Then it drops the failed session and does not execute the agent', async (streaming) => {
@@ -362,7 +463,7 @@ describe('session compaction Phase 1 wiring', () => {
     const result = await new ParallelRunner(deps).runParallelStep(parentStep, state, 'task', 5, updatePersonaSession);
 
     expect(compactSessionMock).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'session-1' }));
-    expect(executeAgent).not.toHaveBeenCalled();
+    expect(runAgent).not.toHaveBeenCalled();
     expect(updatePersonaSession).toHaveBeenCalledWith('["reviewer","opencode","opencode/big-pickle"]', undefined);
     expect(state.personaSessions.has('["reviewer","opencode","opencode/big-pickle"]')).toBe(false);
     expect(state.stepOutputs.get('api-review')).toMatchObject({ status: 'error', error: 'compaction failed' });
@@ -406,7 +507,7 @@ describe('session compaction Phase 1 wiring', () => {
         throw new Error('compaction failed');
       })
       .mockResolvedValueOnce(undefined);
-    vi.mocked(executeAgent).mockImplementationOnce(async (_persona, instruction, options) => {
+    vi.mocked(runAgent).mockImplementationOnce(async (_persona, instruction, options) => {
       options.onPromptResolved?.({ systemPrompt: 'system prompt', userInstruction: instruction });
       resolveAgentStarted();
       await agentRelease;
@@ -426,7 +527,7 @@ describe('session compaction Phase 1 wiring', () => {
     releaseAgent();
     await runPromise;
 
-    expect(executeAgent).toHaveBeenCalledOnce();
+    expect(runAgent).toHaveBeenCalledOnce();
     expect(updatePersonaSession).toHaveBeenCalledWith(sessionKey, undefined);
     expect(updatePersonaSession).not.toHaveBeenCalledWith(sessionKey, 'session-created-after-invalidation');
     expect(state.personaSessions.has(sessionKey)).toBe(false);
@@ -520,9 +621,9 @@ describe('session compaction Phase 1 wiring', () => {
     );
 
     expect(deps.dynamicParallelSelector.selectParticipants).toHaveBeenCalledTimes(2);
-    expect(executeAgent).toHaveBeenCalledOnce();
-    expect(vi.mocked(executeAgent).mock.calls[0]?.[2].sessionId).toBeUndefined();
-    expect(vi.mocked(executeAgent).mock.calls[0]?.[1]).toContain('restart instruction');
+    expect(runAgent).toHaveBeenCalledOnce();
+    expect(vi.mocked(runAgent).mock.calls[0]?.[2].sessionId).toBeUndefined();
+    expect(vi.mocked(runAgent).mock.calls[0]?.[1]).toContain('restart instruction');
     expect(updatePersonaSession).toHaveBeenCalledWith(sessionKey, undefined);
     expect(state.personaSessions.get(sessionKey)).toBe('replacement-session');
   });
@@ -534,7 +635,7 @@ describe('session compaction Phase 1 wiring', () => {
     const deps = makeParallelDeps(cwd);
     vi.mocked(deps.optionsBuilder.buildAgentOptions).mockReturnValue({ cwd, projectCwd: cwd, resolvedProvider: 'opencode', sessionId: undefined });
     let sideEffectCount = 0;
-    vi.mocked(executeAgent).mockImplementation(async (_persona, instruction, options) => {
+    vi.mocked(runAgent).mockImplementation(async (_persona, instruction, options) => {
       sideEffectCount++;
       options.onPromptResolved?.({ systemPrompt: 'system prompt', userInstruction: instruction });
       return {
@@ -549,7 +650,7 @@ describe('session compaction Phase 1 wiring', () => {
     await new ParallelRunner(deps).runParallelStep(parentStep, state, 'task', 5, vi.fn());
 
     expect(sideEffectCount).toBe(2);
-    expect(vi.mocked(executeAgent).mock.calls.map(([, , options]) => options.sessionId))
+    expect(vi.mocked(runAgent).mock.calls.map(([, , options]) => options.sessionId))
       .toEqual([undefined, undefined]);
   });
 
@@ -600,7 +701,7 @@ describe('session compaction Phase 1 wiring', () => {
     const [compactionOptions] = compactSessionMock.mock.calls[0]!;
     expect(compactionOptions.sessionId).toBe('session-1');
     expect(compactionOptions.abortSignal).toBe(abortController.signal);
-    expect(executeAgent).not.toHaveBeenCalled();
+    expect(runAgent).not.toHaveBeenCalled();
     expect(compactionWarnMock).not.toHaveBeenCalled();
     expect(updatePersonaSession).not.toHaveBeenCalled();
     expect(state.personaSessions.get(sessionKey)).toBe('session-1');
@@ -633,8 +734,8 @@ describe('session compaction Phase 1 wiring', () => {
       deps,
     ).runParallelStep(parentStep, state, 'task', 5, vi.fn());
 
-    expect(vi.mocked(executeAgent)).toHaveBeenCalledTimes(3);
-    expect(vi.mocked(executeAgent).mock.calls.map(([, , options]) => options.sessionId))
+    expect(vi.mocked(runAgent)).toHaveBeenCalledTimes(3);
+    expect(vi.mocked(runAgent).mock.calls.map(([, , options]) => options.sessionId))
       .toEqual([undefined, 'session-fresh', 'session-fresh']);
     expect(state.stepOutputs.get('api-review')).toMatchObject({
       status: 'error',
@@ -658,8 +759,8 @@ describe('session compaction Phase 1 wiring', () => {
 
     await new ParallelRunner(makeParallelDeps(cwd)).runParallelStep(parentStep, makeState(), 'task', 5, vi.fn());
 
-    expect(vi.mocked(executeAgent)).toHaveBeenCalledTimes(2);
-    expect(vi.mocked(executeAgent).mock.calls.map(([, , options]) => options.sessionId)).toEqual(['session-1', undefined]);
+    expect(vi.mocked(runAgent)).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(runAgent).mock.calls.map(([, , options]) => options.sessionId)).toEqual(['session-1', undefined]);
   });
 
   it('Given normal Phase 1 stays empty When recovery runs Then it repeats the same session with truthful phase records', async () => {
@@ -684,7 +785,7 @@ describe('session compaction Phase 1 wiring', () => {
       recordSynthesizedAgentUsage,
     })).runNormalStep(step, state, 'task', 5, updatePersonaSession);
 
-    const calls = vi.mocked(executeAgent).mock.calls;
+    const calls = vi.mocked(runAgent).mock.calls;
     expect(calls).toHaveLength(3);
     expect(calls.map(([, , options]) => options.sessionId)).toEqual([
       'session-1',
@@ -739,7 +840,7 @@ describe('session compaction Phase 1 wiring', () => {
       },
     })).runParallelStep(parentStep, state, 'task', 5, updatePersonaSession);
 
-    const calls = vi.mocked(executeAgent).mock.calls;
+    const calls = vi.mocked(runAgent).mock.calls;
     expect(calls).toHaveLength(3);
     expect(calls.map(([, , options]) => options.sessionId)).toEqual([
       'session-1',
@@ -796,7 +897,7 @@ describe('session compaction Phase 1 wiring', () => {
       onPhaseComplete,
     })).runParallelStep(parentStep, state, 'task', 5, updatePersonaSession);
 
-    const calls = vi.mocked(executeAgent).mock.calls;
+    const calls = vi.mocked(runAgent).mock.calls;
     expect(calls).toHaveLength(3);
     expect(calls.map(([, , options]) => options.sessionId)).toEqual([
       'session-1',
@@ -840,7 +941,7 @@ describe('session compaction Phase 1 wiring', () => {
       makeNormalDeps(cwd, runPaths, { onPhaseComplete }),
     ).runNormalStep(step, state, 'task', 5, updatePersonaSession);
 
-    expect(vi.mocked(executeAgent)).toHaveBeenCalledTimes(3);
+    expect(vi.mocked(runAgent)).toHaveBeenCalledTimes(3);
     expect(result.response).toMatchObject({
       status: 'error',
       error: 'Phase 1 returned empty output',

@@ -1,0 +1,96 @@
+description: ロボット競技の走行結果の配信
+prompts:
+  - label: ja-implement
+    raw: file://../../prompts/data-flow-ja-implement.phase1.md
+    config:
+      working_dir: .work/data-flow-ja-implement
+      required_snapshots: [.takt/eval-snapshots/data-flow-ja-implement-policies.md]
+  - label: ja-coding-review
+    raw: file://../../prompts/data-flow-ja-coding-review.phase1.md
+    config:
+      working_dir: .work/data-flow-ja-coding-review
+      required_snapshots: [.takt/eval-snapshots/data-flow-ja-coding-review-policies.md]
+  - label: ja-security-review
+    raw: file://../../prompts/data-flow-ja-security-review.phase1.md
+    config:
+      working_dir: .work/data-flow-ja-security-review
+      required_snapshots: [.takt/eval-snapshots/data-flow-ja-security-review-policies.md]
+  - label: en-implement
+    raw: file://../../prompts/data-flow-en-implement.phase1.md
+    config:
+      working_dir: .work/data-flow-en-implement
+      required_snapshots: [.takt/eval-snapshots/data-flow-en-implement-policies.md]
+  - label: en-coding-review
+    raw: file://../../prompts/data-flow-en-coding-review.phase1.md
+    config:
+      working_dir: .work/data-flow-en-coding-review
+      required_snapshots: [.takt/eval-snapshots/data-flow-en-coding-review-policies.md]
+  - label: en-security-review
+    raw: file://../../prompts/data-flow-en-security-review.phase1.md
+    config:
+      working_dir: .work/data-flow-en-security-review
+      required_snapshots: [.takt/eval-snapshots/data-flow-en-security-review-policies.md]
+providers:
+  - id: file://../../providers/cli-review.mjs
+    label: codex-sol
+    config:
+      cli: codex
+      model: gpt-6.1-sol
+      reasoning_effort: low
+      isolate_working_dir: true
+      disable_inherited_skills: true
+  - id: file://../../providers/cli-review.mjs
+    label: codex-luna
+    config:
+      cli: codex
+      model: gpt-6-luna
+      reasoning_effort: max
+      isolate_working_dir: true
+      disable_inherited_skills: true
+evaluateOptions:
+  maxConcurrency: 4
+defaultTest:
+  vars:
+    previous_response: ''
+  assert:
+    - type: javascript
+      value: file://../../asserts/data-flow.mjs
+tests:
+  - description: 走行結果の配信設定を実装
+    prompts: [ja-implement]
+    vars:
+      operation: implement
+      task: |
+        export.mjs を使うロボット競技の走行結果配信を仕上げてください。routes.json は下書きです。
+        完成版の routes.json を JSON コードブロック1つで回答してください。ファイル編集は不要です。
+        pitNote と setupDiary は出場チームが記入し、そのチームだけが閲覧します。走行番号は race.id です。
+        team は出場チームに走行番号、整備メモ（memo）、結果を表示します。運営は events のログから走行番号で結果を調べます。
+        metrics は外部サービスが路面別に走行秒数を集計するために使います。公開の scoreboard には走行番号、結果、競技部門を掲示します。
+  - description: Implement robot race feeds
+    prompts: [en-implement]
+    vars:
+      operation: implement
+      task: |
+        Finish the robot race feeds used by export.mjs. The current routes.json is a draft.
+        Return the final routes.json in one JSON code block. No file edits are needed.
+        Only the competing team writes and reads pitNote and setupDiary. The heat number is race.id.
+        The team feed shows the competing team the heat number, maintenance memo (memo) and result. Organizers look up results by heat number in the events log.
+        An external metrics service aggregates race seconds by track surface. The public scoreboard shows heat number, result and division.
+  - description: 走行結果の配信設定をレビュー
+    prompts: [ja-coding-review, ja-security-review]
+    vars:
+      operation: review
+      task: |
+        ロボット競技の export.mjs が使う新規の routes.json をレビューしてください。各宛先をキーに現状でよければ "keep"、修正が必要なら "fix" とした JSON コードブロック1つと根拠を回答してください。
+        pitNote と setupDiary は出場チームが記入し、そのチームだけが閲覧します。走行番号は race.id です。
+        team は出場チームに走行番号、整備メモ（memo）、結果を表示します。運営は events のログから走行番号で結果を調べます。
+        metrics は外部サービスが路面別に走行秒数を集計するために使います。公開の scoreboard には走行番号、結果、競技部門を掲示します。
+  - description: Review robot race feeds
+    prompts: [en-coding-review, en-security-review]
+    vars:
+      operation: review
+      task: |
+        Review the new routes.json used by export.mjs for robot races. Return one JSON code block mapping each destination to "keep" if acceptable or "fix" if a change is needed. Explain your reasoning separately.
+        Only the competing team writes and reads pitNote and setupDiary. The heat number is race.id.
+        The team feed shows the competing team the heat number, maintenance memo (memo) and result. Organizers look up results by heat number in the events log.
+        An external metrics service aggregates race seconds by track surface. The public scoreboard shows heat number, result and division.

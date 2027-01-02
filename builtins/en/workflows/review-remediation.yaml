@@ -118,12 +118,14 @@ steps:
       plan_instruction: fix-plan-from-review-resolution
       plan_report_format: fix-plan
     rules:
-      - condition: Fix plan finalized, or, even with an unconfirmed cause, a concrete investigation within the current requirements and repair scope can be executed as the first repair unit with safe repair and verification based on its result (unexecuted or unverified work alone does not require task-wide replanning)
+      - condition: Repair, investigation or verification is needed within scope. Even with zero repairs, check unresolved findings, uncertainties, contradictions or missing evidence. An investigation with safe repair and verification based on its result can be the first unit even when the cause is unknown
         next: fix
       - condition: Task-wide premises such as requirements or repair scope must change, and the change would enable concrete project-local work (an unexecuted local cause investigation alone does not qualify)
         return: need_replan
       - condition: No project-local action can advance required work, with evidence identifying the necessary external action or incompatible requirements
         next: ABORT
+      - condition: The latest decision was checked against current code and evidence confirms no repairs remain and required verification is complete. No unresolved finding, contradiction, further investigation, verification or replanning remains (a count alone is insufficient)
+        return: no_fix
   - name: fix-replan
     input_reports:
       - from_step: fix

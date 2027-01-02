@@ -439,6 +439,7 @@ describe('WorkflowEngine auto routing integration', () => {
       rules: undefined,
       router: { provider: 'deepseek-harness', model: 'deepseek/model:latest', providerOptions },
     };
+    const projectCwd = join(tmpDir, 'original-project');
     vi.mocked(runAgent).mockImplementation(async (persona, task, options) => {
       options?.onPromptResolved?.({
         systemPrompt: typeof persona === 'string' ? persona : '', userInstruction: task,
@@ -452,7 +453,7 @@ describe('WorkflowEngine auto routing integration', () => {
     mockRuleEvaluationSequence([{ index: 0, method: 'phase3_tag' }]);
     engine = new WorkflowEngine({
       name: 'router-profile-options', initialStep: 'implement', maxSteps: 1, steps: [step],
-    }, tmpDir, 'implement feature', createEngineOptions(tmpDir, { autoRouting }));
+    }, tmpDir, 'implement feature', createEngineOptions(projectCwd, { autoRouting }));
 
     expect((await engine.run()).status).toBe('completed');
     const routerCalls = vi.mocked(runAgent).mock.calls.filter(([persona]) => persona === 'auto-router');
@@ -460,6 +461,7 @@ describe('WorkflowEngine auto routing integration', () => {
     expect(routerCalls[0]?.[2]?.resolvedExecution).toMatchObject({
       provider: 'deepseek-harness', model: 'deepseek/model:latest', providerOptions,
     });
+    expect(routerCalls[0]?.[2]?.projectCwd).toBe(projectCwd);
   });
 
   it('Given a normal step needs AI routing, When the estimator prompt is built, Then it receives the normalized work snapshot', async () => {

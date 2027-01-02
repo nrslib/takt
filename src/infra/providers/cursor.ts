@@ -25,11 +25,12 @@ function toCursorOptions(options: ProviderCallOptions): CursorCallOptions {
     cwd: options.cwd,
     abortSignal: options.abortSignal,
     sessionId: options.sessionId,
+    sessionDispatchGuard: options.sessionDispatchGuard,
     model: options.model,
     permissionMode: options.permissionMode,
     onStream: options.onStream,
     onActivity: options.onActivity,
-    cursorApiKey: options.cursorApiKey ?? resolveCursorApiKey(),
+    cursorApiKey: options.cursorApiKey ?? resolveCursorApiKey(options.projectCwd ?? options.cwd),
     cursorCliPath: resolveCursorCliPath(),
     childProcessEnv: options.childProcessEnv,
     preparedMcp: options.preparedMcp,
@@ -39,6 +40,7 @@ function toCursorOptions(options: ProviderCallOptions): CursorCallOptions {
 
 /** Cursor provider — delegates to Cursor Agent CLI */
 export class CursorProvider implements Provider {
+  readonly validatesSessionAtDispatch = true;
   readonly supportsStructuredOutput = false;
   readonly supportsNativeImageInput = false;
   readonly supportedMcpTransports: ReadonlySet<'stdio' | 'sse' | 'http'> = new Set(['stdio', 'http']);

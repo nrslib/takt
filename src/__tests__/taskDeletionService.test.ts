@@ -71,14 +71,18 @@ it('runs local cleanup only after ACK and keeps the task if that cleanup fails',
 
 it('reserves before inspecting the clone and releases the reservation on failure', async () => {
   const f = fixture();
+  const worktreePath = '/project/.takt/worktrees/failed';
+  f.store.update((current) => ({ tasks: current.tasks.map((task) => ({ ...task, worktree_path: worktreePath })) }));
   const target = toTaskState(f.store.getTasksFilePath(), f.state().tasks[0]!);
   await expect(f.service.deleteLocalTaskWithInspection(target, async () => {
     expect(f.state().tasks[0]?.deletion?.id).toBeTruthy();
     throw new Error('unpublished');
   })).rejects.toThrow('unpublished');
   expect(f.state().tasks[0]?.deletion).toBeUndefined();
+  expect(f.state().tasks[0]?.worktree_path).toBe(worktreePath);
   await f.service.deleteLocalTaskWithInspection(target, async () => {
     expect(f.state().tasks[0]?.deletion?.id).toBeTruthy();
+    return worktreePath;
   });
   expect(f.state().tasks).toEqual([]);
 });

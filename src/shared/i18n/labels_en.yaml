@@ -450,6 +450,14 @@ tui:
     exceededStart: "Saved stopping position: {start} (iteration {iteration})"
 
 director:
+  goalProposalBatchRequest: "Prepare a batch of new goal proposals based on what was agreed."
+  makeGoalDescription: "Create one goal proposal (optional comment)"
+  makeGoalsDescription: "Create a batch of new goal proposals (optional comment)"
+  goalProposalCommandHelp: |-
+    /make-goal [comment] requests one goal proposal.
+    /make-goals [comment] requests a batch of new goal proposals.
+    Previously, adding a comment to /make-goal requested a batch.
+  unsupportedGoalProposalRequest: "The connected daemon does not support this goal proposal request. Run `takt daemon stop` with the same TAKT_CONFIG_DIR, then start the updated version with `takt daemon --resident` and retry."
   goalProposalRequest: "Prepare a goal proposal based on what was agreed in the current conversation. Choose the action that fits the target: new registration, editing a saved proposal, or revising a registered goal. If the target or agreement is unclear, ask for the missing information without creating a proposal."
   goalRevised: "The goal agreement was revised."
   goalRevisionPending: "The goal agreement was revised. Manager notification is pending retry."
@@ -463,7 +471,6 @@ director:
   registrationCompleted: "Manager registration result ({kind}): {ids}"
   registrationFailed: "Manager registration failed. Automatic retry is disabled. {reason}\nSaved IDs: {ids}"
   dismissProposal: "Dismiss proposal"
-  requestGoalProposal: "Please create a goal proposal."
   proposalCreated: "Goal proposal created: {id} (v{revision}): {objective}"
   proposalUpdated: "Goal proposal updated: {id} (v{revision}): {objective}"
   slackStatuses:
@@ -472,7 +479,7 @@ director:
     error: "Director｜Request failed"
     notice: "Director｜Updates"
   slackAcceptance: "Status: accepted and waiting for processing.\nOperation ID {id}"
-  slackProposalHint: "When the details are settled, send make-goal on its own to create a goal proposal."
+  slackProposalHint: "Send make-goal for one goal proposal or make-goals for a batch of new proposals. Both commands accept an optional comment on the same line."
   slackReadDetails: "See the Director TUI for the full reply."
   slackReadNoticeDetails: "In the Director TUI, ask for notification {id} to see the full text."
   patrolFailed: "Director patrol failed"
@@ -538,6 +545,7 @@ director:
   managerInterrupted: "Manager {managerId} message was interrupted (operation ID: {operationId}): {message}"
 manager:
   verifyRepositoryRequired: "Which repository should be verified? Specify the repository, create a proposal with /make-goal, and run /verify again."
+  verifyProposalSelectionRequired: "Open the Manager for this workspace in the TUI, use Ctrl+P to display the proposal you want to verify, then run /verify again."
   verifyProposalRevision: "Verification for proposal revision {revision}"
   verifyProposalQuintGenerationFailed: "Could not generate a Quint specification for this proposal."
   verifyProposalQuintOutcome:
@@ -601,7 +609,7 @@ manager:
   assignmentHeading: "Assignment: {name}"
   assignmentHeadingMultiple: "Assignment: {name} + {count} more"
   counts: "Ongoing {goals} / Awaiting merge {awaiting} / Pending {questions}"
-  inputHint: "Enter Send  Shift+Enter Newline  Esc Interrupt  ^R Inquiries  ^G Goals  ^T Epics  ^C Exit"
+  inputHint: "Enter Send  Shift+Enter Newline  Esc Interrupt  ^P Proposals  ^R Inquiries  ^G Goals  ^T Epics  ^C Exit"
   epics:
     listTitle: "Epics"
     detailTitle: "Epic details"
@@ -641,7 +649,10 @@ manager:
       failed: "Failed"
       superseded: "Superseded"
       stale: "Stale"
-  makeGoalDescription: "Create or regenerate a goal proposal"
+  makeGoalDescription: "Create one goal proposal (optional comment)"
+  makeGoalsDescription: "Create a batch of new goal proposals (optional comment)"
+  summaryNextHint: "^P Next proposal"
+  goBatchSummaryRequest: "Create a batch of new goal proposals for the agreed items."
   clearDescription: "Clear the conversation and start fresh"
   slackGoalApprove: "Register goal"
   trackingIssue: "Tracking issue {url}"
@@ -650,7 +661,7 @@ manager:
   slackGoalDismiss: "Return to conversation without registering"
   summaryInputHint: "↑↓ Choose  Enter Confirm  Esc Return without registering  Ctrl+C Exit"
   summaryInputHintWorking: "↑↓ Choose  Enter Confirm  Esc Interrupt  Ctrl+C Exit"
-  goSummaryRequest: "Summarize the current conversation for goal registration. Return the objective, out-of-scope items, acceptance criteria, and work constraints in the structured response's summary. If there is insufficient material to summarize, explain why in message and return summary: null."
+  goSummaryRequest: "Summarize the current conversation for goal registration. Return the objective, out-of-scope items, acceptance criteria, compatibility policy, and work constraints in the structured response's summary. If there is insufficient material to summarize, explain why in message and return summary: null."
   goSummaryUnavailable: "There is not enough information to prepare a goal proposal. Please continue the conversation."
   summaryWorking: "Preparing a goal proposal"
   summary:
@@ -664,6 +675,8 @@ manager:
     detailsInTranscript: "Scroll up to read the full proposal."
     outOfScope: "Out of scope"
     acceptanceCriteria: "Acceptance criteria"
+    compatibility: "Compatibility"
+    unconfirmed: "Unconfirmed"
     constraints: "Work constraints"
     none: "None"
     approve: "Register goal"
@@ -673,8 +686,8 @@ manager:
     issueHint: "↑↓ Select  Enter Confirm  Esc Return to proposal"
     issueCancel: "Return to proposal"
     issueCancelled: "Continue from the goal proposal."
-    continue: "Return to conversation without registering"
-    dismissHint: "Choosing “Return to conversation without registering” or typing changes dismisses the proposal."
+    continue: "Dismiss this proposal"
+    dismissHint: "Esc or typing keeps the proposal. Ctrl+P shows it again."
   inputUnavailableDuringAbort: "Cannot enter input during abort confirmation. Finish the confirmation before typing."
   inputUnavailableDuringDelete: "Cannot enter input during delete confirmation. Finish the confirmation before typing."
   conversationFailureNotification: |-
@@ -696,6 +709,8 @@ manager:
     abort: "Abort"
     delete: "Delete"
   selectionHint: "↑↓ Choose / Enter Select / Esc Close"
+  goalBatchSelectHint: "Space Select/unselect / D Delete selected ({count})"
+  goalBatchConfirmHint: "↑ Cancel / ↓ Delete / Enter Select / Esc Back / PgUp PgDn Targets"
   selectionEmpty:
     repository: "No assigned repositories."
     answer: "No pending inquiries to answer."
@@ -732,6 +747,7 @@ manager:
     recordedPreparation: "The preparation task recorded commit {head}."
     mergeAction: "Next: review the current pull request and merge it into {branch} when it is ready."
     failureDetailOmitted: "The PR operation failed. See the Manager conversation and goal record for details."
+    batchApprovalDeliveryFailed: "The saved proposals are awaiting approval. Slack could not display approval controls for one or more proposals."
     standaloneFailureDetailOmitted: "The PR operation failed. See the Manager conversation for details."
     prFailureAction: "Next: check the Manager conversation or goal record for details."
     goalStatuses:

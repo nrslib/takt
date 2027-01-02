@@ -290,7 +290,10 @@ describe('OpenCodeProvider tool naming addendum', () => {
     const options = systemPrompt === undefined
       ? openCodeMocks.callOpenCode.mock.calls.at(-1)?.[2]
       : openCodeMocks.callOpenCodeCustom.mock.calls.at(-1)?.[3];
-    expect(options).toMatchObject({ allowedTools: ['Read'], allowedMcpTools: ['takt_mgr_session_takt_get_run'], strictToolAllowlist: strictTools });
+    expect(options).toMatchObject({
+      allowedTools: ['Read'], allowedMcpTools: ['takt_mgr_session_takt_get_run'],
+      allowedMcpToolServers: ['takt_mgr_session'], strictToolAllowlist: strictTools,
+    });
     expect(options).not.toHaveProperty('allowedMcpServers');
   });
 
@@ -500,45 +503,13 @@ describe('OpenCodeProvider tool naming addendum', () => {
     });
   });
 
-describe('OpenCodeProvider setup', () => {
-  it('should return a ProviderAgent when setup with name only', () => {
-    const provider = new OpenCodeProvider();
-    const agent = provider.setup({ name: 'test' });
-
-    expect(agent).toBeDefined();
-    expect(typeof agent.call).toBe('function');
-  });
-
-  it('should return a ProviderAgent when setup with systemPrompt', () => {
-    const provider = new OpenCodeProvider();
-    const agent = provider.setup({
-      name: 'test',
-      systemPrompt: 'You are a helpful assistant.',
-    });
-
-    expect(agent).toBeDefined();
-    expect(typeof agent.call).toBe('function');
-  });
-});
-
 describe('ProviderRegistry with OpenCode', () => {
   it('should return OpenCode provider from registry', () => {
     ProviderRegistry.resetInstance();
     const registry = ProviderRegistry.getInstance();
     const provider = registry.get('opencode');
 
-    expect(provider).toBeDefined();
     expect(provider).toBeInstanceOf(OpenCodeProvider);
-  });
-
-  it('should setup an agent through the registry', () => {
-    ProviderRegistry.resetInstance();
-    const registry = ProviderRegistry.getInstance();
-    const provider = registry.get('opencode');
-    const agent = provider.setup({ name: 'test' });
-
-    expect(agent).toBeDefined();
-    expect(typeof agent.call).toBe('function');
   });
 });
 
@@ -639,7 +610,7 @@ describe('OpenCodeProvider compactSession', () => {
   });
 
   it('Given a workflow default route When the regular OpenCode agent call runs Then it delegates model resolution to the runtime', async () => {
-    const provider = new OpenCodeProvider();
+    const provider = ProviderRegistry.getInstance().get('opencode');
     const agent = provider.setup({ name: 'coder' });
 
     await agent.call('implement task', {

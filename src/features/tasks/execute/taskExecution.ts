@@ -20,6 +20,7 @@ import type {
 } from './types.js';
 import { resolveTaskExecution, resolveTaskIssue, type ResolveTaskExecutionOptions } from './resolveTask.js';
 import { buildTraceTaskMetadata } from './traceTaskMetadata.js';
+import { beginRunSummary, prepareCompletedRunSummary, savePreparedRunSummary } from '../../../infra/pr-summary/service.js';
 import { postExecutionFlow } from './postExecution.js';
 import { GoalAbortMonitor, GoalAbortedError, GoalPausedError } from './goalAbortMonitor.js';
 import { TaskStoppedError } from '../../../infra/task/taskStop.js';
@@ -145,7 +146,7 @@ async function executeTaskAndCompleteWithDetailsInScope(
         taskPrefix: parallelOptions?.taskPrefix,
         taskColorIndex: parallelOptions?.taskColorIndex,
         taskDisplayLabel: parallelOptions?.taskDisplayLabel,
-      });
+      }, parallelOptions?.ciSlot);
       return { success: result.success,
         ...(result.completion === undefined ? {} : {
           completion: result.completion, runSlug: result.runSlug, failureReason: result.completion.failureReason,
@@ -300,6 +301,8 @@ async function executeTaskAndCompleteWithDetailsInScope(
     loopAnalysisPublication = autoPr && branch
       ? createLoopAnalysisPublicationCoordinator(branch)
       : undefined;
+    const summaryBase = prContext === undefined
+      ? await beginRunSummary(projectRootCwd, execCwd, taskAbortSignal) : undefined;
     workflowStarted = true;
     let taskRunResult = await taskExecutor({
       task: taskSpec?.taskPrompt ?? task.content,
@@ -396,11 +399,16 @@ async function executeTaskAndCompleteWithDetailsInScope(
         shouldCreatePr: autoPr,
         managedPr,
         shouldPublishBranchToOrigin,
+        ...(prContext === undefined ? {} : { prContext }),
         draftPr,
         workflowIdentifier,
         abortSignal: taskAbortSignal,
         issues,
         orderContent: taskSpec?.orderContent,
+        ...(taskRunResult.runDirectory === undefined ? {} : {
+          summaryRun: { task: taskSpec?.orderContent ?? task.content, runDirectory: taskRunResult.runDirectory,
+            reportDirectory: taskRunResult.reportDirectory },
+        }),
         outputMode: parallelOptions?.outputMode,
         taskPrefix: parallelOptions?.taskPrefix,
         taskColorIndex: parallelOptions?.taskColorIndex,
@@ -417,7 +425,17 @@ async function executeTaskAndCompleteWithDetailsInScope(
     }
 
     goalAbortMonitor?.check();
-    if (taskRunResult.success && isManagedTaskInterruption(taskAbortController.signal.reason)) throw taskAbortController.signal.reason;
+
+    let summary: Awaited<ReturnType<typeof prepareCompletedRunSummary>>;
+    if (taskSuccess && !taskAbortSignal?.aborted
+      && prUrl === undefined && prFailedError === undefined && postExecutionTaskError === undefined
+      && summaryBase !== undefined && taskRunResult.runDirectory !== undefined && runSlug !== undefined) {
+      summary = await prepareCompletedRunSummary({ cwd: projectRootCwd, executionDirectory: execCwd, base: summaryBase, runId: runSlug,
+        task: taskSpec?.orderContent ?? task.content, runDirectory: taskRunResult.runDirectory,
+        reportDirectory: taskRunResult.reportDirectory, signal: taskAbortSignal });
+      goalAbortMonitor?.check();
+    }
+    if (taskSuccess && isManagedTaskInterruption(taskAbortController.signal.reason)) throw taskAbortController.signal.reason;
 
     if (postExecutionTaskError !== undefined) {
       const taskResult = buildBooleanTaskResult({
@@ -467,6 +485,7 @@ async function executeTaskAndCompleteWithDetailsInScope(
     const completion = snapshot(taskRunResult.success, taskRunResult.success ? undefined : taskResult.response);
     if (completion !== undefined) taskResult.completion = completion;
     persistTaskResult(taskRunner, taskResult, { emitStatusLog });
+    if (summary !== undefined) await savePreparedRunSummary(summary);
     return {
       success: taskRunResult.success,
       ...(taskRunResult.success ? {} : { failureReason: taskResult.response }),

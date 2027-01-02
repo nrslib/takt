@@ -4,15 +4,17 @@ import { makeGoalRequest } from '../features/manager/goalProposalRequest.js';
 import { connectConversationIpc } from '../features/daemon/conversationReadiness.js';
 import { ConversationStateStore } from '../infra/daemon/conversationStateStore.js';
 import * as daemonFiles from '../infra/daemon/privateFile.js';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFile } from 'node:fs/promises';
+import * as imageFiles from 'node:fs/promises';
 import * as net from 'node:net';
 import { createElement } from 'react';
 import { cleanup, render } from 'ink-testing-library';
 import { createSessionImageAttachmentStore } from '../features/interactive/imageAttachments.js';
 import { readClipboardImage } from '../features/interactive/clipboardImage.js';
 import { ManagerView } from '../features/manager/ManagerView.js';
+import { ManagerImageAttachments } from '../features/manager/imageAttachments.js';
 import { DirectorView } from '../features/director/DirectorView.js';
 import { createDirectorTurnExecutor } from '../features/director/turnExecutor.js';
 import { MAX_CONVERSATION_TEXT_BYTES } from '../shared/types/conversation-activity.js';
@@ -26,6 +28,8 @@ import { ConversationIpcClient } from '../features/manager/conversationIpcClient
 import { FileEventStore } from '../infra/daemon/eventStore.js';
 import { EventRecordWriteSchema } from '../infra/daemon/eventRecord.js';
 import type { AcceptedEvent } from '../core/daemon/events.js';
+import { webOperationEventId } from '../core/daemon/webOperation.js';
+import { FileAsyncLock } from '../infra/daemon/lock.js';
 import type { TurnResult } from '../core/daemon/messages.js';
 import { ConversationTransferReceiver } from '../features/manager/conversationTransferReceiver.js';
 import * as frames from '../features/daemon/conversationFrames.js';
@@ -45,6 +49,7 @@ import { getGlobalConfigDir } from '../infra/config/paths.js';
 import { removeDaemonOwner, writeDaemonOwner } from '../infra/daemon/owner.js';
 import { writeLegacyConversation, conversationRecord } from './helpers/conversation-fixtures.js';
 import { conversationId } from '../infra/conversations/identity.js';
+import { ConversationImageStore } from '../infra/conversations/imageAttachments.js';
 import type { PendingSummary } from '../infra/conversations/schema.js';
 import { goalRecord } from './helpers/goal-fixtures.js';
 import { askTaktGoalQuestion } from '../features/mcp/goalQuestionOperations.js';
@@ -59,6 +64,7 @@ import { createManagerTurnExecutor } from '../features/manager/turnExecutor.js';
 import { makeProvider } from './test-helpers.js';
 import type { ProviderAgent } from '../infra/providers/types.js';
 import { deferred, humanTurnText } from './helpers/daemon-turn.js';
+import { whileDaemonSaveLockIsHeld } from './helpers/daemon-save-contention.js';
 import { measureWidth } from '../shared/utils/grapheme.js';
 import { stripAnsi } from '../shared/utils/text.js';
 import { createWorkspace, removeWorkspaceRepository } from '../infra/config/global/workspaceRegistry.js';
@@ -153,6 +159,130 @@ beforeEach(async () => {
 afterEach(async () => { cleanup(); client.close(); await fixture.close(); await server.close(); vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 async function complete() { await vi.waitFor(() => expect(client.getSnapshot().readStatus).toBe('complete'), { timeout: 10_000 }); }
 
+function savedAdmissions() {
+  const eventDirectory = join(directory, 'daemon-events');
+  return readdirSync(eventDirectory).filter((file) => file.endsWith('.json'))
+    .map((file) => EventRecordWriteSchema.parse(JSON.parse(readFileSync(join(eventDirectory, file), 'utf8')) as unknown))
+    .map(({ event }) => event);
+}
+
+it.each([0, 6_000])('opens the original connection after a new conversation waits %i ms for its lock', async (holdMs) => {
+  const id = conversationId(assignment);
+  const path = join(directory, 'conversations', `${id}.json`);
+  rmSync(path);
+  await whileDaemonSaveLockIsHeld(`${path}.lock`, holdMs, () => client.connect());
+  await complete();
+  expect(client.getSnapshot()).toMatchObject({ connection: 'connected', state: { conversationId: id } });
+  expect((await fixture.store.read(id))?.record.id).toBe(id);
+});
+
+it.each([
+  { entry: 'Manager TUI', refresh: false }, { entry: 'Manager TUI', refresh: true },
+  { entry: 'Director Web', refresh: false }, { entry: 'Director Web', refresh: true },
+])('returns the original $entry admission after a 10 s event lock wait (refresh=$refresh)', async ({ entry, refresh }) => {
+  const webOperation = entry === 'Director Web' ? { id: randomUUID(), fingerprint: 'a'.repeat(64) } : undefined;
+  if (webOperation !== undefined) {
+    client.close();
+    client = new ConversationIpcClient({ kind: 'daemon' }, undefined, { reconnect: false, async connectDaemon() {
+      const socket = await connectConversationIpc(directory, owner, 'director');
+      if (socket === undefined) throw new Error('Director IPC readiness failed');
+      return socket;
+    } });
+  }
+  await client.connect(); await complete();
+  const onAccepted = vi.fn();
+  const eventDirectory = join(directory, 'daemon-events');
+  const { result: [accepted] } = await whileDaemonSaveLockIsHeld(join(eventDirectory, '.lock'), 10_000, async () => {
+    const submission = client.submit({ kind: 'message', text: 'Wait for the original admission' }, onAccepted, webOperation);
+    return Promise.all([submission, refresh ? client.refresh() : undefined]);
+  });
+  await complete();
+  await vi.waitFor(() => expect(client.snapshotInProgress).toBe(false));
+  expect(accepted).toMatchObject({ kind: 'accepted', operationId: expect.any(String) });
+  if (accepted.kind !== 'accepted') throw new Error('Missing admission');
+  expect(onAccepted).toHaveBeenCalledExactlyOnceWith(accepted.operationId, accepted.acceptedSequence);
+  const saved = savedAdmissions().filter((event) => event.operationId === accepted.operationId);
+  expect(saved).toHaveLength(1);
+  if (webOperation !== undefined) expect(saved[0]!.eventId).toBe(webOperationEventId(webOperation.id));
+});
+
+it.each((['open', 'image submission'] as const).flatMap((operation) => [
+  { operation, firstHoldMs: 4_000, eventHoldMs: 0 },
+  { operation, firstHoldMs: 0, eventHoldMs: 4_000 },
+  { operation, firstHoldMs: 4_000, eventHoldMs: 4_000 },
+]))('waits for $operation when locks hold $firstHoldMs and $eventHoldMs ms in sequence', async ({ operation, firstHoldMs, eventHoldMs }) => {
+  const id = conversationId(assignment);
+  const eventLockPath = join(directory, 'daemon-events', '.lock');
+  const statePath = join(directory, 'conversations', `${id}.json`);
+  let firstLockPath: string;
+  let request: () => Promise<unknown>;
+  if (operation === 'open') {
+    rmSync(statePath);
+    firstLockPath = `${statePath}.lock`;
+    request = () => client.connect();
+  } else {
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const temporary = createSessionImageAttachmentStore(repository);
+    await client.connect(); await complete();
+    const source = await temporary.saveImage(png, 'image/png');
+    const prepared = await client.prepareImage(source.tempPath).finally(() => temporary.cleanup());
+    firstLockPath = join(new ConversationImageStore(repository, id).directory, '.lock');
+    request = () => client.submit({ kind: 'message', text: 'Inspect ' + prepared.placeholder, imageAttachmentIds: [prepared.id] });
+  }
+
+  const lock = new FileAsyncLock();
+  const options = { signal: new AbortController().signal, timeoutMs: 5_000 };
+  const releaseFirst = await lock.acquire(firstLockPath, options);
+  const releaseEvent = await lock.acquire(eventLockPath, options);
+  const firstEntered = deferred<void>();
+  const eventEntered = deferred<void>();
+  const acquire = FileAsyncLock.prototype.acquire;
+  const entered = vi.spyOn(FileAsyncLock.prototype, 'acquire').mockImplementation(function (this: FileAsyncLock, path, options) {
+    if (path === firstLockPath) firstEntered.resolve();
+    if (path === eventLockPath) eventEntered.resolve();
+    return acquire.call(this, path, options);
+  });
+  let firstReleased = false;
+  let eventReleased = false;
+  try {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const response = request();
+    const responseBeforeLock = response.then(() => { throw new Error('Request finished before reaching the expected lock'); });
+    await Promise.race([firstEntered.promise, responseBeforeLock]);
+    await vi.advanceTimersByTimeAsync(firstHoldMs);
+    expect(entered.mock.calls.some(([path]) => path === eventLockPath)).toBe(false);
+    await releaseFirst();
+    firstReleased = true;
+    await Promise.race([eventEntered.promise, responseBeforeLock]);
+    if (operation === 'open') expect((await fixture.store.read(id))?.record.id).toBe(id);
+    else expect(savedAdmissions()).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(eventHoldMs);
+    await releaseEvent();
+    eventReleased = true;
+    if (operation === 'open') await response;
+    else {
+      const accepted = await response;
+      expect(accepted).toMatchObject({ kind: 'accepted', operationId: expect.any(String) });
+      expect(savedAdmissions()).toHaveLength(1);
+    }
+  } finally {
+    vi.useRealTimers();
+    entered.mockRestore();
+    if (!eventReleased) await releaseEvent();
+    if (!firstReleased) await releaseFirst();
+  }
+});
+
+it('receives the saving failure if all three admission trials time out', async () => {
+  await client.connect(); await complete();
+  const { result, times } = await whileDaemonSaveLockIsHeld(join(directory, 'daemon-events', '.lock'), 94_001,
+    () => client.submit({ kind: 'message', text: 'No admission reaches disk' }));
+  expect(times).toEqual([0, 31_000, 64_000]);
+  expect(result).toMatchObject({ kind: 'error', code: 'storage_error' });
+  expect(client.getSnapshot().connection).toBe('connected');
+  expect(savedAdmissions()).toHaveLength(0);
+});
+
 function useToolProvider(call: ProviderAgent['call']): void {
   const executor = createManagerTurnExecutor(repository, {
     ctx: { providerType: 'mock', lang: 'en', model: undefined, provider: makeProvider({ setup: () => ({ call }) }) },
@@ -178,8 +308,7 @@ it.each((['Manager', 'Director'] as const).flatMap((view) => [
     await finish.promise;
     options.onStream!({ type: 'text', data: { text: draft } });
     options.onStream!({ type: 'tool_use', data: { id: 'final', tool: 'StructuredOutput', input: {} } });
-    const reply = toolReply('確定C');
-    return view === 'Director' ? { ...reply, structuredOutput: { ...reply.structuredOutput, proposalAction: null } } : reply;
+    return toolReply('確定C');
   });
   const ctx = { providerType: 'mock' as const, lang: 'en' as const, model: undefined,
     provider: makeProvider({ setup: () => ({ call }), nativeStructuredOutputToolName: PROVIDER_NATIVE_STRUCTURED_OUTPUT_TOOL_NAME }) };
@@ -718,9 +847,9 @@ it('approves a Quint proposal after a later /clear completes during disconnectio
   } finally { finish.resolve(); reconnect.resolve(); await fixture.settled(); }
 });
 
-function toolReply(message = 'Tool turn finished') {
+function toolReply(message = 'Tool turn finished', proposalActions = true) {
   return { persona: 'manager', status: 'done' as const, content: '', timestamp: new Date(),
-    structuredOutput: { message, summary: null } };
+    structuredOutput: { message, summary: null, ...(proposalActions ? { proposalAction: null } : {}) } };
 }
 
 function currentToolPage() {
@@ -779,6 +908,339 @@ it('prepares a real image over IPC and delivers its durable path and bytes with 
   expect(readFileSync(prepared.path)).toEqual(png);
 });
 
+it.each(['delayed', 'retry', 'failed', 'cancelled'] as const)('handles %s IPC image input directory creation', async (scenario) => {
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const temporary = createSessionImageAttachmentStore(repository);
+  const source = await temporary.saveImage(png, 'image/png');
+  await client.connect(); await complete();
+  const entered = deferred<void>(); const resume = deferred<void>();
+  const mkdir = imageFiles.mkdir;
+  const paths: string[] = [];
+  const creation = vi.spyOn(imageFiles, 'mkdir').mockImplementation(async (...args) => {
+    const path = String(args[0]);
+    if (!path.startsWith(join(directory, 'conversation-image-inputs') + '/')) return mkdir(...args);
+    paths.push(path);
+    entered.resolve();
+    await resume.promise;
+    if (scenario === 'failed' || scenario === 'retry' && paths.length === 1) {
+      throw Object.assign(new Error('Input directory creation failed'), { code: 'EIO' });
+    }
+    return mkdir(...args);
+  });
+  const preparations = vi.spyOn(service, 'prepareImage');
+  const requests = vi.spyOn(service, 'openImageInputDirectory');
+  const controller = new AbortController();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const pending = client.prepareImage(source.tempPath, controller.signal);
+  void pending.catch(() => undefined);
+  try {
+    await Promise.race([entered.promise, pending]);
+    if (scenario === 'cancelled') controller.abort(new Error('Image cancelled'));
+    if (scenario !== 'retry') await vi.advanceTimersByTimeAsync(5_001);
+    resume.resolve();
+    if (scenario === 'cancelled') {
+      await expect(pending).rejects.toThrow('Image cancelled');
+      const next = await client.prepareImage(source.tempPath);
+      expect(readFileSync(next.path)).toEqual(png);
+    } else if (scenario === 'retry' || scenario === 'failed') {
+      await expect(pending).rejects.toThrow('Input directory creation failed');
+      const next = client.prepareImage(source.tempPath);
+      if (scenario === 'failed') await expect(next).rejects.toThrow('Input directory creation failed');
+      else expect(readFileSync((await next).path)).toEqual(png);
+      expect(paths).toHaveLength(2);
+      expect(paths[0]).toBe(paths[1]);
+    } else {
+      expect(readFileSync((await pending).path)).toEqual(png);
+    }
+    expect(new Set(requests.mock.calls.map(([attachmentId]) => attachmentId)).size).toBe(1);
+    expect(client.getSnapshot().connection).toBe('connected');
+    expect(preparations).toHaveBeenCalledTimes(scenario === 'failed' ? 0 : 1);
+    expect((await new ConversationImageStore(repository, conversationId(assignment)).read()).images)
+      .toHaveLength(scenario === 'failed' ? 0 : 1);
+  } finally {
+    resume.resolve(); vi.useRealTimers(); creation.mockRestore(); preparations.mockRestore(); requests.mockRestore(); temporary.cleanup();
+  }
+});
+
+it('exits the Manager during image input directory creation and cleans the directory after disconnect', async () => {
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  vi.mocked(readClipboardImage).mockResolvedValue({ data: png, mimeType: 'image/png' });
+  const connections = observeIpcConnections();
+  await client.connect(); await complete();
+  const stopPolling = captureAndStopPolling();
+  const exit = vi.fn(() => { app.unmount(); });
+  const app = render(createElement(ManagerView, { cwd: repository, lang: 'en', client, assignment, initialDiagnostics: [], onExit: exit }));
+  await stopPolling();
+  const entered = deferred<string>(); const resume = deferred<void>(); const created = deferred<void>();
+  const mkdir = imageFiles.mkdir;
+  const creation = vi.spyOn(imageFiles, 'mkdir').mockImplementation(async (...args) => {
+    const path = String(args[0]);
+    if (!path.startsWith(join(directory, 'conversation-image-inputs') + '/')) return mkdir(...args);
+    entered.resolve(path);
+    await resume.promise;
+    try { return await mkdir(...args); } finally { created.resolve(); }
+  });
+  const preparations = vi.spyOn(service, 'prepareImage');
+  try {
+    app.stdin.write('\x16');
+    const path = await entered.promise;
+    app.stdin.write('\x03');
+    await waitFor(() => expect(exit).toHaveBeenCalledOnce());
+    await waitFor(() => expect(connections[0]!.socket.destroyed).toBe(true));
+    resume.resolve();
+    await created.promise;
+    await waitFor(() => expect(existsSync(path)).toBe(false));
+    expect(preparations).not.toHaveBeenCalled();
+  } finally { resume.resolve(); creation.mockRestore(); preparations.mockRestore(); }
+}, 12_000);
+
+it('receives the original image preparation response over IPC after the storage retry budget', async () => {
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const temporary = createSessionImageAttachmentStore(repository);
+  const source = await temporary.saveImage(png, 'image/png');
+  await client.connect(); await complete();
+  const entered = deferred<void>();
+  const release = deferred<void>();
+  const serviceDone = deferred<void>();
+  const prepare = service.prepareImage.bind(service);
+  const requests = vi.spyOn(service, 'prepareImage').mockImplementation(async (input) => {
+    entered.resolve();
+    await release.promise;
+    try { return await prepare(input); } finally { serviceDone.resolve(); }
+  });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const pending = client.prepareImage(source.tempPath);
+  void pending.catch(() => undefined);
+  try {
+    await Promise.race([entered.promise, pending]);
+    await vi.advanceTimersByTimeAsync(94_000);
+    release.resolve();
+    const image = await pending;
+    expect(requests).toHaveBeenCalledOnce();
+    expect(client.getSnapshot().connection).toBe('connected');
+    expect(image.placeholder).toBe('[Image #1]');
+    expect(readFileSync(image.path)).toEqual(png);
+  } finally {
+    release.resolve();
+    vi.useRealTimers();
+    if (requests.mock.calls.length > 0) await serviceDone.promise;
+    requests.mockRestore();
+    temporary.cleanup();
+  }
+});
+
+it.each(['success', 'failure', 'disconnect', 'success with submit'] as const)(
+  'uses the original request for a final image sync at 100 seconds (%s)', async (outcome) => {
+    const connections = observeIpcConnections();
+    await client.connect(); await complete();
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const temporary = createSessionImageAttachmentStore(repository);
+    const source = await temporary.saveImage(png, 'image/png');
+    const cwd = join(repository, '.takt', 'manager-images',
+      conversationId({ kind: 'repository', repositoryDirectory: repository }));
+    const metadataPath = join(cwd, 'images.json');
+    const expired = [deferred<void>(), deferred<void>()];
+    const entered = deferred<void>(); const release = deferred<void>(); const done = deferred<void>();
+    let attempt = 0;
+    const prepare = daemonFiles.preparePrivateFileWrite;
+    const writes = vi.spyOn(daemonFiles, 'preparePrivateFileWrite').mockImplementation((path, content, report) => {
+      const write = prepare(path, content, report);
+      if (path !== metadataPath || !(JSON.parse(content) as { images: unknown[] }).images.length) return write;
+      return async (signal) => {
+        const previous = expired[attempt++];
+        if (previous === undefined) return write(signal);
+        vi.advanceTimersByTime(30_000);
+        try { await write(signal); } finally { previous.resolve(); }
+      };
+    });
+    const open = imageFiles.open;
+    const opened = vi.spyOn(imageFiles, 'open').mockImplementation(async (...args) => {
+      const handle = await open(...args);
+      if (args[0] === cwd && args[1] === 'r' && attempt === 3) {
+        const sync = handle.sync.bind(handle);
+        handle.sync = async () => {
+          entered.resolve();
+          await release.promise;
+          if (outcome === 'failure') throw Object.assign(new Error('Final sync failed'), { code: 'EIO' });
+          await sync();
+        };
+      }
+      return handle;
+    });
+    const servicePrepare = service.prepareImage.bind(service);
+    const requests = vi.spyOn(service, 'prepareImage').mockImplementation(async (input) => {
+      try { return await servicePrepare(input); } finally { done.resolve(); }
+    });
+    const submissions = vi.spyOn(service, 'submit');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const original = client.prepareImage(source.tempPath);
+    void original.catch(() => undefined);
+    try {
+      await Promise.race([expired[0]!.promise, original]);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await Promise.race([expired[1]!.promise, original]);
+      await vi.advanceTimersByTimeAsync(3_000);
+      await Promise.race([entered.promise, original]);
+      const submission = outcome === 'success with submit' ? client.submit({ kind: 'message', text: 'After image' }) : undefined;
+      void submission?.catch(() => undefined);
+      await client.refresh();
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(client.getSnapshot().connection).toBe('connected');
+      expect(submissions).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(30_000);
+      if (outcome === 'disconnect') {
+        connections[0]!.socket.destroy();
+        await expect(original).rejects.toThrow('disconnected');
+        release.resolve();
+        await done.promise;
+        await vi.advanceTimersByTimeAsync(500);
+        await complete();
+        expect(connections).toHaveLength(2);
+        expect(requests).toHaveBeenCalledTimes(1);
+        return;
+      }
+      expect(client.getSnapshot().connection).toBe('connected');
+      release.resolve();
+      if (outcome === 'failure') await expect(original).rejects.toMatchObject({
+        cause: 'operation_failed', message: expect.stringContaining('I/O deadline exceeded'),
+      });
+      else {
+        const image = await original;
+        expect(image).toMatchObject({ placeholder: '[Image #1]', path: join(cwd, 'attachments', 'image-1.png') });
+        expect(image.id).toBe((JSON.parse(readFileSync(metadataPath, 'utf8')) as { images: Array<{ id: string }> }).images[0]!.id);
+      }
+      if (submission !== undefined) {
+        await expect(submission).resolves.toMatchObject({ kind: 'accepted' });
+        expect(submissions).toHaveBeenCalledOnce();
+      }
+      expect(requests).toHaveBeenCalledTimes(1);
+      expect(attempt).toBe(3);
+      expect(JSON.parse(readFileSync(metadataPath, 'utf8'))).toMatchObject({ lastIndex: 1, images: [
+        { placeholder: '[Image #1]', fileName: 'image-1.png' },
+      ] });
+      expect(readFileSync(join(cwd, 'attachments', 'image-1.png'))).toEqual(png);
+    } finally {
+      release.resolve();
+      vi.useRealTimers();
+      if (requests.mock.calls.length > 0 && attempt === 3) await done.promise;
+      writes.mockRestore(); opened.mockRestore(); requests.mockRestore(); submissions.mockRestore();
+      temporary.cleanup();
+    }
+  }, 10_000);
+
+it.each(['both succeed', 'first fails', 'disconnect'] as const)('sends concurrent image preparations in order when %s', async (outcome) => {
+  const connections = observeIpcConnections();
+  await client.connect(); await complete();
+  const temporary = createSessionImageAttachmentStore(repository);
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const otherBytes = Buffer.concat([png, Buffer.from('second')]);
+  const firstSource = await temporary.saveImage(png, 'image/png');
+  const secondSource = await temporary.saveImage(otherBytes, 'image/png');
+  const firstEntered = deferred<void>(); const secondEntered = deferred<void>();
+  const firstRelease = deferred<void>(); const secondRelease = deferred<void>();
+  const firstDone = deferred<void>(); const secondDone = deferred<void>();
+  const prepare = service.prepareImage.bind(service);
+  const received: Buffer[] = [];
+  const requests = vi.spyOn(service, 'prepareImage').mockImplementation(async (input) => {
+    const bytes = readFileSync(input.sourcePath);
+    received.push(bytes);
+    if (bytes.equals(png)) {
+      firstEntered.resolve();
+      try {
+        await firstRelease.promise;
+        if (outcome === 'first fails') throw new Error('First preparation failed');
+        return await prepare(input);
+      } finally { firstDone.resolve(); }
+    }
+    secondEntered.resolve();
+    try { await secondRelease.promise; return await prepare(input); }
+    finally { secondDone.resolve(); }
+  });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const first = client.prepareImage(firstSource.tempPath);
+  const second = client.prepareImage(secondSource.tempPath);
+  void first.catch(() => undefined);
+  void second.catch(() => undefined);
+  try {
+    await Promise.race([firstEntered.promise, first]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(requests).toHaveBeenCalledTimes(1);
+    if (outcome === 'disconnect') {
+      connections[0]!.socket.destroy();
+      await expect(first).rejects.toThrow(/disconnected/u);
+      await expect(second).rejects.toThrow(/disconnected/u);
+      await vi.advanceTimersByTimeAsync(500);
+      await complete();
+      expect(connections).toHaveLength(2);
+      expect(requests).toHaveBeenCalledTimes(1);
+      return;
+    }
+    firstRelease.resolve();
+    if (outcome === 'first fails') await expect(first).rejects.toThrow();
+    else {
+      const image = await first;
+      expect(image.placeholder).toBe('[Image #1]');
+      expect(readFileSync(image.path)).toEqual(png);
+    }
+    await Promise.race([secondEntered.promise, second]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    secondRelease.resolve();
+    const image = await second;
+    expect(image.placeholder).toBe(outcome === 'first fails' ? '[Image #1]' : '[Image #2]');
+    expect(readFileSync(image.path)).toEqual(otherBytes);
+    expect(client.getSnapshot().connection).toBe('connected');
+    expect(received).toEqual([png, otherBytes]);
+  } finally {
+    firstRelease.resolve();
+    secondRelease.resolve();
+    vi.useRealTimers();
+    if (requests.mock.calls.length > 0) await firstDone.promise;
+    if (requests.mock.calls.length > 1) await secondDone.promise;
+    requests.mockRestore();
+    temporary.cleanup();
+  }
+}, 10_000);
+
+it('cancels only the queued image and preserves sending order for the other images', async () => {
+  await client.connect(); await complete();
+  const temporary = createSessionImageAttachmentStore(repository);
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const sources = await Promise.all([1, 2, 3].map((index) => temporary.saveImage(Buffer.concat([png, Buffer.from([index])]), 'image/png')));
+  const inFlight = new AbortController();
+  const controller = new AbortController();
+  const entered = deferred<void>(); const release = deferred<void>();
+  const prepare = service.prepareImage.bind(service);
+  const received: Buffer[] = [];
+  const requests = vi.spyOn(service, 'prepareImage').mockImplementation(async (input) => {
+    received.push(readFileSync(input.sourcePath));
+    if (received.length === 1) {
+      entered.resolve();
+      await release.promise;
+    }
+    return prepare(input);
+  });
+  const first = client.prepareImage(sources[0]!.tempPath, inFlight.signal);
+  const cancelled = client.prepareImage(sources[1]!.tempPath, controller.signal);
+  const last = client.prepareImage(sources[2]!.tempPath);
+  void cancelled.catch(() => undefined);
+  try {
+    await entered.promise;
+    controller.abort();
+    inFlight.abort();
+    await expect(cancelled).rejects.toBe(controller.signal.reason);
+    expect(requests).toHaveBeenCalledTimes(1);
+    release.resolve();
+    await expect(first).resolves.toMatchObject({ placeholder: '[Image #1]' });
+    await expect(last).resolves.toMatchObject({ placeholder: '[Image #2]' });
+    expect(received).toEqual([Buffer.concat([png, Buffer.from([1])]), Buffer.concat([png, Buffer.from([3])])]);
+  } finally {
+    release.resolve();
+    await Promise.allSettled([first, cancelled, last]);
+    requests.mockRestore();
+    temporary.cleanup();
+  }
+});
+
 it.each(['clipboard', 'split OSC'] as const)('keeps %s image delivery on the same mounted workspace TUI after removing its startup repository', async (gesture) => {
   const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
   vi.mocked(readClipboardImage).mockResolvedValue({ data: png, mimeType: 'image/png' });
@@ -829,6 +1291,158 @@ it.each(['clipboard', 'split OSC'] as const)('keeps %s image delivery on the sam
   }
 });
 
+it.each([
+  { gesture: 'clipboard', readFirst: false, exit: true },
+  { gesture: 'clipboard', readFirst: true, exit: true },
+  { gesture: 'inline', readFirst: false, exit: true },
+  { gesture: 'inline', readFirst: true, exit: true },
+  { gesture: 'clipboard', readFirst: false, exit: false },
+  { gesture: 'inline', readFirst: false, exit: false },
+] as const)('handles $gesture during re-preparation (read: $readFirst, exit: $exit)', async ({ gesture, readFirst, exit }) => {
+  const connections = observeIpcConnections();
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  vi.mocked(readClipboardImage).mockResolvedValue({ data: png, mimeType: 'image/png' });
+  const onExit = vi.fn();
+  await client.connect(); await complete();
+  const stopPolling = captureAndStopPolling();
+  const app = render(createElement(ManagerView, { cwd: repository, lang: 'en', client, assignment, initialDiagnostics: [], onExit }));
+  await stopPolling();
+  const preparing = vi.spyOn(client, 'prepareImage');
+  app.stdin.write('Inspect ');
+  app.stdin.write('\x16');
+  await waitFor(() => expect(app.lastFrame()).toContain('[Image #1]'));
+  const sourcePath = preparing.mock.calls[0]![0];
+  connections[0]!.socket.destroy();
+  await waitFor(() => expect(connections).toHaveLength(2)); await complete();
+  const entered = deferred<void>(); const release = deferred<void>(); const finished = deferred<void>();
+  const prepare = service.prepareImage.bind(service);
+  const requests = vi.spyOn(service, 'prepareImage').mockImplementationOnce(async (input) => {
+    try {
+      if (readFirst) {
+        const image = await prepare(input);
+        entered.resolve(); await release.promise;
+        return image;
+      }
+      entered.resolve(); await release.promise;
+      return await prepare(input);
+    } finally { finished.resolve(); }
+  });
+  try {
+    app.stdin.write('\r');
+    await waitFor(() => expect(requests).toHaveBeenCalledOnce());
+    await entered.promise;
+    if (gesture === 'clipboard') app.stdin.write('\x16');
+    else app.stdin.write(`\x1b]1337;File=inline=1:${png.toString('base64')}\x07`);
+    await waitFor(() => expect(preparing).toHaveBeenCalledTimes(3));
+    if (exit) {
+      app.stdin.write('\x03');
+      await waitFor(() => expect(onExit).toHaveBeenCalledOnce());
+      expect(requests).toHaveBeenCalledOnce();
+      expect(existsSync(sourcePath)).toBe(false);
+      release.resolve();
+      await expect(preparing.mock.results[1]!.value).rejects.toThrow(/closed|disconnected/u);
+      await expect(preparing.mock.results[2]!.value).rejects.toMatchObject({ name: 'AbortError' });
+      expect(requests).toHaveBeenCalledOnce();
+    } else {
+      expect(onExit).not.toHaveBeenCalled();
+      release.resolve();
+      await expect(preparing.mock.results[2]!.value).resolves.toMatchObject({ path: expect.any(String) });
+      expect(requests).toHaveBeenCalledTimes(2);
+      expect(requests.mock.calls.every(([input]) => input.handedOff === true)).toBe(true);
+    }
+  } finally {
+    release.resolve();
+    if (requests.mock.calls.length > 0) await finished.promise;
+    await Promise.allSettled(preparing.mock.results.map(({ value }) => value));
+    requests.mockRestore();
+    preparing.mockRestore();
+  }
+}, 12_000);
+
+it('keeps the daemon input readable after the Manager unmounts during image re-preparation', async () => {
+  const connections = observeIpcConnections();
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  vi.mocked(readClipboardImage).mockResolvedValue({ data: png, mimeType: 'image/png' });
+  await client.connect(); await complete();
+  const stopPolling = captureAndStopPolling();
+  const exit = vi.fn(() => { app.unmount(); });
+  const app = render(createElement(ManagerView, { cwd: repository, lang: 'en', client, assignment, initialDiagnostics: [], onExit: exit }));
+  await stopPolling();
+  const preparing = vi.spyOn(client, 'prepareImage');
+  app.stdin.write('Inspect ');
+  app.stdin.write('\x16');
+  await waitFor(() => expect(app.lastFrame()).toContain('[Image #1]'));
+  const original = preparing.mock.calls[0]![0];
+  connections[0]!.socket.destroy();
+  await waitFor(() => expect(connections).toHaveLength(2)); await complete();
+  const entered = deferred<string>(); const release = deferred<void>();
+  const finished = deferred<PromiseSettledResult<Buffer>>();
+  const prepare = ManagerImageAttachments.prototype.prepare;
+  const read = vi.spyOn(ManagerImageAttachments.prototype, 'prepare').mockImplementationOnce(async function (this: ManagerImageAttachments, ...args) {
+    entered.resolve(args[3]);
+    await release.promise;
+    try {
+      const bytes = readFileSync(args[3]);
+      const image = await prepare.apply(this, args);
+      finished.resolve({ status: 'fulfilled', value: bytes });
+      return image;
+    } catch (error) {
+      finished.resolve({ status: 'rejected', reason: error });
+      throw error;
+    }
+  });
+  const requests = vi.spyOn(service, 'prepareImage');
+  try {
+    app.stdin.write('\r');
+    const daemonSource = await entered.promise;
+    app.stdin.write('\x16');
+    await waitFor(() => expect(preparing).toHaveBeenCalledTimes(3));
+    app.stdin.write('\x03');
+    await waitFor(() => expect(exit).toHaveBeenCalledOnce());
+    await waitFor(() => expect(connections[1]!.socket.destroyed).toBe(true));
+    await waitFor(() => expect(existsSync(original)).toBe(false));
+    expect(readFileSync(daemonSource)).toEqual(png);
+    expect(requests).toHaveBeenCalledOnce();
+    release.resolve();
+    await expect(finished.promise).resolves.toEqual({ status: 'fulfilled', value: png });
+    await waitFor(() => expect(existsSync(daemonSource)).toBe(false));
+    expect(requests).toHaveBeenCalledOnce();
+  } finally {
+    release.resolve();
+    if (read.mock.calls.length > 0) await finished.promise;
+    read.mockRestore(); requests.mockRestore(); preparing.mockRestore();
+  }
+}, 12_000);
+
+it.each(['clipboard', 'inline'] as const)('exits the Manager while a sent %s image has no response', async (gesture) => {
+  const connections = observeIpcConnections();
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  vi.mocked(readClipboardImage).mockResolvedValue({ data: png, mimeType: 'image/png' });
+  await client.connect(); await complete();
+  const stopPolling = captureAndStopPolling();
+  const exit = vi.fn(() => { app.unmount(); });
+  const app = render(createElement(ManagerView, { cwd: repository, lang: 'en', client, assignment, initialDiagnostics: [], onExit: exit }));
+  await stopPolling();
+  const entered = deferred<void>(); const release = deferred<void>(); const ended = deferred<void>();
+  const prepare = service.prepareImage.bind(service);
+  const requests = vi.spyOn(service, 'prepareImage').mockImplementationOnce(async (input) => {
+    entered.resolve();
+    try { await release.promise; return await prepare(input); } finally { ended.resolve(); }
+  });
+  try {
+    app.stdin.write(gesture === 'clipboard' ? '\x16' : `\x1b]1337;File=inline=1:${png.toString('base64')}\x07`);
+    await entered.promise;
+    app.stdin.write('\x03');
+    await waitFor(() => expect(exit).toHaveBeenCalledOnce());
+    await waitFor(() => expect(connections[0]!.socket.destroyed).toBe(true));
+    expect(requests).toHaveBeenCalledOnce();
+  } finally {
+    release.resolve();
+    if (requests.mock.calls.length > 0) await ended.promise;
+    requests.mockRestore();
+  }
+}, 12_000);
+
 it('removes a prepared but unsent image when its IPC connection detaches', async () => {
   const temporary = createSessionImageAttachmentStore(repository);
   const source = await temporary.saveImage(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), 'image/png');
@@ -867,6 +1481,7 @@ it.each(['before publication', 'after publication'])(
     await waitFor(() => expect(toolRows()).toContain('previous'));
     firstDone.resolve(); await fixture.settled(); await refreshSnapshot(client, connections[0]!);
     await client.submit({ kind: 'message', text: 'Current turn' }); await fixture.executing(2);
+    await waitFor(() => expect(client.getSnapshot().state?.running).toMatchObject({ operationId: expect.any(String) }));
     const operationId = client.getSnapshot().state!.running!.operationId;
     vi.spyOn(daemonFiles, 'appendPrivateFile').mockImplementation(async (path, content) => {
       if (path.endsWith(join('conversation-tool-history', `${client.getSnapshot().state!.conversationId}.jsonl`))
@@ -927,7 +1542,7 @@ it('restores a tool-free human turn before later background tools on attachment 
       options.onStream!({ type: 'tool_use', data: { id: 'background', tool: 'Read', input: { file_path: 'background.ts' } } });
       options.onStream!({ type: 'tool_result', data: { id: 'background', content: 'background-tool-result', isError: false } });
     }
-    return toolReply();
+    return toolReply('Tool turn finished', invocation === 1);
   }));
   await client.connect(); await complete();
   await client.submit({ kind: 'message', text: 'Earlier tool-free question' }); await fixture.settled();
@@ -1019,7 +1634,7 @@ it.each(['human', 'background'] as const)('keeps a queued accepted message in sn
       options.onStream!({ type: 'tool_use', data: { id: 'first', tool: 'Read', input: { file_path: 'first.ts' } } });
       options.onStream!({ type: 'tool_result', data: { id: 'first', content: 'first tool result', isError: false } });
     }
-    return toolReply(current === 1 ? 'first reply' : 'second reply');
+    return toolReply(current === 1 ? 'first reply' : 'second reply', kind === 'human' || current > 1);
   }));
   await client.connect(); await complete(); await snapshotView();
   const log = () => vi.mocked(transcriptView.TranscriptView).mock.lastCall![0].entries.flatMap((entry) =>
@@ -1583,7 +2198,9 @@ it('keeps the selected slash completion and running turn while toggling and pagi
     await client.submit({ kind: 'message', text: 'Show history beside completions' });
     await waitFor(() => expect(toolRows()).toContain('completion-result'));
     app.stdin.write('/');
-    await waitFor(() => expect(app.lastFrame()).toContain('❯ /make-goal'));
+    await waitFor(() => expect(app.lastFrame()).toContain('❯ /make-goal '));
+    app.stdin.write('\x1b[B');
+    await waitFor(() => expect(app.lastFrame()).toContain('❯ /make-goals '));
     app.stdin.write('\x1b[B');
     await waitFor(() => expect(app.lastFrame()).toContain('❯ /verify'));
     const running = client.getSnapshot().state!.running;
@@ -1751,7 +2368,7 @@ it.each([false, true])('delivers Bash descriptions and ordered text through IPC 
     options.onStream!({ type: 'tool_result', data: { id: 'activity-tool', content: 'private-result-marker', isError: false } });
     options.onStream!({ type: 'text', data: { text: '調べがつきました。' } });
     await finish.promise;
-    const structuredOutput = { message: 'Final activity reply', summary: null };
+    const structuredOutput = { message: 'Final activity reply', summary: null, proposalAction: null };
     if (streamFinal) options.onStream!({ type: 'text', data: { text: JSON.stringify(structuredOutput) } });
     return { persona: 'manager', status: 'done',
       content: `${prose}\n調べがつきました。\n${JSON.stringify(structuredOutput)}`,
@@ -1765,6 +2382,7 @@ it.each([false, true])('delivers Bash descriptions and ordered text through IPC 
   const outputs = vi.fn();
   client.onOutput(outputs);
   const writes = vi.spyOn(daemonFiles, 'writePrivateFile');
+  const recoverableWrites = vi.spyOn(daemonFiles, 'preparePrivateFileWrite');
   const savedResults = vi.spyOn(fixture.events, 'saveResult');
   await client.connect(); await complete();
   const selected = await createTuiConversationPort(directory, { deliver: async () => ({ kind: 'delivered' }) }).resolve(assignment);
@@ -1835,7 +2453,7 @@ it.each([false, true])('delivers Bash descriptions and ordered text through IPC 
     const items = [];
     for await (const item of read.items) items.push(item);
     read.cancel();
-    for (const persisted of [writes.mock.calls, savedResults.mock.calls, items, client.getSnapshot()]) {
+    for (const persisted of [writes.mock.calls, recoverableWrites.mock.calls, savedResults.mock.calls, items, client.getSnapshot()]) {
       const json = JSON.stringify(persisted);
       for (const transient of [prose, '調べがつきました。', 'private-reasoning-marker']) expect(json).not.toContain(transient);
       JSON.parse(json, (key, value: unknown) => {
@@ -2344,7 +2962,7 @@ it('connects to the current daemon when the previous daemon stops during assignm
   client = new ConversationIpcClient(assignment, undefined, { reconnect: false, port: { ...port, async resolve(selected) {
     const resolved = await port.resolve(selected);
     await server.close();
-    await removeDaemonOwner(directory, owner, { signal: new AbortController().signal, timeoutMs: 5000 });
+    await removeDaemonOwner(directory, owner, new AbortController().signal);
     expired = true;
     return resolved;
   } } });
@@ -2361,9 +2979,10 @@ it('connects to the current daemon when the previous daemon stops during assignm
   }
 });
 
-it('continues ordinary TUI consultation without saving or displaying an unsolicited summary', async () => {
+it('rejects an unsolicited summary and preserves the pending proposal during ordinary TUI consultation', async () => {
   const summary = { objective: 'Unsolicited proposal', outOfScope: [], acceptanceCriteria: ['done'], constraints: [] };
-  const generate = vi.fn(async (_input: ManagerTurnInput) => ({ message: 'Use /make-goal', summary, sessionId: 'session', assignment }));
+  const generate = vi.fn(async (_input: ManagerTurnInput) => ({ message: 'Use /make-goal', summary,
+    proposalAction: { kind: 'create' as const }, sessionId: 'session', assignment }));
   doubles.resolve.mockResolvedValue({ provider: 'mock', model: null, language: 'en', contextKey: 'test', executor: { execute: generate } });
   const registration = vi.spyOn(goalService, 'registerReservedGoal');
   await client.connect(); await complete();
@@ -2378,12 +2997,11 @@ it('continues ordinary TUI consultation without saving or displaying an unsolici
   await submissions.mock.results.at(-1)!.value;
   await fixture.settled();
 
-  await waitFor(() => expect(app.lastFrame()).toContain('Use /make-goal'));
+  await waitFor(() => expect(app.lastFrame()).toContain(getLabel('manager.conversation.invalid_input', 'en')));
   expect(app.lastFrame()).not.toContain(summary.objective);
-  const dismissed = { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, state: 'dismissed' };
-  expect(client.getSnapshot().state).toMatchObject({ proposals: [], approvals: [dismissed], running: null });
   const record = conversationRecord(repository);
-  expect((await new ConversationStateStore(directory).read(record.id))?.record).toMatchObject({ proposals: [], approvals: [dismissed] });
+  expect(client.getSnapshot().state).toMatchObject({ proposals: record.proposals, approvals: [], running: null });
+  expect((await new ConversationStateStore(directory).read(record.id))?.record).toMatchObject({ proposals: record.proposals, approvals: [] });
   expect((await new GoalStore(repository).list()).goals).toEqual([]);
   expect(registration).not.toHaveBeenCalled();
 });
@@ -2394,10 +3012,12 @@ function confirmApprovalWithoutIssue(app: ReturnType<typeof render>): void {
   app.stdin.write('\r');
 }
 
-it('regenerates with /make-goal and registers only the new proposal after confirming the Issue choice on the same screen', async () => {
+it('revises with /make-goal and registers only the updated proposal after confirming the Issue choice on the same screen', async () => {
   const outputs: unknown[] = []; client.onOutput((output) => outputs.push(output));
   const summary = { objective: 'Replacement JSON export', outOfScope: ['CSV'], acceptanceCriteria: ['JSON exists'], constraints: [] };
-  const generate = vi.fn(async (_input: ManagerTurnInput) => ({ message: 'Replacement ready', summary, sessionId: 'session', assignment }));
+  const original = conversationRecord(repository).proposals[0]!;
+  const generate = vi.fn(async (_input: ManagerTurnInput) => ({ message: 'Replacement ready', summary,
+    proposalAction: { kind: 'revise' as const, proposalId: original.proposalId, revision: original.revision }, sessionId: 'session', assignment }));
   doubles.resolve.mockResolvedValue({ provider: 'mock', model: null, language: 'en', contextKey: 'test', executor: { execute: generate } });
   const registration = vi.spyOn(goalService, 'registerReservedGoal');
   await client.connect(); await complete();
@@ -2412,7 +3032,7 @@ it('regenerates with /make-goal and registers only the new proposal after confir
   }
   app.stdin.write('\r');
   await waitFor(() => expect(submissions.mock.calls.map(([command]) => command)).toEqual([
-    { kind: 'message', text: getLabel('manager.goSummaryRequest', 'en'), display: false, requestProposal: true },
+    { kind: 'message', text: getLabel('manager.goSummaryRequest', 'en'), display: false, requestProposal: true, goalProposalRequest: { mode: 'single' } },
   ]));
   await expect(submissions.mock.results[0]!.value).resolves.toMatchObject({ kind: 'accepted' });
   await fixture.settled();
@@ -2431,7 +3051,7 @@ it('regenerates with /make-goal and registers only the new proposal after confir
     proposals: [{ revision: 5, summary }], approvals: [], running: null,
   });
   const proposalId = client.getSnapshot().state!.proposals[0]!.proposalId;
-  expect(proposalId).not.toBe(record.proposals[0]!.proposalId);
+  expect(proposalId).toBe(record.proposals[0]!.proposalId);
   expect((await new ConversationStateStore(directory).read(record.id))!.record.proposals[0]!.proposalId).toBe(proposalId);
   expect(humanTurnText(generate.mock.calls[0]![0].prompt)).toBe(getLabel('manager.goSummaryRequest', 'en'));
   expect(registration).not.toHaveBeenCalled();
@@ -2602,7 +3222,8 @@ it.each([
   let pending: PendingSummary = { ...conversationRecord(repository).proposals[0]!, revision: 5,
     summary: { objective: 'Latest proposal five', outOfScope: [], acceptanceCriteria: ['Latest accepted'], constraints: [] } };
   doubles.resolve.mockResolvedValue({ provider: 'mock', model: null, language: 'en', contextKey: 'test', executor: {
-    execute: async () => ({ message: 'updated', summary: pending.summary, sessionId: 'session', assignment }),
+    execute: async () => ({ message: 'updated', summary: pending.summary,
+      proposalAction: { kind: 'revise' as const, proposalId: pending.proposalId, revision: pending.revision - 1 }, sessionId: 'session', assignment }),
   } });
   const registration = vi.spyOn(goalService, 'registerReservedGoal').mockImplementation(async ({ id }) => {
     const goal = { ...goalRecord(), ...pending.summary, id }; saveGoal(goal); return goal;
@@ -2642,7 +3263,7 @@ it.each([
     await waitFor(async () => expect((await fixture.store.read(selected.conversationId))?.record).toMatchObject({
       proposals: [{ revision: pending.revision, summary: pending.summary }], running: null }));
     pending = (await fixture.store.read(selected.conversationId))!.record.proposals[0]!;
-    expect(pending.proposalId).not.toBe(conversationRecord(repository).proposals[0]!.proposalId);
+    expect(pending.proposalId).toBe(conversationRecord(repository).proposals[0]!.proposalId);
     expect((client.getSnapshot().state?.proposals[0] ?? null)?.revision).toBe(4);
     vi.spyOn(service, 'snapshot').mockImplementation(async (id, request) => {
       const read = await snapshot(id); const wait = gate(); reads.push({ read, release: wait.release });
@@ -2654,7 +3275,7 @@ it.each([
     const choice = kind === 'approve_summary' ? { createIssue: false } : {};
     if (concurrent) socket.cork();
     if (kind === 'approve_summary') confirmApprovalWithoutIssue(app);
-    else app.stdin.write('\x1b[27u');
+    else app.stdin.write('\r');
     await waitFor(() => expect(submissions).toHaveBeenCalledOnce());
     let refreshed: Promise<void> | undefined;
     if (concurrent) { refreshed = client.refresh(); socket.uncork(); }
@@ -2681,7 +3302,7 @@ it.each([
     expect(registration).not.toHaveBeenCalled();
     expect((await new GoalStore(repository).list()).goals).toEqual([]);
     if (kind === 'approve_summary') confirmApprovalWithoutIssue(app);
-    else app.stdin.write('\x1b[27u');
+    else app.stdin.write('\r');
     await waitFor(() => expect(submissions).toHaveBeenCalledTimes(2));
     expect(submissions.mock.calls[1]![0]).toEqual({ kind, ...choice, proposalId: pending.proposalId, revision: 5, conversationId: selected.conversationId });
     expect(await submissions.mock.results[1]!.value).toMatchObject({ kind: 'accepted' });
@@ -2694,7 +3315,8 @@ it.each([
       expect(registration).toHaveBeenCalledOnce();
     } else {
       expect((await fixture.store.read(selected.conversationId))?.record.approvals).toEqual([
-        { proposalId: pending.proposalId, revision: pending.revision, repositoryDirectory: pending.repositoryDirectory, state: 'dismissed' },
+        { proposalId: pending.proposalId, revision: pending.revision, repositoryDirectory: pending.repositoryDirectory,
+          managerId: selected.conversationId, state: 'dismissed' },
       ]);
       expect((await new GoalStore(repository).list()).goals).toEqual([]);
       expect(registration).not.toHaveBeenCalled();
@@ -2834,7 +3456,7 @@ it('forwards attachment overrides into the daemon runtime and delivers the compl
   await waitFor(() => expect(output).toHaveBeenCalledWith(expect.objectContaining({ kind: 'result', result: { kind: 'reply', message: 'finished' } })));
   expect(doubles.resolve).toHaveBeenCalledWith(assignment, expect.any(AbortSignal), { provider: 'mock', model: 'chosen-model' });
   expect(execute.mock.calls.map(([input]) => humanTurnText(input.prompt))).toContain('continue');
-  expect(client.getSnapshot().state).toMatchObject({ running: null, revision: 5 });
+  expect(client.getSnapshot().state).toMatchObject({ running: null, revision: 4, proposals: conversationRecord(repository).proposals });
 });
 
 it('uses the explicit provider when opening even if the default provider plan is unavailable', async () => {

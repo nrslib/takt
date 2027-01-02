@@ -1,12 +1,14 @@
 import { createWatchSource } from './helpers/daemon-watch-source.js';
 import { registerProject } from '../infra/config/global/projectRegistry.js';
-import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import * as files from 'node:fs/promises';
 import { join } from 'node:path';
 import { Socket } from 'node:net';
 import { setImmediate } from 'node:timers/promises';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { Client } from './helpers/conversation-ipc-client.js';
 import { createConversationIpcServer } from '../features/daemon/conversationIpcServer.js';
+import { startDaemon } from '../features/daemon/runDaemon.js';
 import { conversationDaemon } from './helpers/conversation-daemon.js';
 import { deferred, humanTurnText } from './helpers/daemon-turn.js';
 import { createTuiConversationPort } from '../features/manager/tuiConversationPort.js';
@@ -34,8 +36,11 @@ import { createDirectorTurnExecutor } from '../features/director/turnExecutor.js
 import { DIRECTOR_MCP_SERVER_NAME } from '../features/director/mcp.js';
 import { jsonResult } from '../features/mcp/response.js';
 import { makeProvider } from './test-helpers.js';
+import { ConversationImageStore } from '../infra/conversations/imageAttachments.js';
+import { ManagerImageAttachments } from '../features/manager/imageAttachments.js';
 
 const doubles = vi.hoisted(() => ({ assignment: vi.fn() }));
+vi.mock('node:fs/promises', async (original) => ({ ...await original<typeof files>() }));
 vi.mock('../features/manager/assignment.js', async (original) => ({ ...await original<typeof import('../features/manager/assignment.js')>(),
   resolveCurrentManagerAssignment: doubles.assignment, resolveAssignedProjectRoot: async (path: string) => path }));
 vi.mock('../infra/task/repositoryDirectory.js', async (original) => ({ ...await original<typeof import('../infra/task/repositoryDirectory.js')>(),
@@ -89,6 +94,274 @@ afterEach(async () => {
   await fixture.close();
   await server.close();
   vi.restoreAllMocks();
+});
+
+it('uses the handed-off image only for its owning IPC attachment', async () => {
+  const a = await authenticated(); const b = await authenticated();
+  const first = await opened(a); const second = await opened(b);
+  await a.items(first.read.transferId); await b.items(second.read.transferId);
+  const root = await a.request('image_input_directory', { attachmentId: first.attachmentId });
+  await b.request('image_input_directory', { attachmentId: second.attachmentId });
+  const path = join((root.result as unknown as { path: string }).path, 'source.png');
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  writeFileSync(path, png, { mode: 0o600 });
+  const store = new ConversationImageStore(repository, selected.conversationId);
+  await expect(b.request('prepare_image', { attachmentId: second.attachmentId, sourcePath: path }))
+    .resolves.toMatchObject({ error: { code: 'invalid_input' } });
+  expect(await store.read()).toEqual({ images: [], lastIndex: 0 });
+  expect(readFileSync(path)).toEqual(png);
+  const response = await a.request('prepare_image', { attachmentId: first.attachmentId, sourcePath: path });
+  expect(response).toMatchObject({ result: { placeholder: '[Image #1]', path: expect.any(String) } });
+  expect(readFileSync((response.result as unknown as { path: string }).path)).toEqual(png);
+  expect(existsSync(path)).toBe(false);
+});
+
+it('retries an EIO when the attachment detaches before sending the image input', async () => {
+  const a = await authenticated();
+  const first = await opened(a);
+  await a.items(first.read.transferId);
+  const response = await a.request('image_input_directory', { attachmentId: first.attachmentId });
+  const { path } = response.result as unknown as { path: string };
+  const image = join(path, 'unsent.png');
+  writeFileSync(image, 'unsent', { mode: 0o600 });
+  const b = await authenticated();
+  const second = await opened(b);
+  await b.items(second.read.transferId);
+  const other = await b.request('image_input_directory', { attachmentId: second.attachmentId });
+  const otherImage = join((other.result as unknown as { path: string }).path, 'unsent.png');
+  writeFileSync(otherImage, 'still attached', { mode: 0o600 });
+  const rm = files.rm;
+  let attempts = 0;
+  vi.spyOn(files, 'rm').mockImplementation(async (...args) => {
+    if (args[0] === path && ++attempts === 1) throw Object.assign(new Error('Image input removal failed'), { code: 'EIO' });
+    await rm(...args);
+  });
+  a.socket.destroy();
+  await vi.waitFor(() => expect(existsSync(path)).toBe(false), { timeout: 3_000 });
+  expect(attempts).toBe(2);
+  expect(existsSync(image)).toBe(false);
+  expect(readFileSync(otherImage, 'utf8')).toBe('still attached');
+});
+
+it('keeps the image input until validation finishes after the attachment detaches', async () => {
+  const a = await authenticated();
+  const first = await opened(a);
+  await a.items(first.read.transferId);
+  const response = await a.request('image_input_directory', { attachmentId: first.attachmentId });
+  const { path } = response.result as unknown as { path: string };
+  const sourcePath = join(path, 'validating.png');
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  writeFileSync(sourcePath, png, { mode: 0o600 });
+  const entered = deferred<void>();
+  const resume = deferred<void>();
+  const prepare = ManagerImageAttachments.prototype.prepare;
+  vi.spyOn(ManagerImageAttachments.prototype, 'prepare').mockImplementation(async function (this: ManagerImageAttachments, ...args) {
+    entered.resolve();
+    await resume.promise;
+    return prepare.call(this, ...args);
+  });
+  const detach = vi.spyOn(service, 'detach');
+  try {
+    a.socket.write(encodeConversationFrame({ protocolVersion: 1, type: 'request', requestId: 'validate-before-cleanup',
+      method: 'prepare_image', params: { attachmentId: first.attachmentId, sourcePath } }));
+    await entered.promise;
+    a.socket.destroy();
+    await vi.waitFor(() => expect(detach).toHaveBeenCalledWith(first.attachmentId));
+    expect(readFileSync(sourcePath)).toEqual(png);
+  } finally { resume.resolve(); }
+  await vi.waitFor(() => expect(existsSync(path)).toBe(false), { timeout: 3_000 });
+});
+
+it.each(['directory', 'symlink'] as const)('reclaims stale image inputs before IPC publication (%s)', async (type) => {
+  const configDirectory = join(directory, 'startup-image-recovery');
+  await files.mkdir(configDirectory, { mode: 0o700 });
+  const start = () => startDaemon({ configDirectory, owner: { ...owner, resident: true },
+    tokens: undefined, signal: new AbortController().signal });
+  const daemon = await start();
+  let stopped = false;
+  let path: string;
+  try {
+    const ipc = await readDaemonIpcState(configDirectory);
+    if (ipc === undefined) throw new Error('Expected daemon IPC state');
+    const a = new Client(ipc.endpoint);
+    clients.push(a);
+    await a.request('hello', { capability: ipc.capability });
+    const director = await createTuiConversationPort(configDirectory, { async deliver() { return { kind: 'delivered' }; } }).resolve({ kind: 'daemon' });
+    const first = (await a.request('open', director)).result!;
+    await a.items(first.read.transferId);
+    const response = await a.request('image_input_directory', { attachmentId: first.attachmentId });
+    ({ path } = response.result as unknown as { path: string });
+    await files.writeFile(join(path, 'unsent.png'), 'unsent', { mode: 0o600 });
+    const rm = files.rm;
+    const failure = Object.assign(new Error('Image input removal failed at shutdown'), { code: 'EIO' });
+    const removal = vi.spyOn(files, 'rm').mockImplementation(async (...args) => {
+      if (args[0] === path) throw failure;
+      await rm(...args);
+    });
+    try {
+      await expect(daemon.close()).rejects.toThrow('Daemon cleanup failed');
+      stopped = true;
+      expect(removal.mock.calls.filter(([target]) => target === path)).toHaveLength(2);
+    } finally { removal.mockRestore(); }
+  } finally { if (!stopped) await daemon.close(); }
+
+  expect(await files.readFile(join(path, 'unsent.png'), 'utf8')).toBe('unsent');
+  expect(await readDaemonIpcState(configDirectory)).toBeUndefined();
+  const savedImages = join(configDirectory, '.takt', 'manager-images', 'saved');
+  if (type === 'symlink') {
+    await files.mkdir(savedImages, { recursive: true });
+    await files.rename(join(path, 'unsent.png'), join(savedImages, 'saved.png'));
+    await files.rmdir(path);
+    await files.symlink(savedImages, path, process.platform === 'win32' ? 'junction' : 'dir');
+  }
+
+  const ipcPath = join(configDirectory, 'daemon-ipc.json');
+  const rename = files.rename;
+  const atPublication: boolean[] = [];
+  const publishing = vi.spyOn(files, 'rename').mockImplementation(async (...args) => {
+    if (args[1] === ipcPath) atPublication.push(existsSync(path));
+    await rename(...args);
+  });
+  const resumed = await start();
+  try {
+    expect(atPublication).toEqual([type === 'symlink']);
+    expect(await readDaemonIpcState(configDirectory)).toBeDefined();
+    if (type === 'symlink') expect(await files.readFile(join(savedImages, 'saved.png'), 'utf8')).toBe('unsent');
+    else await expect(files.access(join(path, 'unsent.png'))).rejects.toMatchObject({ code: 'ENOENT' });
+  } finally { publishing.mockRestore(); await resumed.close(); }
+});
+
+it.each(['none', 'lstat', 'opendir', 'read'] as const)('restores conversations after scanning stale image inputs (%s)', async (fault) => {
+  const configDirectory = join(directory, 'startup-image-retry');
+  const saved = { ...directorConversationRecord(), revision: 7 };
+  writeLegacyConversation(configDirectory, saved);
+  const root = join(configDirectory, 'conversation-image-inputs');
+  const inputs = ['aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb']
+    .map((id) => join(root, id));
+  for (const path of inputs) {
+    await files.mkdir(path, { recursive: true, mode: 0o700 });
+    await files.writeFile(join(path, 'unsent.png'), 'unsent', { mode: 0o600 });
+  }
+  const savedImages = join(configDirectory, 'saved-images');
+  await files.mkdir(savedImages);
+  await files.writeFile(join(savedImages, 'saved.png'), 'saved');
+  const link = join(root, 'cccccccc-cccc-4ccc-8ccc-cccccccccccc');
+  await files.symlink(savedImages, link, process.platform === 'win32' ? 'junction' : 'dir');
+
+  const failure = Object.assign(new Error(`Image input scan failed at ${fault}`), { code: 'EIO' });
+  let injected = false;
+  const failOnce = (operation: typeof fault) => {
+    if (operation !== fault || injected) return;
+    injected = true;
+    throw failure;
+  };
+  const lstat = files.lstat;
+  const checking = vi.spyOn(files, 'lstat').mockImplementation(async (path, options) => {
+    if (path === root) failOnce('lstat');
+    return lstat(path, options);
+  });
+  const opendir = files.opendir;
+  let firstHandle: Awaited<ReturnType<typeof opendir>> | undefined;
+  vi.spyOn(files, 'opendir').mockImplementation(async (path, options) => {
+    if (path !== root) return opendir(path, options);
+    failOnce('opendir');
+    if (firstHandle !== undefined) await expect(firstHandle.read()).rejects.toMatchObject({ code: 'ERR_DIR_CLOSED' });
+    const handle = await opendir(path, options);
+    if (fault === 'read' && !injected) {
+      firstHandle = handle;
+      const entries = handle[Symbol.asyncIterator].bind(handle);
+      vi.spyOn(handle, Symbol.asyncIterator).mockImplementation(async function* () {
+        for await (const entry of { [Symbol.asyncIterator]: entries }) {
+          yield entry;
+          if (entry.isDirectory()) {
+            expect(inputs.map((inputPath) => existsSync(inputPath)).filter(Boolean)).toHaveLength(1);
+            failOnce('read');
+          }
+        }
+      });
+    }
+    return handle;
+  });
+  const ipcPath = join(configDirectory, 'daemon-ipc.json');
+  const rename = files.rename;
+  const atPublication: boolean[][] = [];
+  vi.spyOn(files, 'rename').mockImplementation(async (...args) => {
+    if (args[1] === ipcPath) atPublication.push(inputs.map((path) => existsSync(path)));
+    await rename(...args);
+  });
+
+  const daemon = await startDaemon({ configDirectory, owner: { ...owner, resident: true },
+    tokens: undefined, signal: new AbortController().signal });
+  try {
+    expect(injected).toBe(fault !== 'none');
+    expect(checking.mock.calls.filter(([path]) => path === root)).toHaveLength(fault === 'none' ? 1 : 2);
+    expect(atPublication).toEqual([[false, false]]);
+    expect(await files.readFile(join(link, 'saved.png'), 'utf8')).toBe('saved');
+    const ipc = await readDaemonIpcState(configDirectory);
+    if (ipc === undefined) throw new Error('Expected daemon IPC state');
+    const value = new Client(ipc.endpoint);
+    clients.push(value);
+    await value.request('hello', { capability: ipc.capability });
+    const director = { conversationId: saved.id, assignment: saved.assignment, binding: saved.bindings[0]!, speaker: saved.counterpart };
+    const { result } = await value.request('open', director);
+    expect(await value.items(result!.read.transferId)).toContainEqual(expect.objectContaining({
+      kind: 'state', state: expect.objectContaining({ conversationId: saved.id, revision: saved.revision }),
+    }));
+  } finally { await daemon.close(); }
+});
+
+it('shares one image input directory creation among concurrent IPC requests', async () => {
+  const a = await authenticated();
+  const first = await opened(a);
+  await a.items(first.read.transferId);
+  const path = join(directory, 'conversation-image-inputs', first.attachmentId);
+  const entered = deferred<void>(); const resume = deferred<void>();
+  const mkdir = files.mkdir;
+  const creation = vi.spyOn(files, 'mkdir').mockImplementation(async (...args) => {
+    if (args[0] === path) { entered.resolve(); await resume.promise; }
+    return mkdir(...args);
+  });
+  const request = vi.spyOn(service, 'openImageInputDirectory');
+  const params = { attachmentId: first.attachmentId };
+  try {
+    const initial = a.request('image_input_directory', params);
+    await Promise.race([entered.promise, initial]);
+    const concurrent = a.request('image_input_directory', params);
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+    resume.resolve();
+    expect((await Promise.all([initial, concurrent])).map((result) => result.result)).toEqual([{ path }, { path }]);
+    expect(creation.mock.calls.filter(([target]) => target === path)).toHaveLength(1);
+  } finally { resume.resolve(); request.mockRestore(); creation.mockRestore(); }
+});
+
+it('removes an input directory whose creation completes after the connection closes', async () => {
+  const a = await authenticated();
+  const first = await opened(a);
+  await a.items(first.read.transferId);
+  const path = join(directory, 'conversation-image-inputs', first.attachmentId);
+  const entered = deferred<void>(); const resume = deferred<void>(); const created = deferred<void>();
+  const mkdir = files.mkdir;
+  const creation = vi.spyOn(files, 'mkdir').mockImplementation(async (...args) => {
+    if (args[0] !== path) return mkdir(...args);
+    entered.resolve();
+    await resume.promise;
+    const result = await mkdir(...args);
+    created.resolve();
+    return result;
+  });
+  const detach = vi.spyOn(service, 'detach');
+  try {
+    a.socket.write(encodeConversationFrame({ protocolVersion: 1, type: 'request', requestId: 'held-directory',
+      method: 'image_input_directory', params: { attachmentId: first.attachmentId } }));
+    await entered.promise;
+    a.socket.destroy();
+    await vi.waitFor(() => expect(detach).toHaveBeenCalledWith(first.attachmentId), { timeout: 3_000 });
+    resume.resolve();
+    await created.promise;
+    await vi.waitFor(() => expect(existsSync(path)).toBe(false), { timeout: 3_000 });
+  } finally {
+    resume.resolve(); creation.mockRestore(); detach.mockRestore();
+  }
 });
 
 it('finishes each output transfer before newer state on both attachments', async () => {
@@ -524,7 +797,7 @@ it('closes an unauthenticated submit without side effects and preserves the auth
   expect(service.attachmentCount).toBe(1);
   expect(authorized.socket.destroyed).toBe(false);
   expect((await new ConversationStateStore(directory).read(selected.conversationId))?.record).toMatchObject({
-    revision: 5, proposals: [], running: null, sessionId: 'session', lastSpeaker: selected.speaker,
+    revision: 4, proposals: conversationRecord(repository).proposals, running: null, sessionId: 'session', lastSpeaker: selected.speaker,
   });
 });
 
@@ -616,7 +889,9 @@ it('queues a simultaneous message and completes both operations after both clien
   expect(fixture.activeOperationCount).toBe(0);
   expect(execute.mock.calls.map(([input]) => humanTurnText(input.prompt))).toEqual(['accepted', 'queued']);
   const third = await authenticated(); const reopened = await opened(third);
-  expect((await third.items(reopened.read.transferId))[0]).toMatchObject({ kind: 'state', state: { revision: 6, proposals: [], running: null } });
+  expect((await third.items(reopened.read.transferId))[0]).toMatchObject({ kind: 'state', state: {
+    revision: 4, proposals: conversationRecord(repository).proposals, running: null,
+  } });
   const saved = (await new ConversationStateStore(directory).read(selected.conversationId))?.record;
   expect(saved!.sessionId).toBe('session');
 });

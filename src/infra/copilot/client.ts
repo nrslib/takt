@@ -1,3 +1,4 @@
+import { withProviderCredentialRedaction } from '../provider-credential-redaction.js';
 /**
  * GitHub Copilot CLI integration for agent interactions
  *
@@ -8,9 +9,11 @@
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
+import { SessionDiscardedBeforeDispatch } from '../../shared/types/session-dispatch.js';
 import type { AgentResponse } from '../../core/models/index.js';
 import { buildEnvWithNestedObservabilitySnapshot } from '../../shared/telemetry/index.js';
 import { formatProcessExitCause } from '../../shared/utils/process-exit.js';
+import { redactExecutionSecrets } from '../../shared/utils/execution-secrets.js';
 import {
   createLogger,
   ensureCurrentTmpDirExists,
@@ -170,6 +173,7 @@ function execCopilot(
     let terminationError: CopilotExecError | undefined;
     let overflowed = false;
     const terminationController = new AbortController();
+    options.sessionDispatchGuard?.validate(options.sessionId);
     const managed = spawnManagedProcess(
       options.copilotCliPath ?? COPILOT_COMMAND,
       args,
@@ -189,6 +193,7 @@ function execCopilot(
       // Ignore EPIPE when the child exits before consuming stdin; exit/error is handled via managed.wait().
     });
     child.stdin?.end(prompt, 'utf8');
+    options.sessionDispatchGuard?.markDispatched();
 
     const requestTermination = (error: CopilotExecError): void => {
       if (settled || terminationController.signal.aborted) return;
@@ -327,23 +332,21 @@ function redactCredentials(text: string): string {
   return result;
 }
 
+function truncateDetail(text: string): string {
+  return text.length > COPILOT_ERROR_DETAIL_MAX_LENGTH
+    ? `${text.slice(0, COPILOT_ERROR_DETAIL_MAX_LENGTH)}...`
+    : text;
+}
+
 function trimDetail(value: string | undefined, fallback = ''): string {
-  const normalized = (value ?? '').trim();
-  if (!normalized) {
-    return fallback;
-  }
-  const redacted = redactCredentials(normalized);
-  return redacted.length > COPILOT_ERROR_DETAIL_MAX_LENGTH
-    ? `${redacted.slice(0, COPILOT_ERROR_DETAIL_MAX_LENGTH)}...`
-    : redacted;
+  const normalized = redactExecutionSecrets(value ?? '').trim();
+  return normalized ? truncateDetail(redactCredentials(normalized)) : fallback;
 }
 
 function isAuthenticationError(error: CopilotExecError): boolean {
-  const message = [
-    trimDetail(error.message),
-    trimDetail(error.stderr),
-    trimDetail(error.stdout),
-  ].join('\n').toLowerCase();
+  const message = [error.message, error.stderr, error.stdout]
+    .map((value) => truncateDetail(redactCredentials((value ?? '').trim())))
+    .join('\n').toLowerCase();
 
   const patterns = [
     'authentication',
@@ -682,6 +685,7 @@ async function executeCopilotCall(
       sessionId: extractedSessionId ?? parsed.sessionId ?? resumableSessionId,
     };
   } catch (rawError) {
+    if (rawError instanceof SessionDiscardedBeforeDispatch) throw rawError;
     const error = rawError as CopilotExecError;
     if (!toolExecutionObserved && error.stdout !== undefined) {
       toolExecutionObserved = parseValidJsonLines(error.stdout).some(isToolExecutionEvent);
@@ -703,15 +707,12 @@ async function executeCopilotCall(
 }
 
 async function finalizeCopilotCall(
-  outcome: CopilotCallOutcome,
   shareTmpDir: string | undefined,
-): Promise<CopilotCallOutcome> {
+): Promise<void> {
   try {
     await cleanupTmpDir(shareTmpDir);
-    return outcome;
   } catch (error) {
     log.debug('Failed to clean up tmp dir', { dir: shareTmpDir, err: error });
-    return outcome;
   }
 }
 
@@ -745,6 +746,7 @@ function emitResult(
 export class CopilotClient {
   async call(agentType: string, prompt: string, options: CopilotCallOptions): Promise<AgentResponse> {
     let outcome: CopilotCallOutcome;
+    let previousOutcome: CopilotCallOutcome | undefined;
     let retries = 0;
     while (true) {
       if (options.abortSignal?.aborted) {
@@ -761,10 +763,18 @@ export class CopilotClient {
         log.debug('mkdtemp failed, skipping session extraction', { err });
       }
       options.onActivity?.({ kind: 'attempt_started' });
-      const executionOutcome = await executeCopilotCall(prompt, options, shareFilePath);
-      outcome = await finalizeCopilotCall(executionOutcome, shareTmpDir);
+      try {
+        outcome = await executeCopilotCall(prompt, options, shareFilePath);
+      } catch (error) {
+        if (!(error instanceof SessionDiscardedBeforeDispatch) || previousOutcome === undefined) throw error;
+        outcome = previousOutcome;
+        break;
+      } finally {
+        await finalizeCopilotCall(shareTmpDir);
+      }
       if (outcome.rateLimitClass !== 'Transient' || outcome.toolExecutionObserved
         || retries >= RATE_LIMIT_MAX_RETRIES) break;
+      previousOutcome = outcome;
       try {
         await waitForRateLimitRetry(++retries, options.abortSignal);
       } catch {
@@ -811,7 +821,7 @@ export async function callCopilot(
   prompt: string,
   options: CopilotCallOptions,
 ): Promise<AgentResponse> {
-  return defaultClient.call(agentType, prompt, options);
+  return withProviderCredentialRedaction([options.copilotGithubToken], options, (resolved) => defaultClient.call(agentType, prompt, resolved));
 }
 
 export async function callCopilotCustom(
@@ -820,5 +830,5 @@ export async function callCopilotCustom(
   systemPrompt: string,
   options: CopilotCallOptions,
 ): Promise<AgentResponse> {
-  return defaultClient.callCustom(agentName, prompt, systemPrompt, options);
+  return withProviderCredentialRedaction([options.copilotGithubToken], options, (resolved) => defaultClient.callCustom(agentName, prompt, systemPrompt, resolved));
 }

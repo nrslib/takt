@@ -99,6 +99,20 @@ describe('checkGlabCli', () => {
       expect(result).toMatchObject({ available: false, error: expect.stringContaining('not authenticated') });
     });
 
+    it('認証確認に失敗してもバージョン確認に同じ起動環境を渡す', () => {
+      mockGetRemoteHostname.mockReturnValue('gitlab.example.com');
+      mockExecFileSync
+        .mockImplementationOnce(() => { throw new Error('not logged in'); })
+        .mockReturnValueOnce('glab version 1.36.0');
+      const env = { GIT_TRACE2: '0', GIT_TRACE2_PERF: '0', GIT_TRACE2_EVENT: '0' };
+
+      expect(checkGlabCli('/project', env)).toMatchObject({ available: false });
+      expect(mockExecFileSync).toHaveBeenNthCalledWith(1, 'glab', ['auth', 'status', '--hostname', 'gitlab.example.com'],
+        { cwd: '/project', env, stdio: 'pipe' });
+      expect(mockExecFileSync).toHaveBeenNthCalledWith(2, 'glab', ['--version'],
+        { cwd: '/project', env, stdio: 'pipe' });
+    });
+
     it('glab 未インストールの場合は available: false とインストールエラーを返す', () => {
       // Given
       mockGetRemoteHostname.mockReturnValue('gitlab.example.com');

@@ -2529,19 +2529,17 @@ dynamic_facets:
   pool: review
   max_selected: 1
 `);
-    const poolPath = writeFixture('.takt/facet-pools/review-pool.yaml', `policies:
-  strict: ./facets/policies/strict.md
-candidates:
+    const poolPath = writeFixture('.takt/facet-pools/review-pool.yaml', `candidates:
   - id: strict
     description: Apply the strict policy
     policy: strict
 `);
     const poolFacetPath = writeFixture(
-      '.takt/facet-pools/facets/policies/strict.md',
+      '.takt/facets/policies/strict.md',
       '{extends:parent}\n# Strict policy\n',
     );
     const poolParentFacetPath = writeFixture(
-      '.takt/facet-pools/facets/policies/parent.md',
+      '.takt/facets/policies/parent.md',
       '# Parent policy\n',
     );
     const instructionPath = writeFixture(
@@ -2588,9 +2586,80 @@ candidates:
     for (const path of originalContents.keys()) {
       rmSync(path);
     }
-    expect(() => loadWorkflowFromFile(copiedRoot, projectDir, {
+    const loaded = loadWorkflowFromFile(copiedRoot, projectDir, {
       resourceRoot: plan.artifactRoot,
-    })).not.toThrow();
+    });
+    expect(loaded.facetPools?.review?.candidates[0]?.resolvedPolicyContents[0]?.content)
+      .toBe('# Parent policy\n\n# Strict policy\n');
+  });
+
+  it('rejects a workflow knowledge mapping into the policy directory when the facet parents differ', async () => {
+    const rootPath = writeFixture('.takt/workflows/shared-pool-base.yaml', `name: shared-pool-base
+knowledge:
+  shared: ../facets/policies/shared.md
+facet_pools:
+  review:
+    uses: review-pool
+initial_step: review
+max_steps: 1
+steps:
+  - name: review
+    knowledge: shared
+    instruction: Review changes.
+    dynamic_facets:
+      pool: review
+`);
+    writeFixture('.takt/facet-pools/review-pool.yaml', `candidates:
+  - id: shared
+    description: Apply the shared policy
+    policy: shared
+`);
+    writeFixture('.takt/facets/policies/shared.md', '{extends:base}\n# Shared facet\n');
+    writeFixture('.takt/facets/policies/base.md', '# Policy parent\n');
+    writeFixture('.takt/facets/knowledge/base.md', '# Knowledge parent\n');
+
+    const original = loadWorkflowFromFile(rootPath, projectDir);
+    expect(findAgentWorkflowStep(original, 'review').knowledgeContents?.[0]?.content)
+      .toBe('# Knowledge parent\n\n# Shared facet\n');
+    expect(original.facetPools?.review?.candidates[0]?.resolvedPolicyContents[0]?.content)
+      .toBe('# Policy parent\n\n# Shared facet\n');
+
+    await expect(planWorkflowMakerArtifact({
+      projectDir,
+      base: existingBase(rootPath, 'shared-pool-base', 'project'),
+      now: () => fixedTime,
+    })).rejects.toThrow(/knowledge facet resource.*shared\.md.*outside every allowed root/);
+  });
+
+  it('checks external pool inheritance even after planning the same facet in a workflow section', async () => {
+    const rootPath = writeFixture('.takt/workflows/shared-pool-local.yaml', `name: shared-pool-local
+policies:
+  shared: ../facets/policies/shared.md
+facet_pools:
+  review:
+    uses: review-pool
+initial_step: review
+max_steps: 1
+steps:
+  - name: review
+    policy: shared
+    instruction: Review changes.
+    dynamic_facets:
+      pool: review
+`);
+    writeFixture('.takt/facet-pools/review-pool.yaml', `candidates:
+  - id: shared
+    description: Apply the shared policy
+    policy: shared
+`);
+    writeFixture('.takt/facets/policies/shared.md', '{extends:other-base}\n# Shared policy\n');
+    writeConfigFixture('facets/policies/other-base.md', '# Global policy parent\n');
+
+    await expect(planWorkflowMakerArtifact({
+      projectDir,
+      base: existingBase(rootPath, 'shared-pool-local', 'project'),
+      now: () => fixedTime,
+    })).rejects.toThrow(/other-base/);
   });
 
   it('does not resolve an external pool facet parent from a higher-priority source layer', async () => {
@@ -2655,7 +2724,40 @@ steps:
     expect(existsSync(join(projectDir, '.takt', 'make'))).toBe(false);
   });
 
-  it('copies transitive facet includes from an external pool', async () => {
+  it('copies moved builtin partials into a Workflow Maker artifact', async () => {
+    const rootPath = writeFixture('.takt/workflows/custom.yaml', `name: custom
+steps:
+  - name: work
+    instruction: custom
+`);
+    const instructionPath = writeFixture(
+      '.takt/facets/instructions/custom.md',
+      '{{include:instructions/goal-compatibility}}',
+    );
+    const instruction = findAgentWorkflowStep(loadWorkflowFromFile(rootPath, projectDir), 'work').instruction;
+
+    const plan = await planWorkflowMakerArtifact({
+      projectDir,
+      base: existingBase(rootPath, 'custom', 'project'),
+      now: () => fixedTime,
+    });
+    await materializeWorkflowMakerArtifact(plan);
+    const partialsDir = join(plan.artifactRoot, 'facets', 'partials', 'instructions');
+    expect(readdirSync(partialsDir).sort()).toEqual(['compatibility-decision.md', 'goal-compatibility.md']);
+
+    rmSync(rootPath);
+    rmSync(instructionPath);
+    const loadArtifact = () => loadWorkflowFromFile(plan.rootWorkflowPath, projectDir, { resourceRoot: plan.artifactRoot });
+    expect(findAgentWorkflowStep(loadArtifact(), 'work').instruction).toBe(instruction);
+
+    rmSync(join(partialsDir, 'compatibility-decision.md'));
+    expect(loadArtifact).toThrow(/Missing facet include "instructions\/compatibility-decision"/);
+  });
+
+  it.each([
+    ['bare', 'facets'],
+    ['mapped', 'facet-pools/facets'],
+  ])('copies transitive facet includes from an external pool with a %s candidate', async (kind, facetsDir) => {
     const rootPath = writeFixture('.takt/workflows/global-pool-nested-include-base.yaml', `name: global-pool-nested-include-base
 facet_pools:
   review:
@@ -2668,25 +2770,27 @@ steps:
     dynamic_facets:
       pool: review
 `);
-    const poolPath = writeConfigFixture('facet-pools/global-nested-include-review.yaml', `policies:
-  strict: ./facets/policies/strict.md
-candidates:
+    const mappings = kind === 'mapped' ? 'policies:\n  strict: ./facets/policies/strict.md\n' : '';
+    const poolPath = writeConfigFixture('facet-pools/global-nested-include-review.yaml', `${mappings}candidates:
   - id: strict
     description: Apply the strict policy
     policy: strict
 `);
     const policyPath = writeConfigFixture(
-      'facet-pools/facets/policies/strict.md',
+      `${facetsDir}/policies/strict.md`,
       '# Strict policy\n\n{{include:instructions/first}}\n',
     );
     const firstPartialPath = writeConfigFixture(
-      'facet-pools/facets/partials/instructions/first.md',
+      `${facetsDir}/partials/instructions/first.md`,
       'First partial.\n\n{{include:instructions/second}}\n',
     );
     const secondPartialPath = writeConfigFixture(
-      'facet-pools/facets/partials/instructions/second.md',
-      'Second partial.\n',
+      `${facetsDir}/partials/instructions/second.md`,
+      'Second partial.\n{{machine_check:ai-antipattern/redundant-optional-call}}\n',
     );
+    const original = loadWorkflowFromFile(rootPath, projectDir);
+    const originalFacet = original.facetPools?.review?.candidates[0]?.resolvedPolicyContents[0];
+    expect(originalFacet?.machineCheckIds).toEqual(['ai-antipattern/redundant-optional-call']);
 
     const plan = await planWorkflowMakerArtifact({
       projectDir,
@@ -2714,12 +2818,15 @@ candidates:
     for (const sourcePath of [rootPath, poolPath, policyPath, firstPartialPath, secondPartialPath]) {
       rmSync(sourcePath);
     }
-    expect(() => loadWorkflowFromFile(copiedRoot, projectDir, {
+    const copied = loadWorkflowFromFile(copiedRoot, projectDir, {
       resourceRoot: plan.artifactRoot,
-    })).not.toThrow();
+    });
+    const copiedFacet = copied.facetPools?.review?.candidates[0]?.resolvedPolicyContents[0];
+    expect(copiedFacet?.content).toBe(originalFacet?.content);
+    expect(copiedFacet?.machineCheckIds).toEqual(originalFacet?.machineCheckIds);
   });
 
-  it('does not resolve an external pool facet include from a higher-priority source layer', async () => {
+  it.each(['project-only', 'compatibility-decision'])('rejects an external pool include outside its root (%s)', async (includeName) => {
     const rootPath = writeFixture('.takt/workflows/global-pool-include-base.yaml', `name: global-pool-include-base
 facet_pools:
   review:
@@ -2741,18 +2848,20 @@ candidates:
 `);
     writeConfigFixture(
       'facet-pools/facets/policies/strict.md',
-      '# Strict policy\n\n{{include:instructions/project-only}}\n',
+      `# Strict policy\n\n{{include:instructions/${includeName}}}\n`,
     );
     writeFixture(
-      '.takt/facets/partials/instructions/project-only.md',
+      `.takt/facets/partials/instructions/${includeName}.md`,
       'Project-only partial.\n',
     );
+
+    expect(() => loadWorkflowFromFile(rootPath, projectDir)).toThrow(`instructions/${includeName}`);
 
     await expect(planWorkflowMakerArtifact({
       projectDir,
       base: existingBase(rootPath, 'global-pool-include-base', 'project'),
       now: () => fixedTime,
-    })).rejects.toThrow(/instructions\/project-only/);
+    })).rejects.toThrow(`instructions/${includeName}`);
     expect(existsSync(join(projectDir, '.takt', 'make'))).toBe(false);
   });
 

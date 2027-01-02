@@ -21,6 +21,11 @@ const {
   mockConfirm: vi.fn(),
 }));
 
+vi.mock('../infra/pr-summary/service.js', () => ({
+  beginRunSummary: vi.fn(async () => undefined),
+  saveCompletedRunSummary: vi.fn(),
+}));
+
 vi.mock('../features/tasks/execute/selectAndExecute.js', () => ({
   selectAndExecuteTask: (...args: unknown[]) => mockSelectAndExecuteTask(...args),
 }));

@@ -5,6 +5,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { getGlobalConfigDir } from '../infra/config/paths.js';
 import { DaemonPersistedFiles } from '../infra/daemon/persistedFiles.js';
 import { FileAsyncLock } from '../infra/daemon/lock.js';
+import { installDaemonErrorLog } from '../infra/daemon/diagnostics.js';
+import { withRepositoryAssignmentLocks } from '../infra/conversations/assignmentLock.js';
 import * as privateFiles from '../infra/daemon/privateFile.js';
 import { GoalStore } from '../infra/goals/store.js';
 import { goalAgreement } from '../infra/goals/revision.js';
@@ -58,6 +60,37 @@ it('reads, revises and records publication on a normal path and preserves missin
   await expect(files.markGoalRevisionPublished(repository, missing, 2)).rejects.toHaveProperty('code', 'ENOENT');
 });
 
+it.each(['assignment', 'agreement'] as const)('counts the goal revision write in the %s lock trial', async (boundary) => {
+  const signal = new AbortController().signal;
+  const input = revision();
+  const messages: string[] = [];
+  const restore = installDaemonErrorLog(async () => {}, async (message) => { messages.push(message); });
+  let now = 0;
+  vi.spyOn(performance, 'now').mockImplementation(() => now);
+  const acquire = FileAsyncLock.prototype.acquire;
+  vi.spyOn(FileAsyncLock.prototype, 'acquire').mockImplementation(async function (this: FileAsyncLock, path, options) {
+    const release = await acquire.call(this, path, options);
+    if (boundary === 'agreement' ? path.endsWith(`goal-agreement-${goal.id}.lock`) : path.includes('/assignment-locks/')) now += 4_000;
+    return release;
+  });
+  const original = privateFiles.writePrivateFile;
+  const write = vi.spyOn(privateFiles, 'writePrivateFile').mockImplementation(async (path, ...args) => {
+    if (path === goalFile(repository)) now += 2_000;
+    await original(path, ...args);
+  });
+  const approve = () => withRepositoryAssignmentLocks(getGlobalConfigDir(), [repository], signal, (measureWrite) =>
+    files.reviseGoal(repository, input, signal, measureWrite), { daemonSave: true });
+  try {
+    const first = await approve();
+    expect(first.acceptanceCriteriaVersion).toBe(2);
+    expect(first.definitionHistory).toHaveLength(1);
+    expect(await approve()).toEqual(first);
+    expect(await new GoalStore(repository).get(goal.id)).toEqual(first);
+    expect(write.mock.calls.filter(([path]) => path === goalFile(repository))).toHaveLength(1);
+    expect(messages).toEqual([`Daemon storage ${boundary === 'agreement' ? 'goal-agreement' : 'file-locks'} attempt=1 outcome=saved lockWaitMs=4000 writeMs=2000`]);
+  } finally { restore(); }
+});
+
 it.each(['.takt', 'goals', 'goal'] as const)('rejects a %s symlink before reading or locking and leaves the other repository unchanged', async component => {
   const before = await readFile(goalFile(other));
   await replaceParent(component);
@@ -80,22 +113,15 @@ it('rejects a parent replaced between proposal creation and approval', async () 
 
 it.each(['agreement', 'storage'] as const)('checks the goal path again after acquiring the %s lock', async boundary => {
   const before = await readFile(goalFile(other));
-  const exclusive = FileAsyncLock.prototype.exclusive;
   const acquire = FileAsyncLock.prototype.acquire;
-  if (boundary === 'agreement') {
-    vi.spyOn(FileAsyncLock.prototype, 'acquire').mockImplementation(async function(this: FileAsyncLock, ...args) {
-      const release = await acquire.apply(this, args);
-      if (args[0].includes('goal-agreement-')) await replaceParent('goals');
-      return release;
-    });
-  } else {
-    vi.spyOn(FileAsyncLock.prototype, 'exclusive').mockImplementation(function(this: FileAsyncLock, path, action, options) {
-      return exclusive.call(this, path, async () => {
-        if (path.endsWith('goal-execution.lock')) await replaceParent('goals');
-        return action();
-      }, options) as ReturnType<typeof exclusive>;
-    });
-  }
+  vi.spyOn(FileAsyncLock.prototype, 'acquire').mockImplementation(async function(this: FileAsyncLock, ...args) {
+    const release = await acquire.apply(this, args);
+    const path = args[0];
+    if (boundary === 'agreement' ? path.includes('goal-agreement-') : path.endsWith('goal-execution.lock')) {
+      await replaceParent('goals');
+    }
+    return release;
+  });
   await expect(files.reviseGoal(repository, revision(), new AbortController().signal)).rejects.toThrow();
   expect((await readFile(goalFile(other))).equals(before)).toBe(true);
 });

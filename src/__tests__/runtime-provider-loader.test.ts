@@ -14,6 +14,7 @@ vi.mock('node:os', async (importOriginal) => {
 // New module under test (implemented in the following `implement` step).
 import {
   loadRuntimeProviderFileAt,
+  parseRuntimeProviderFile,
   resolveRuntimeProviderFile,
   resolveRuntimeProviderFileWithOrigins,
 } from '../infra/config/runtime-provider/loader.js';
@@ -66,9 +67,50 @@ describe('runtime-provider loader', () => {
     rmSync(root, { recursive: true, force: true });
   });
 
+  it('inherits the Manager step-end prompt and lets a project replace it with nonblank text', () => {
+    const input = { globalConfigDir: globalDir, projectConfigDir: projectDir };
+    const lines = ['version: 1', 'manager:', '  prompt:', '    event:'];
+    writeRuntimeYaml(globalDir, [...lines, '      step-end: global']);
+    writeRuntimeYaml(projectDir, ['version: 1']);
+    expect(resolveRuntimeProviderFile(input)?.manager?.prompt.event['step-end']).toBe('global');
+    writeRuntimeYaml(projectDir, [...lines, '      step-end: project']);
+    expect(resolveRuntimeProviderFile(input)?.manager?.prompt.event['step-end']).toBe('project');
+    writeRuntimeYaml(projectDir, [...lines, '      step-end: "  "']);
+    expect(() => resolveRuntimeProviderFile(input)).toThrow();
+  });
+
   it('Given a missing file, When loading a single path, Then it returns undefined (C1)', () => {
     mkdirSync(globalDir, { recursive: true });
     expect(loadRuntimeProviderFileAt(join(globalDir, RUNTIME_PROVIDER_FILENAME))).toBeUndefined();
+  });
+
+  it.each([false, true])('warns only about literal credential headers (Authorization present: %s)', (withAuthorization) => {
+    const warning = vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
+    const filePath = join(projectDir, RUNTIME_PROVIDER_FILENAME);
+    const credential = 'fixture-runtime-header-value';
+    const args = ['-H', 'Accept: application/json'];
+    if (withAuthorization) args.push('-H', `Authorization: Bearer ${credential}`);
+    const source = stringifyYaml({ version: 1, mcp: { servers: { local: { command: 'srv', args } } } });
+
+    try {
+      const parsed = parseRuntimeProviderFile(filePath, source);
+
+      expect(parsed?.mcp?.servers?.local).toMatchObject({ args });
+      if (!withAuthorization) {
+        expect(warning).not.toHaveBeenCalled();
+        return;
+      }
+      expect(warning).toHaveBeenCalledOnce();
+      const [message, options] = warning.mock.calls[0]!;
+      expect(options).toEqual(expect.objectContaining({ code: 'TAKT_LEGACY_CREDENTIALS' }));
+      expect(message).toContain(RUNTIME_PROVIDER_FILENAME);
+      expect(message).toContain('credentials.yaml');
+      expect(message).toContain('mcp.servers.local.args[3]');
+      expect(message).not.toContain('mcp.servers.local.args[1]');
+      expect(message).not.toContain(credential);
+    } finally {
+      warning.mockRestore();
+    }
   });
 
   it('uses the selected runtime file instead of project runtime.yaml while retaining global settings', () => {

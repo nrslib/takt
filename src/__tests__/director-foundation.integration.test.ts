@@ -11,6 +11,9 @@ import { ControlledTurnRunner, deferred, input } from './helpers/controlledDaemo
 import * as assignmentLocks from '../infra/conversations/assignmentLock.js';
 import { withManagerLifecycleLock } from '../infra/conversations/managerLifecycleLock.js';
 import { FileAsyncLock } from '../infra/daemon/lock.js';
+import { installDaemonErrorLog } from '../infra/daemon/diagnostics.js';
+import * as privateSyncFiles from '../shared/utils/private-file.js';
+import * as atomicFiles from '../shared/utils/atomic-file.js';
 import { DirectorManagerStateStore } from '../infra/director/managerState.js';
 import type { EventInput } from '../core/daemon/events.js';
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -39,7 +42,7 @@ import { createTuiConversationPort } from '../features/manager/tuiConversationPo
 import { createConversationIpcServer } from '../features/daemon/conversationIpcServer.js';
 import { createDaemonConversationRuntime } from '../features/director/conversationRuntime.js';
 import { createDirectorConversationPlan } from '../features/director/conversationPlan.js';
-import { resolveFacetByName, resolveFacetByNameWithSource, resolveRefToContent } from '../infra/config/loaders/resource-resolver.js';
+import { loadTemplate } from '../shared/prompts/index.js';
 import { resolveAssistantProviderModel } from '../features/interactive/assistantConfig.js';
 import { resolveNonWorkflowProviderOptions } from '../infra/config/index.js';
 import { createDirectorMcpServer, DIRECTOR_MCP_SERVER_NAME, DIRECTOR_TOOL_NAMES, DIRECTOR_TOOL_ALLOWLIST, type DirectorStateActions } from '../features/director/mcp.js';
@@ -310,6 +313,58 @@ it('rejects autonomous recovery and an unverified human claim before withdrawing
     withdrawalReason: expect.stringContaining(operationId) });
 });
 
+it.each(['goal', 'standalone', 'answered'] as const)('accounts for the actual write during %s inquiry withdrawal', async (kind) => {
+  const cwd = await seedManager(`withdraw-diagnostics-${kind}`);
+  const assignment = { kind: 'repository' as const, repositoryDirectory: cwd };
+  const inquiries = new StandaloneInquiryStore(directory, assignment);
+  const goal = goalRecord();
+  const goals = new GoalStore(cwd);
+  const question = kind === 'goal' ? createInquiry({ body: 'May I publish this?' })
+    : await inquiries.create({ body: 'May I publish this?' });
+  if (kind === 'goal') await goals.create({ ...goal, questions: [question] });
+  const f = await withdrawalFixture(assignment);
+  const target = kind === 'goal' ? { cwd, goalId: goal.id, questionId: question.id } : { inquiryId: question.id };
+
+  await f.run('publish-this', async () => {
+    const operationId = await f.relay('Publish this', cwd);
+    if (kind === 'answered') await inquiries.answerForPublication(question.id, { text: 'Please wait' }, 'slack');
+    let now = 0;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+    const acquire = FileAsyncLock.prototype.acquire;
+    const locks = vi.spyOn(FileAsyncLock.prototype, 'acquire').mockImplementation(async function (this: FileAsyncLock, path, options) {
+      const release = await acquire.call(this, path, options);
+      if (path.endsWith(join('manager-locks', f.managerId + '.lock')) || path.endsWith(join('assignment-locks', f.managerId + '.lock'))) now += 4_000;
+      return release;
+    });
+    const goalSuffix = join(goal.id, 'goal.json');
+    const inquirySuffix = join('inquiries', question.id + '.json');
+    const originalGoalWrite = privateSyncFiles.writePrivateFile;
+    const goalWrites = vi.spyOn(privateSyncFiles, 'writePrivateFile').mockImplementation((path, ...args) => {
+      if (path.endsWith(goalSuffix)) now += 2_000;
+      originalGoalWrite(path, ...args);
+    });
+    const originalInquiryWrite = atomicFiles.writeFileAtomic;
+    const inquiryWrites = vi.spyOn(atomicFiles, 'writeFileAtomic').mockImplementation((path, ...args) => {
+      if (path.endsWith(inquirySuffix)) now += 2_000;
+      originalInquiryWrite(path, ...args);
+    });
+    const messages: string[] = [];
+    const restore = installDaemonErrorLog(async () => {}, async (message) => { messages.push(message); });
+    try {
+      const status = kind === 'answered' ? 'answered' : 'withdrawn';
+      expect(decoded(await f.withdraw(operationId, target))).toMatchObject({ status });
+      const saved = kind === 'goal' ? (await goals.get(goal.id)).questions?.[0] : await inquiries.get(question.id);
+      expect(saved).toMatchObject({ id: question.id, status });
+      expect(goalWrites.mock.calls.filter(([path]) => path.endsWith(goalSuffix))).toHaveLength(kind === 'goal' ? 1 : 0);
+      expect(inquiryWrites.mock.calls.filter(([path]) => path.endsWith(inquirySuffix))).toHaveLength(kind === 'standalone' ? 1 : 0);
+      expect(messages).toEqual(kind === 'answered' ? [] : Array(2).fill(
+        'Daemon storage file-locks attempt=1 outcome=saved lockWaitMs=4000 writeMs=2000'));
+    } finally {
+      restore(); clock.mockRestore(); locks.mockRestore(); goalWrites.mockRestore(); inquiryWrites.mockRestore();
+    }
+  }, { occurredAt: new Date(Date.parse(question.createdAt!) + 1).toISOString() });
+});
+
 it('preserves the human answer saved after relay acceptance and before withdrawal', async () => {
   const cwd = await seedManager('withdraw-answer');
   const assignment = { kind: 'repository' as const, repositoryDirectory: cwd };
@@ -484,9 +539,10 @@ it('looks up only unassigned GitHub items through read-only queries', async () =
   expect(decoded(await lookup(pr, 'reviews'))).toMatchObject({ kind: 'reviews', result: { number: 13, headRefOid: head, reviewDecision: 'CHANGES_REQUESTED' } });
   run.mockResolvedValueOnce(JSON.stringify({ number: 13, url: pr, headRefOid: head, state: 'OPEN', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN',
     reviewDecision: null, statusCheckRollup: [{ __typename: 'CheckRun', name: 'CI', status: 'COMPLETED', conclusion: 'SUCCESS' }] }));
+  run.mockResolvedValueOnce('[]');
   expect(decoded(await lookup(pr, 'ci'))).toMatchObject({ kind: 'ci', url: pr, result: { headSha: head, ci: { finished: true, passed: true } } });
   expect(run.mock.calls.slice(1).map(([args]) => args.slice(0, 4))).toEqual([
-    ['pr', 'view', pr, '--json'], ['pr', 'view', pr, '--json'],
+    ['pr', 'view', pr, '--json'], ['pr', 'view', pr, '--json'], ['run', 'list', '--commit', head],
   ]);
 });
 
@@ -957,20 +1013,37 @@ it('reads human answered history through director tools with question paging and
   expect(readFileSync(file, 'utf8')).toBe(saved);
 });
 
-it.each(['ja', 'en'] as const)('assembles the current %s director instructions and policy into the system prompt', (language) => {
+it.each(['ja', 'en'] as const)('assembles the %s director instructions, policy, and shared Gherkin guidance into the system prompt', (language) => {
   writeFileSync(join(directory, 'config.yaml'), `provider: mock\nlanguage: ${language}\n`);
   invalidateGlobalConfigCache(); invalidateAllResolvedConfigCache();
   const plan = createDirectorConversationPlan(directory, {});
-  const context = { projectDir: directory, lang: language };
-  const instructionSource = resolveFacetByNameWithSource('director', 'instructions', context);
-  const instructions = instructionSource === undefined ? undefined
-    : resolveRefToContent('director', { director: instructionSource }, directory, 'instructions', context);
-  const policy = resolveFacetByName('director', 'policies', context);
-  expect(instructions).toBeDefined();
-  expect(policy).toBeDefined();
-  expect(plan.systemPrompt).toContain(instructions!.trim());
-  expect(plan.systemPrompt).toContain(policy!.trim());
+  const parts = ['personas', 'policies', 'knowledge', 'instructions'].map(kind => loadTemplate(`director/${kind}/conversation`, language).trim());
+  expect(plan.systemPrompt).toBe(parts.join('\n\n'));
+  expect(plan.systemPrompt).toContain(loadTemplate('parts/goal_proposal_gherkin', language).trim());
+  expect(plan.systemPrompt).not.toContain('{{include:');
   expect(plan.ctx.lang).toBe(language);
+});
+
+it('uses Director files from both configuration layers and inherits its default policy', () => {
+  const global = join(directory, 'facets');
+  const project = join(directory, '.takt', 'facets');
+  const fixtures = [
+    [global, 'personas', 'Global Director persona'],
+    [project, 'personas', 'Project Director persona'],
+    [global, 'policies', '{extends:director}\n\nGlobal Director policy'],
+    [project, 'knowledge', 'Project Director knowledge'],
+    [global, 'instructions', 'Global Director instruction'],
+  ] as const;
+  for (const [root, kind, body] of fixtures) {
+    mkdirSync(join(root, kind), { recursive: true });
+    writeFileSync(join(root, kind, 'director.md'), body);
+  }
+  const { systemPrompt } = createDirectorConversationPlan(directory, {});
+  expect(systemPrompt).toBe([
+    'Project Director persona',
+    `${loadTemplate('director/policies/conversation', 'en')}\n\nGlobal Director policy`,
+    'Project Director knowledge', 'Global Director instruction',
+  ].join('\n\n'));
 });
 
 it('uses global assistant settings and runtime profiles and rejects providers without strict tool support', () => {

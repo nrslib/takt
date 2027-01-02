@@ -1,8 +1,20 @@
 import type { OpenCodeWorkspaceAccess } from '../providers/types.js';
 
 type RequestOptions = { signal?: AbortSignal };
-type SessionRequest = { sessionID: string; directory: string };
+type SessionRequest = { sessionID: string; directory: string; validateSession?: () => void };
 type Result<T> = { data?: T; error?: unknown };
+
+export class OpenCodeMcpConnectionError extends Error {
+  override readonly name = 'OpenCodeMcpConnectionError';
+}
+
+export class OpenCodeCancelledSessionCleanupError extends Error {
+  override readonly name = 'OpenCodeCancelledSessionCleanupError';
+
+  constructor() {
+    super('Failed to remove the cancelled OpenCode session');
+  }
+}
 
 export interface OpenCodeSdkState {
   readonly directory: string;
@@ -26,7 +38,7 @@ export interface OpenCodeMessage {
 
 /** The operations used by TAKT's attempt and compaction runners. */
 export interface OpenCodeTransport {
-  resolveModel?(input: { directory: string; sessionID?: string; agent?: string }, options?: RequestOptions): Promise<OpenCodeResolvedModel>;
+  resolveModel?(input: { directory: string; sessionID?: string; agent?: string; validateSession?: () => void }, options?: RequestOptions): Promise<OpenCodeResolvedModel>;
   session: {
     create(input: { directory: string }, options?: RequestOptions): Promise<Result<{ id: string }>>;
     get(input: SessionRequest, options?: RequestOptions): Promise<Result<{ id: string }>>;
@@ -40,9 +52,11 @@ export interface OpenCodeTransport {
       variant?: string;
       allowConfiguredMcpTools?: boolean;
       allowedMcpServers?: readonly string[];
+      allowedMcpToolServers?: readonly string[];
       externalDirectoryAllowlist?: readonly string[];
       readonlyDirectories?: readonly string[];
       workspaceAccess?: OpenCodeWorkspaceAccess;
+      onPromptDispatch?: () => void;
     }, options?: RequestOptions): Promise<unknown>;
     abort(input: SessionRequest, options: RequestOptions): Promise<Result<boolean>>;
     summarize(input: SessionRequest & { providerID: string; modelID: string }, options?: RequestOptions): Promise<unknown>;

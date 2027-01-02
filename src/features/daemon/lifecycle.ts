@@ -4,8 +4,9 @@ import { open, realpath } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { DAEMON_SAVE_WAIT_MS } from '../../core/daemon/io.js';
 import { getGlobalConfigDir } from '../../infra/config/paths.js';
-import { isDaemonOwnerRunning, readDaemonOwner, removeDaemonOwner, type DaemonOwner } from '../../infra/daemon/owner.js';
+import { isDaemonOwnerRunning, readDaemonOwner, readDaemonStartupDeadline, removeDaemonOwner, type DaemonOwner } from '../../infra/daemon/owner.js';
 import { packageVersion } from '../../shared/package-info.js';
 import { buildChildProcessEnv } from '../../shared/utils/child-process-env.js';
 import { createLogger } from '../../shared/utils/debug.js';
@@ -15,8 +16,10 @@ import { connectConversationIpc } from './conversationReadiness.js';
 import type { Socket } from 'node:net';
 
 const PROCESS_WAIT_MS = 5_000;
-// 子の終了猶予（5秒）に加え、強制終了・保存・watcher/IPC の後片付けを待つ。
-const STOP_WAIT_MS = 30_000;
+// The child saves its owner between the initial process check and the IPC readiness check.
+const START_WAIT_MS = PROCESS_WAIT_MS + DAEMON_SAVE_WAIT_MS + PROCESS_WAIT_MS;
+// 受付保存と子側の owner 削除は直列。残りの猶予は子の終了や IPC の後片付けに使う。
+const STOP_WAIT_MS = 2 * DAEMON_SAVE_WAIT_MS + 30_000;
 const PROCESS_POLL_MS = 50;
 const log = createLogger('daemon');
 const io = () => ({ signal: new AbortController().signal, timeoutMs: PROCESS_WAIT_MS });
@@ -40,15 +43,19 @@ function connectDirectorIpc(directory: string, owner: DaemonOwner): Promise<Sock
 }
 
 async function waitForDaemonConnection(directory: string, owner: DaemonOwner,
-  connect = connectConversationIpc): Promise<Socket | 'exited' | 'not-ready'> {
-  const deadline = Date.now() + PROCESS_WAIT_MS;
-  while (Date.now() < deadline) {
-    if (!await isDaemonOwnerRunning(owner, io())) return 'exited';
+  connect: typeof connectConversationIpc, deadline: number, followStartupProgress: boolean,
+): Promise<{ socket: Socket } | { kind: 'exited' | 'not-ready'; deadline: number }> {
+  for (;;) {
+    if (followStartupProgress) {
+      const startupDeadline = await readDaemonStartupDeadline(directory, owner);
+      if (startupDeadline !== undefined) deadline = Math.max(deadline, startupDeadline);
+    }
+    if (Date.now() >= deadline) return { kind: 'not-ready', deadline };
+    if (!await isDaemonOwnerRunning(owner, io())) return { kind: 'exited', deadline };
     const socket = await connect(directory, owner);
-    if (socket !== undefined) return socket;
+    if (socket !== undefined) return { socket };
     await delay(PROCESS_POLL_MS);
   }
-  return 'not-ready';
 }
 
 export async function stopDaemon(): Promise<void> {
@@ -69,7 +76,7 @@ async function stopDaemonInDirectory(directory: string): Promise<void> {
       await delay(PROCESS_POLL_MS);
     }
   }
-  await removeDaemonOwner(directory, owner, io());
+  await removeDaemonOwner(directory, owner, new AbortController().signal);
   log.info('Daemon exit confirmed', { pid: owner.pid });
 }
 
@@ -85,9 +92,9 @@ export async function ensureDaemon(options?: { retainConnection: true; configDir
   const owner = await readDaemonOwner(directory);
   if (owner !== undefined && await isDaemonOwnerRunning(owner, io())) {
     if (await isCurrentInstallation(owner, cliPath)) {
-      const ready = await waitForDaemonConnection(directory, owner);
-      if (typeof ready !== 'string') return handoff(ready);
-      if (ready === 'exited') await removeDaemonOwner(directory, owner, io());
+      const ready = await waitForDaemonConnection(directory, owner, connectConversationIpc, Date.now() + PROCESS_WAIT_MS, true);
+      if ('socket' in ready) return handoff(ready.socket);
+      if (ready.kind === 'exited') await removeDaemonOwner(directory, owner, new AbortController().signal);
       if (await isDaemonOwnerRunning(owner, io())) throw new Error('Daemon IPC readiness was not confirmed');
     } else {
       if (owner.resident === true) {
@@ -122,9 +129,9 @@ async function connectOrLaunchIndependentDaemon(directory: string): Promise<Conn
 }
 
 async function attachToDaemon(directory: string, owner: DaemonOwner): Promise<Socket> {
-  const ready = await waitForDaemonConnection(directory, owner, connectDirectorIpc);
-  if (typeof ready === 'string') throw new Error('Daemon IPC readiness was not confirmed');
-  return ready;
+  const ready = await waitForDaemonConnection(directory, owner, connectDirectorIpc, Date.now() + PROCESS_WAIT_MS, true);
+  if ('socket' in ready) return ready.socket;
+  throw new Error('Daemon IPC readiness was not confirmed');
 }
 
 async function startDaemon(directory: string, cliPath: string, mode: 'managed' | 'independent'): Promise<ConnectedDaemon> {
@@ -147,22 +154,27 @@ async function startDaemon(directory: string, cliPath: string, mode: 'managed' |
   } finally {
     await descriptor.close();
   }
-  const deadline = Date.now() + PROCESS_WAIT_MS;
-  while (Date.now() < deadline) {
+  const startDeadline = Date.now() + START_WAIT_MS;
+  let connectionDeadline: number | undefined;
+  while (Date.now() < (connectionDeadline ?? startDeadline)) {
     const started = await readDaemonOwner(directory);
     // A concurrent owner can win registration even if this child has already exited.
     if (started !== undefined && await isDaemonOwnerRunning(started, io())
       && (mode === 'independent' || started.pid === child.pid || await isCurrentInstallation(started, cliPath))) {
-      const socket = await connect(directory, started);
-      if (socket !== undefined) {
+      const ready = await waitForDaemonConnection(directory, started, connect, connectionDeadline ?? startDeadline, connectionDeadline === undefined);
+      if ('socket' in ready) {
         log.info('Daemon startup confirmed', { pid: started.pid });
-        return { owner: started, socket };
+        return { owner: started, socket: ready.socket };
       }
+      if (ready.kind === 'not-ready') break;
+      // A replacement candidate can use the remaining wait but cannot extend it.
+      connectionDeadline = ready.deadline;
     } else if (child.exitCode !== null || child.signalCode !== null) {
       break;
     }
     await delay(PROCESS_POLL_MS);
   }
+  if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
   throw new Error('Daemon startup was not confirmed; see the global logs directory');
 }
 

@@ -4,7 +4,8 @@ import { toTaskState } from './mapper.js';
 import type { TaskState } from './types.js';
 import { getSelfProcessIdentity } from './process.js';
 import type { TasksFileData, TaskRecord } from './schema.js';
-import { TaskStore } from './store.js';
+import type { LockedTaskStore } from './store.js';
+import type { MeasureSaveWrite } from '../daemon/lock.js';
 
 type DeletableTaskStatus = 'pending' | 'failed' | 'completed' | 'exceeded' | 'pr_failed';
 
@@ -12,7 +13,7 @@ type DeletableTaskStatus = 'pending' | 'failed' | 'completed' | 'exceeded' | 'pr
 export type TaskDeletionCleanup = () => void;
 
 export class TaskDeletionService {
-  constructor(private readonly store: TaskStore) {}
+  constructor(private readonly store: LockedTaskStore) {}
 
   deleteTaskByNameAndStatus(
     name: string,
@@ -49,16 +50,17 @@ export class TaskDeletionService {
     return this.finish(name, status, deletionId, cleanupSucceeded);
   }
 
-  /** Keep retries and claims out while the caller inspects and cleans up a local clone. */
-  async deleteLocalTaskWithInspection(target: TaskState, cleanup: () => Promise<void>): Promise<void> {
+  /** Reserve the task while cleanup inspects the clone and reports any confirmed absent path. */
+  async deleteLocalTaskWithInspection(target: TaskState, cleanup: () => Promise<string | undefined>): Promise<void> {
     const { name, status } = target;
     if (status === 'running' || target.remoteAssignment !== undefined) throw new Error('Expected a stopped local task');
     const deletionId = this.reserve(name, status, target);
+    let removedClone: string | undefined;
     try {
-      await cleanup();
+      removedClone = await cleanup();
       this.finish(name, status, deletionId, true);
     } catch (error) {
-      this.releaseAfterFailure(name, status, deletionId, error);
+      this.releaseAfterFailure(name, status, deletionId, error, removedClone);
     }
   }
 
@@ -155,7 +157,7 @@ export class TaskDeletionService {
   }
 
   /** Removes only the records; branches and clones stay as they are. */
-  deleteFinishedGoalTasks(goalId: string): void {
+  deleteFinishedGoalTasks(goalId: string, measureWrite?: MeasureSaveWrite): void {
     this.store.update((current) => {
       const unfinished = current.tasks.filter((task) => task.goal_id === goalId
         && (task.status === 'pending' || task.status === 'running'));
@@ -163,7 +165,7 @@ export class TaskDeletionService {
         throw new Error(`Goal has pending or running tasks: ${unfinished.map((task) => task.name).join(', ')}`);
       }
       return { tasks: current.tasks.filter((task) => task.goal_id !== goalId) };
-    });
+    }, { measureWrite });
   }
 
   private clearDeletionReservation(

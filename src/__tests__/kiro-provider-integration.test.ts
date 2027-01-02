@@ -14,7 +14,11 @@ vi.mock('node:child_process', () => ({
 }));
 
 import { invalidateGlobalConfigCache } from '../infra/config/global/globalConfig.js';
+import { runAgent } from '../agents/runner.js';
+import type { AgentResponse } from '../core/models/index.js';
+import { runPhase1WithEmptyRecovery } from '../core/workflow/engine/phase1-empty-recovery.js';
 import { listKiroSessions } from '../infra/kiro/sessionList.js';
+import { kiroSessionExists } from '../infra/kiro/sessionExistence.js';
 import { KiroProvider } from '../infra/providers/kiro.js';
 import { AGENT_FAILURE_CATEGORIES } from '../shared/types/agent-failure.js';
 
@@ -58,6 +62,47 @@ function successfulSpawn(stdout: string): () => MockChildProcess {
 function mockSpawnSuccess(stdout: string): void {
   mockSpawn.mockImplementation(successfulSpawn(stdout));
 }
+
+function expectRecoveryPrompt(prompt: string, instruction: string, failureReason: string | undefined, title: string): void {
+  const parts = prompt.split(/\r?\n## Previous attempt information\r?\n/);
+  expect(parts).toHaveLength(2);
+  const [request, recovery] = parts as [string, string];
+  expect(request).toContain(instruction);
+  const body = /^([\s\S]*?)\r?\n[ \t]*\r?\n([\s\S]*)$/.exec(recovery);
+  expect(body).not.toBeNull();
+  const [, fields] = body!;
+  expect(fields?.match(/^- Failure reason:[ \t]*(\S.*)$/m)?.[1]).toBe(failureReason);
+  expect(fields?.match(/^- Progress notes:[ \t]*(\S.*)$/m)?.[1]).toBe('absent');
+  const toolRows = fields?.split(/\r?\n/).filter((line) => /\btool_(?:use|output|result)\s*:/.test(line));
+  expect(toolRows).toHaveLength(1);
+  const tool = toolRows?.[0]?.match(/^(.+?): tool_use: (\d+), tool_output: (\d+), tool_result: (\d+)$/);
+  expect(tool?.slice(1)).toEqual([title, '1', '0', '1']);
+}
+
+describe('Kiro recovery prompt assertions', () => {
+  const instruction = 'Continue the task.';
+  const reason = 'No response was returned after context compaction.';
+  const guidance = 'Continue after checking the task state.';
+  const fields = [
+    `- Failure reason: ${reason}`,
+    '- Progress notes: absent',
+    '- Observed tool events:',
+    'Read File: tool_use: 1, tool_output: 0, tool_result: 1',
+  ].join('\n');
+  const prompt = (metadata: string) => [
+    instruction, `## Previous attempt information\n\n${metadata}\n\n${guidance}`,
+  ].join('\n\n');
+
+  it.each([
+    [reason, 'The connection failed.'],
+    ['absent', 'present'],
+    ['tool_result: 1', 'tool_result: 0'],
+    ['tool_result: 1', 'tool_result: 1\nWrite File: tool_use: 1, tool_output: 0, tool_result: 1'],
+  ])('rejects missing or incorrect recovery fields (%s → %s)', (original, replacement) => {
+    const changed = fields.replace(original, replacement);
+    expect(() => expectRecoveryPrompt(prompt(changed), instruction, reason, 'Read File')).toThrow();
+  });
+});
 
 describe('KiroProvider integration', () => {
   const originalConfigDir = process.env.TAKT_CONFIG_DIR;
@@ -158,6 +203,30 @@ describe('KiroProvider integration', () => {
     expect(await listKiroSessions({ cwd: alias })).toEqual([{ ...session, cwd: target }]);
     expect(mockSpawn).toHaveBeenCalledWith('kiro-cli', ['chat', '--list-sessions', '--format', 'json'],
       expect.objectContaining({ cwd: target }));
+  });
+
+  it('passes the project credential to session listing and falls back to the global file', async () => {
+    const workspace = join(testDir, 'workspace');
+    const projectConfigDir = join(workspace, '.takt');
+    mkdirSync(projectConfigDir, { recursive: true });
+    vi.stubEnv('TAKT_KIRO_TRUSTED_WORKSPACES', JSON.stringify([workspace]));
+    const projectFile = join(projectConfigDir, 'credentials.yaml');
+    const projectKey = 'fixture-project-kiro-credential';
+    const globalKey = 'fixture-global-kiro-credential';
+    writeFileSync(projectFile, `kiro_api_key: ${projectKey}\n`);
+    writeFileSync(join(taktDir, 'credentials.yaml'), `kiro_api_key: ${globalKey}\n`);
+    const sessionId = 'sess_existing';
+    mockSpawnSuccess(JSON.stringify([{ cwd: workspace, sessions: [{ sessionId, source: 'v3' }] }]));
+
+    expect(await kiroSessionExists(workspace, sessionId)).toBe(true);
+    expect(mockSpawn).toHaveBeenCalledExactlyOnceWith('kiro-cli', ['chat', '--list-sessions', '--format', 'json'],
+      expect.objectContaining({ cwd: workspace }));
+    expect(mockSpawn.mock.calls[0]?.[2]?.env?.KIRO_API_KEY === projectKey).toBe(true);
+
+    rmSync(projectFile);
+    expect(await kiroSessionExists(workspace, sessionId)).toBe(true);
+    expect(mockSpawn).toHaveBeenCalledTimes(2);
+    expect(mockSpawn.mock.calls[1]?.[2]?.env?.KIRO_API_KEY === globalKey).toBe(true);
   });
 
   it.each(['another-workspace', undefined])('does not resume a session with workspace %s', async (listedWorkspace) => {
@@ -421,6 +490,67 @@ describe('KiroProvider integration', () => {
     expect(result.content).toBe('turn one result');
     expect(result.sessionId).toBe(sessionId);
     expect(mockSpawn).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { title: 'Write File', kind: 'edit', toolResult: 'written' },
+    { title: 'Read File', kind: 'read', toolResult: 'File content mentions Write File' },
+  ])('reports only observed $title events in the next CLI prompt after compaction without an answer', async ({
+    title, kind, toolResult,
+  }) => {
+    const instruction = 'Inspect the current report and finish the requested work.';
+    const sessionId = 'sess_compacted';
+    const toolCallId = 'tc-before-compaction';
+    const stdout = [
+      { type: 'runStarted', data: { sessionId, engine: 'v3' } },
+      ...[
+        { sessionUpdate: 'tool_call', toolCallId, title, kind, rawInput: { path: 'report.md' } },
+        { sessionUpdate: 'tool_call_update', toolCallId, status: 'completed', rawOutput: { message: toolResult } },
+        {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: 'The context window has overflowed, summarizing the history...' },
+        },
+      ].map((update) => ({ type: 'sessionUpdate', data: { sessionId, update } })),
+    ].map((event) => JSON.stringify(event)).join('\n') + '\n';
+    const followUpText = 'Finished the requested work.';
+    const retry = vi.fn(successfulSpawn(followUpText));
+    mockSpawn.mockImplementationOnce(successfulSpawn(stdout)).mockImplementationOnce(retry);
+    const recordSupersededAttempt = vi.fn<(response: AgentResponse) => void>();
+
+    const result = await runPhase1WithEmptyRecovery({
+      instruction,
+      initialSessionId: undefined,
+      discardSession: vi.fn(),
+      recordSupersededAttempt,
+      execute: (attempt, observe) => runAgent(undefined, attempt.instruction, {
+        cwd: testDir,
+        projectCwd: testDir,
+        resolvedProvider: 'kiro',
+        language: 'en',
+        executionPhase: 1,
+        sessionId: attempt.sessionId,
+        onStream: observe,
+        progressNotes: {
+          reportDir: join(taktDir, 'reports'), task: instruction,
+          stepName: 'implement', definition: instruction, bindsSourceRevision: false,
+        },
+      }, attempt.recoveryContext),
+    });
+
+    expect(recordSupersededAttempt).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ status: 'error' }),
+      expect.objectContaining({ reason: 'initial' }),
+    );
+    const failureReason = recordSupersededAttempt.mock.calls[0]?.[0].error;
+    expect(failureReason).toMatch(/\S/);
+    expect(result.response).toMatchObject({ status: 'done', content: followUpText });
+    expect(mockSpawn).toHaveBeenCalledTimes(2);
+    const [, retryArgs] = mockSpawn.mock.calls[1] as [string, string[]];
+    expect(retryArgs).not.toContain('--resume-id');
+    const stdinWrite = retry.mock.results[0]?.value.stdin.write;
+    expect(stdinWrite).toHaveBeenCalledTimes(1);
+    const prompt = stdinWrite?.mock.calls[0]?.[0] as string;
+    expectRecoveryPrompt(prompt, instruction, failureReason, title);
   });
 
   it('Given a V2-store UUID session ID, When provider agent calls the real client, Then spawns kiro-cli without --resume-id', async () => {

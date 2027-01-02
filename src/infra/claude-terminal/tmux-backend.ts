@@ -232,16 +232,20 @@ export class TmuxTerminalBackend implements TerminalBackend {
     return { id: name, name };
   }
 
-  async pasteText(session: TerminalSession, text: string): Promise<void> {
+  async pasteText(session: TerminalSession, text: string, dispatch?: Parameters<TerminalBackend['pasteText']>[2]): Promise<void> {
     const bufferName = `${session.name}-prompt`;
     await waitForClaudeInputReady(session, this.pendingResumes.get(session.name));
     const beforePaste = await capturePane(session, 40);
     await loadBuffer(bufferName, text);
     let pasteError: unknown;
     try {
+      dispatch?.validate();
       await runTmux(['paste-buffer', '-p', '-b', bufferName, '-t', session.name]);
       await waitForPaneChange(session, beforePaste);
-      await runTmux(['send-keys', '-t', session.name, 'Enter']);
+      dispatch?.validate();
+      const submitted = runTmux(['send-keys', '-t', session.name, 'Enter']);
+      dispatch?.markDispatched();
+      await submitted;
       this.pendingResumes.delete(session.name);
     } catch (error) {
       pasteError = error;

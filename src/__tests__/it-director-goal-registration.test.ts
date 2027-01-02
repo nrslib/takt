@@ -13,6 +13,10 @@ import { DaemonRouting } from '../features/daemon/routing.js';
 import { ConversationStateStore } from '../infra/daemon/conversationStateStore.js';
 import { DaemonNotifications } from '../infra/daemon/notifications.js';
 import { FileEventStore } from '../infra/daemon/eventStore.js';
+import { FileAsyncLock } from '../infra/daemon/lock.js';
+import { installDaemonErrorLog } from '../infra/daemon/diagnostics.js';
+import * as daemonFiles from '../infra/daemon/privateFile.js';
+import * as privateFiles from '../shared/utils/private-file.js';
 import { createWorkspace } from '../infra/config/global/workspaceRegistry.js';
 import { getGlobalConfigDir } from '../infra/config/paths.js';
 import { GoalStore } from '../infra/goals/store.js';
@@ -61,7 +65,7 @@ async function fixture({ createIssue = false, distinctEpicRepositories = false }
     directorConversationId: conversationId({ kind: 'daemon' }), revision: 4, managerId, repositoryDirectory: repositories[0]!,
     ...(createIssue ? { createIssue: true as const } : {}),
     summary: { title: '記事の一覧と取得', objective: '記事一覧と取得 API', acceptanceCriteria: ['記事一覧を表示できる', 'API から記事を取得できる'],
-      constraints: ['既存 API を維持する'], outOfScope: ['記事編集'],
+      compatibility: '既存 API を維持する', constraints: [], outOfScope: ['記事編集'],
       specifications: { gherkin: 'Feature: 記事一覧\n  Scenario: 一覧を取得する\n    Then 公開記事だけを返す' },
       startBranch: 'main', integrationBranch: 'main' },
   } };
@@ -136,6 +140,93 @@ it('manager registers one goal with the approved content and director provenance
   expect(await new FileEventStore(f.directory).readDirectorRegistration(f.context.operationId, new AbortController().signal)).toEqual(progress);
 });
 
+it.each([
+  ['goal', 'progress', 4_000], ['goal', 'goal-file', 4_000],
+  ['epic', 'epic-create', 4_000], ['epic', 'epic-member', 4_000],
+  ['return', 'progress', 4_000], ['return', 'progress', 3_000],
+] as const)('counts %s registration writes at the %s boundary with %i ms registration lock wait', async (kind, boundary, registrationWaitMs) => {
+  const f = await fixture();
+  const expectedState = kind === 'return' ? 'returned' : 'completed';
+  let now = 0;
+  let waitedForManager = false;
+  let writes = 0;
+  const advanceWrite = () => { writes++; if (writes === 1) now += 2_000; };
+  vi.spyOn(performance, 'now').mockImplementation(() => now);
+  const acquire = FileAsyncLock.prototype.acquire;
+  vi.spyOn(FileAsyncLock.prototype, 'acquire').mockImplementation(async function (this: FileAsyncLock, path, options) {
+    const release = await acquire.call(this, path, options);
+    if (/\/registration-[^/]+\.lock$/u.test(path)) now += registrationWaitMs;
+    if (!waitedForManager && path.includes('/manager-locks/')) { waitedForManager = true; now += 4_000; }
+    return release;
+  });
+  const prepareWrite = daemonFiles.preparePrivateFileWrite;
+  const isApprovedEventWrite = (path: string, content: string | Uint8Array) =>
+    path.includes('/daemon-events/') && String(content).includes(`"eventId":${JSON.stringify(f.event.eventId)}`);
+  const eventWrites = vi.fn<(path: string, content: string) => void>();
+  vi.spyOn(daemonFiles, 'preparePrivateFileWrite').mockImplementation((path, content, reportCommittedCleanupFailure) => {
+    const write = prepareWrite(path, content, reportCommittedCleanupFailure);
+    return async (signal) => {
+      eventWrites(path, content);
+      if (boundary === 'progress' && isApprovedEventWrite(path, content)
+        && content.includes(`"registration":{"state":"${expectedState}"`)) advanceWrite();
+      await write(signal);
+    };
+  });
+  const replaceFile = privateFiles.writePrivateFile;
+  vi.spyOn(privateFiles, 'writePrivateFile').mockImplementation((path, ...args) => {
+    if (boundary === 'goal-file' && path.endsWith('/goal.json') || boundary === 'epic-member' && path.endsWith('/epic.json')) advanceWrite();
+    replaceFile(path, ...args);
+  });
+  const createFile = privateFiles.writeNewPrivateFileWithMode;
+  vi.spyOn(privateFiles, 'writeNewPrivateFileWithMode').mockImplementation((path, ...args) => {
+    if (boundary === 'epic-create' && path.endsWith('/epic.json')) advanceWrite();
+    createFile(path, ...args);
+  });
+  const messages: string[] = [];
+  const restore = installDaemonErrorLog(async () => {}, async (message) => { messages.push(message); });
+  const returnDecision = { kind: 'return', reason: '担当リポジトリの追加が必要です' } as const;
+  const decision = kind === 'epic' ? f.epicDecision : kind === 'return' ? returnDecision : { kind };
+  try {
+    const result = await f.register(decision);
+    expect(result.isError, firstTextContent(result.content)).toBeUndefined();
+    const progress = (await f.progress())!;
+    expect(progress).toMatchObject({ state: expectedState, decision });
+    expect(JSON.parse(firstTextContent(result.content))).toEqual(progress);
+    const expectedGoalCount = kind === 'epic' ? f.epicDecision.members.length : kind === 'goal' ? 1 : 0;
+    expect(progress.goals).toHaveLength(expectedGoalCount);
+    expect(progress.createdGoalIds).toHaveLength(expectedGoalCount);
+    const goals = (await Promise.all(f.repositories.map((repository) => new GoalStore(repository).list())))
+      .flatMap((result) => result.goals.map((goal) => goal.id));
+    expect(goals).toEqual(progress.createdGoalIds);
+    if (kind === 'epic') {
+      const epic = await new EpicStore(f.directory, f.workspace.id).get(progress.epicId!);
+      expect(epic.members.map((member) => member.goalId)).toEqual(progress.createdGoalIds);
+    }
+    const expectedWrites = boundary === 'epic-member' ? f.epicDecision.members.length : 1;
+    expect(writes).toBe(expectedWrites);
+    const expectedMessages = [
+      ...(registrationWaitMs === 4_000
+        ? ['Daemon storage director-registration attempt=1 outcome=saved lockWaitMs=4000 writeMs=2000'] : []),
+      'Daemon storage file-locks attempt=1 outcome=saved lockWaitMs=4000 writeMs=2000',
+    ];
+    expect([...messages].sort()).toEqual(expectedMessages);
+    if (kind === 'return') expect(eventWrites.mock.calls.filter(([path, content]) => isApprovedEventWrite(path, content))).toHaveLength(1);
+
+    const repeated = await f.register(decision);
+    expect(repeated.isError).toBeUndefined();
+    expect(JSON.parse(firstTextContent(repeated.content))).toEqual(progress);
+    expect(await f.progress()).toEqual(progress);
+    expect(writes).toBe(expectedWrites);
+    expect([...messages].sort()).toEqual(expectedMessages);
+    if (kind === 'return') {
+      expect(eventWrites.mock.calls.filter(([path, content]) => isApprovedEventWrite(path, content))).toHaveLength(1);
+      await f.settle();
+      const history = await f.events.readDirectorDelegation(f.context.operationId, new AbortController().signal);
+      expect(JSON.parse(history!.reply!)).toEqual({ state: 'returned', proposal: f.context.proposal, reason: returnDecision.reason });
+    }
+  } finally { restore(); }
+});
+
 it.each(['goal', 'epic', 'return'] as const)('honors the approved Issue choice for a Director %s decision once', async (kind) => {
   const f = await fixture({ createIssue: true, distinctEpicRepositories: kind === 'epic' });
   const cwd = f.context.proposal.repositoryDirectory;
@@ -196,6 +287,7 @@ it('manager registers an Epic and repository goals covering every approved crite
   const progress = (await f.progress())!;
   expect(progress).toMatchObject({ state: 'completed', decision: f.epicDecision });
   const epic = await new EpicStore(f.directory, f.workspace.id).get(progress.epicId!);
+  expect(epic.members.map((member) => member.repositoryDirectory).sort()).toEqual([...f.repositories].sort());
   expect(epic.members).toEqual(progress.goals.map((goal) => ({ repositoryDirectory: goal.repositoryDirectory, goalId: goal.id })));
   expect(epic.acceptanceCriteria.map((criterion) => criterion.description)).toEqual(f.context.proposal.summary.acceptanceCriteria);
   expect(JSON.parse(epic.changes[0]!.reason).proposal).toEqual(f.context.proposal);
@@ -278,10 +370,10 @@ it.each((['takt_ask_standalone_question', 'takt_create_epic'] as const).flatMap(
       observations.push('lock requested');
       const first = observations.length === 1;
       if (!first) secondRequested.resolve();
-      return originalLock.call(this, operationId, signal, async () => {
+      return originalLock.call(this, operationId, signal, async (measureWrite) => {
         observations.push('lock acquired');
         if (first) { acquired.resolve(); await release.promise; }
-        return action();
+        return action(measureWrite);
       });
     });
     const notify = vi.spyOn(notifications, 'sendSavedStandaloneQuestionNotification');
@@ -353,11 +445,11 @@ it('rejects a read queued before a return is saved after the registration lock i
   const saved = deferred<void>();
   const release = deferred<void>();
   const save = FileEventStore.prototype.saveDirectorRegistration;
-  vi.spyOn(FileEventStore.prototype, 'saveDirectorRegistration').mockImplementation(async function (this: FileEventStore, operationId, progress) {
-    if (progress.state !== 'returned') return save.call(this, operationId, progress);
+  vi.spyOn(FileEventStore.prototype, 'saveDirectorRegistration').mockImplementation(async function (this: FileEventStore, operationId, progress, measureWrite) {
+    if (progress.state !== 'returned') return save.call(this, operationId, progress, measureWrite);
     enteringSave.resolve();
     await allowSave.promise;
-    await save.call(this, operationId, progress);
+    await save.call(this, operationId, progress, measureWrite);
     saved.resolve();
     await release.promise;
   });

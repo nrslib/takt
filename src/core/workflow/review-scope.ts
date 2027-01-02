@@ -134,6 +134,47 @@ export function readTaskReviewScopeDeletedPaths(scope: Extract<TaskReviewScope, 
   return deleted;
 }
 
+/** Resolve the base once so source comparison and its proof refer to the same tree. */
+export function resolveTaskReviewComparison(scope: Extract<TaskReviewScope, { kind: 'collected' }>): {
+  readonly baseCommit: string | null;
+  readBaseFile(path: string): Buffer | undefined;
+} {
+  const { repositoryRoot, source } = scope;
+  const env = buildReviewGitEnvironment(repositoryRoot);
+  if (scope.gitIndexFile !== undefined) env.GIT_INDEX_FILE = scope.gitIndexFile;
+
+  let baseCommit: string | null;
+  if (source.kind === 'pull_request') {
+    if (source.diffRange === undefined) throw new Error('Task review diff range is unavailable');
+    const { baseDiffRef, headDiffRef } = source.diffRange;
+    baseCommit = runGit(repositoryRoot, ['merge-base', '--', baseDiffRef, headDiffRef], env).toString('utf8').trim();
+  } else if (source.baseRange.kind === 'no_commits') {
+    baseCommit = null;
+  } else {
+    const range = source.baseRange;
+    if (range.kind !== 'branch_base' && range.kind !== 'base_branch_head') {
+      throw new Error('Task review base is unavailable');
+    }
+    const base = range.kind === 'branch_base' ? range.baseCommit : 'HEAD';
+    baseCommit = runGit(repositoryRoot, ['rev-parse', '--verify', '--end-of-options', `${base}^{commit}`], env)
+      .toString('utf8').trim();
+  }
+
+  return {
+    baseCommit,
+    readBaseFile(path) {
+      if (baseCommit === null) return undefined;
+      const entry = runGit(repositoryRoot, ['ls-tree', '--full-tree', '-z', baseCommit, '--', path], env).toString('utf8');
+      if (entry === '') return undefined;
+      const header = /^(\d{6}) (blob|tree|commit) ([0-9a-f]+)\t/u.exec(entry);
+      if (header === null) throw new Error('Malformed Git tree entry for task review');
+      const [, mode, , object] = header;
+      if (mode !== '100644' && mode !== '100755') return undefined;
+      return runGit(repositoryRoot, ['cat-file', 'blob', object!], env);
+    },
+  };
+}
+
 export interface TaskReviewScopeInput {
   readonly cwd: string;
   /** Only this run's progress notes are excluded, not other reports or runs. */

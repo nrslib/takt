@@ -228,6 +228,7 @@ export const WorkflowRuleSchema = z.object({
   appendix: z.string().optional(),
   requires_user_input: z.boolean().optional(),
   interactive_only: z.boolean().optional(),
+  optional_child_result: z.literal(true).optional(),
   command_gates: z.enum(['required', 'skip']).optional(),
 }).strict();
 
@@ -257,6 +258,22 @@ function isSemanticWorkflowRuleCondition(condition: string): boolean {
   } catch {
     return false;
   }
+}
+
+function validateOptionalChildResults(
+  rules: readonly z.output<typeof WorkflowRuleSchema>[] | undefined,
+  ctx: z.core.$RefinementCtx,
+  isCall: boolean,
+): void {
+  rules?.forEach((rule, index) => {
+    if (rule.optional_child_result && (!isCall || rule.condition === 'COMPLETE' || rule.condition === 'ABORT')) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['rules', index, 'optional_child_result'],
+        message: 'optional_child_result requires a custom workflow_call return label',
+      });
+    }
+  });
 }
 
 function validateWorkflowCallRules(
@@ -488,13 +505,20 @@ const WorkflowReportInputEntryRawSchema = z.object({
   from_step: WorkflowStepNameSchema,
   fallback_from_step: WorkflowStepNameSchema.optional(),
   select_latest: z.literal(true).optional(),
-  reports: z.union([z.literal('all'), z.array(z.string().min(1)).min(1)]),
+  reports: z.union([z.literal('all'), z.array(z.union([
+    z.string().min(1),
+    z.object({ name: z.string().min(1), optional: z.literal(true) }).strict(),
+  ])).min(1)]),
   optional_if_unrun: z.literal(true).optional(),
   previous_only: z.literal(true).optional(),
   history: z.object({ previous: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER) }).strict().optional(),
 }).strict().superRefine((input, ctx) => {
   if (input.select_latest && (!input.fallback_from_step || input.optional_if_unrun)) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'select_latest requires fallback_from_step and cannot use optional_if_unrun' });
+  }
+  if ((input.previous_only || input.select_latest) && input.reports !== 'all'
+    && input.reports.some(report => typeof report !== 'string')) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'previous_only and select_latest require mandatory report names' });
   }
   if (input.previous_only && (input.fallback_from_step || input.optional_if_unrun || input.reports === 'all')) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'previous_only requires explicit reports and cannot use a fallback or optional_if_unrun' });
@@ -564,6 +588,7 @@ function validateAgentParallelSubStepRules(
   ctx: z.RefinementCtx,
 ): void {
   validateParallelSubStepRules(data.rules, ctx);
+  validateOptionalChildResults(data.rules, ctx, false);
   data.rules?.forEach((rule, index) => {
     if (rule.return !== undefined) {
       ctx.addIssue({
@@ -629,6 +654,7 @@ const WorkflowCallParallelSubStepRawSchema = z.object({
   dynamic_facets: z.never().optional(),
 }).superRefine((data, ctx) => {
   validateParallelSubStepRules(data.rules, ctx);
+  validateOptionalChildResults(data.rules, ctx, true);
   validateWorkflowCallRules(data.rules, ctx, { allowExtendedConditions: true });
 });
 
@@ -774,6 +800,7 @@ function createWorkflowStepRawSchema(options?: { relaxWorkflowCallConditions?: b
     }
 
     const stepKind = getWorkflowStepKind(data);
+    validateOptionalChildResults(data.rules, ctx, stepKind === 'workflow_call');
     if (stepKind === 'system' && data.input_reports !== undefined) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,

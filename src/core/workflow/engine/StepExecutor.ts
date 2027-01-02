@@ -1,5 +1,7 @@
 import { reportInputEntries } from '../../models/workflow-report-input.js';
 import { maskMachineCheckPolicyIds } from '../machine-checks/directives.js';
+import { withPhase1RecoveryInformation } from '../../../shared/prompts/progress-notes.js';
+import type { Phase1RecoveryResponse, Phase1RecoveryState } from '../phase1-recovery-result.js';
 import { machineCheckDisplayResolver, prepareMachineCheckReviewResults } from '../machine-checks/review-results.js';
 /**
  * Executes a single workflow step through the 3-phase model.
@@ -40,7 +42,7 @@ import type {
   WorkflowStepExecutionEventContext,
 } from '../types.js';
 import type { ProviderUsageSnapshot } from '../../models/response.js';
-import { executeAgent } from '../../../agents/agent-usecases.js';
+import { runAgent } from '../../../agents/runner.js';
 import {
   executeStructuredAgent,
   executeStructuredTextAgent,
@@ -99,7 +101,13 @@ import type {
   StructuredOutputNormalizerRegistry,
 } from './structured-output-normalizer.js';
 import { compactSessionBeforePhase1 } from './session-compaction.js';
-import { invalidateExpectedPersonaSession, invalidatePersonaSessionIfExpected } from './session-invalidation.js';
+import {
+  discardPersonaSession,
+  invalidateExpectedPersonaSession,
+  invalidatePersonaSessionIfExpected,
+  type SessionDiscardCallback,
+  type SessionDiscardPredicate,
+} from './session-invalidation.js';
 import type { InstructionBuildTransaction } from './instruction-build-transaction.js';
 import { evaluatePostExecutionRules } from './post-execution-rule-evaluator.js';
 import type { PullRequestContext } from '../pr-context.js';
@@ -110,8 +118,11 @@ import {
   completeObservedPhase1Attempt,
   executeObservedPhase1Attempt,
   PHASE1_EMPTY_OUTPUT_ERROR,
+  phase1SessionRetryPolicy,
   runPhase1WithEmptyRecovery,
   type Phase1Attempt,
+  type Phase1EmptyRecoveryResult,
+  type Phase1ResumeRetryValidation,
 } from './phase1-empty-recovery.js';
 import { buildCompanionInstructionContext } from '../companion/instruction-context.js';
 import { runCompanionFixPolicy } from '../companion/fix-policy.js';
@@ -158,6 +169,7 @@ import {
   type Phase1ExecutionLogReference,
 } from '../phase1-execution-log.js';
 import { runQualityGates } from '../quality-gates/qualityGateRunner.js';
+import { SessionDiscardedBeforeDispatch } from '../../../shared/types/session-dispatch.js';
 import type { CommandQualityGateEvidence, QualityGateRunResult, RunQualityGatesOptions } from '../quality-gates/types.js';
 
 const log = createLogger('step-executor');
@@ -201,6 +213,8 @@ function buildCompanionExecutionUnitKey(input: {
 }
 
 export interface StepExecutorDeps {
+  readonly onSessionDiscard?: SessionDiscardCallback;
+  readonly isSessionDiscarded?: SessionDiscardPredicate;
   readonly goalSpecificationPaths?: readonly string[];
   readonly stagedQuintReplay?: WorkflowEngineOptions['stagedQuintReplay'];
   readonly reportReferenceObserver?: ReportReferenceObserver;
@@ -307,6 +321,7 @@ export interface PreparedNormalStepExecution {
   readonly phase1Instruction: string;
   readonly instructionWithoutLiveIntervention: string;
   readonly injectedReports: readonly InjectedReport[];
+  readonly declaredReports?: readonly InjectedReport[];
   readonly requiredReferenceContents?: readonly string[];
   readonly reportInputs?: Phase1ReportInputs;
   readonly reviewScope: TaskReviewScope;
@@ -361,14 +376,21 @@ export class StepExecutor {
     readonly originalInstruction: string;
     readonly getReviewRequirementsInstruction: () => string;
     readonly initialResponse: AgentResponse;
+    readonly initialResponseSessionDiscarded?: true;
+    readonly isSessionDiscarded: (sessionId: string) => boolean;
+    readonly onResponseDiscarded?: (response: AgentResponse) => void;
     readonly signal: AbortSignal | undefined;
+    readonly hasPendingIntervention?: () => boolean;
     readonly executeRetry: (
       instruction: string,
       sessionId: string | undefined,
-    ) => Promise<AgentResponse>;
+    ) => Promise<Phase1RecoveryResponse>;
   }): Promise<{
     readonly response: AgentResponse;
     readonly reviewerSessionId: string | undefined;
+    readonly responseSessionDiscarded?: true;
+    readonly resumeRecoveryFailed?: true;
+    readonly freshRetryFailure?: AgentResponse;
     readonly diagnostic?: CompletionRetryDiagnostic;
   }> {
     const config = input.step.completionRetry;
@@ -388,20 +410,24 @@ export class StepExecutor {
       originalInstruction: input.originalInstruction,
       initialResponse: input.initialResponse,
       initialSessionId: input.initialResponse.sessionId,
+      initialResponseSessionDiscarded: input.initialResponseSessionDiscarded,
+      isSessionDiscarded: input.isSessionDiscarded,
+      onResponseDiscarded: input.onResponseDiscarded,
       executeRetry: async ({ attemptIndex, instruction, sessionId }) => {
         this.deps.emitEvent('review_completion:retry:start', {
           step: input.step.name,
           attempt: attemptIndex,
         });
         try {
-          const response = await input.executeRetry(instruction, sessionId);
+          const result = await input.executeRetry(instruction, sessionId);
+          const response = result.response;
           this.deps.emitEvent('review_completion:retry:complete', {
             step: input.step.name,
             attempt: attemptIndex,
             status: response.status,
             ...(response.error === undefined ? {} : { error: response.error }),
           });
-          return response;
+          return result;
         } catch (error) {
           this.deps.emitEvent('review_completion:retry:complete', {
             step: input.step.name,
@@ -536,10 +562,14 @@ export class StepExecutor {
         }
       },
       isAbort: (error) => isAbortError(error) || input.signal?.aborted === true,
+      hasPendingIntervention: input.hasPendingIntervention,
     });
     return {
       response: result.response,
       reviewerSessionId: result.reviewerSessionId,
+      ...(result.responseSessionDiscarded === true ? { responseSessionDiscarded: true } : {}),
+      ...(result.resumeRecoveryFailed === true ? { resumeRecoveryFailed: true } : {}),
+      ...(result.freshRetryFailure === undefined ? {} : { freshRetryFailure: result.freshRetryFailure }),
       ...(result.diagnostic === undefined ? {} : { diagnostic: result.diagnostic }),
     };
   }
@@ -573,25 +603,24 @@ export class StepExecutor {
     readonly executableStep: AgentWorkflowStep;
     readonly iteration: number;
     readonly attempt: Phase1Attempt;
-    readonly response: AgentResponse;
+    readonly result: Phase1EmptyRecoveryResult;
     readonly runtime?: RuntimeStepResolution;
   },
   origin: StructuredOutputFinalizationOrigin,
   ): AgentResponse {
+    const { response, requiresStructuredOutputFinalization } = input.result;
     let normalized: StructuredOutputNormalizationResult;
     try {
-      normalized = this.normalizeStructuredOutputWithDiagnostics(
-        input.executableStep,
-        input.response,
-        input.runtime,
-      );
+      normalized = requiresStructuredOutputFinalization
+        ? this.normalizeStructuredOutputWithDiagnostics(input.executableStep, response, input.runtime)
+        : { response };
     } catch (error) {
       completeObservedPhase1Attempt({
         eventStep: input.eventStep,
         iteration: input.iteration,
         attempt: input.attempt,
         response: {
-          ...input.response,
+          ...response,
           status: 'error',
           error: getErrorMessage(error),
         },
@@ -611,7 +640,7 @@ export class StepExecutor {
         eventStep: input.eventStep,
         iteration: input.iteration,
         attempt: input.attempt,
-        response: { ...input.response, status: 'error', error: error.message },
+        response: { ...response, status: 'error', error: error.message },
         onPhaseComplete: this.deps.onPhaseComplete,
       });
       throw error;
@@ -631,7 +660,7 @@ export class StepExecutor {
     readonly executableStep: AgentWorkflowStep;
     readonly iteration: number;
     readonly attempt: Phase1Attempt;
-    readonly response: AgentResponse;
+    readonly result: Phase1EmptyRecoveryResult;
     readonly runtime?: RuntimeStepResolution;
   }): AgentResponse {
     if (input.executableStep.completionRetry !== undefined) {
@@ -645,31 +674,29 @@ export class StepExecutor {
     readonly executableStep: AgentWorkflowStep;
     readonly iteration: number;
     readonly attempt: Phase1Attempt;
-    readonly response: AgentResponse;
+    readonly result: Phase1EmptyRecoveryResult;
     readonly runtime?: RuntimeStepResolution;
     readonly recordUsage?: (success: boolean, usage: AgentResponse['providerUsage']) => void;
   }, origin: StructuredOutputFinalizationOrigin): AgentResponse {
+    const { response, requiresStructuredOutputFinalization } = input.result;
     let normalized: AgentResponse;
     try {
-      normalized = this.normalizeReviewerResponseWithOrigin(
-        input.executableStep,
-        input.response,
-        input.runtime,
-        origin,
-      );
+      normalized = requiresStructuredOutputFinalization
+        ? this.normalizeReviewerResponseWithOrigin(input.executableStep, response, input.runtime, origin)
+        : response;
     } catch (error) {
       completeObservedPhase1Attempt({
         eventStep: input.eventStep,
         iteration: input.iteration,
         attempt: input.attempt,
         response: {
-          ...input.response,
+          ...response,
           status: 'error',
           error: getErrorMessage(error),
         },
         onPhaseComplete: this.deps.onPhaseComplete,
       });
-      input.recordUsage?.(false, input.response.providerUsage);
+      input.recordUsage?.(false, response.providerUsage);
       throw error;
     }
     completeObservedPhase1Attempt({
@@ -688,7 +715,7 @@ export class StepExecutor {
     readonly executableStep: AgentWorkflowStep;
     readonly iteration: number;
     readonly attempt: Phase1Attempt;
-    readonly response: AgentResponse;
+    readonly result: Phase1EmptyRecoveryResult;
     readonly runtime?: RuntimeStepResolution;
     readonly recordUsage?: (success: boolean, usage: AgentResponse['providerUsage']) => void;
   }): AgentResponse {
@@ -703,22 +730,35 @@ export class StepExecutor {
     readonly executableStep: AgentWorkflowStep;
     readonly state: WorkflowState;
     readonly initialResponse: AgentResponse;
+    readonly initialResponseSessionDiscarded?: true;
+    /** The caller has already recorded the input and owns all follow-up usage. */
+    readonly usageOwner?: 'caller';
     readonly agentOptions: RunAgentOptions;
     readonly runtime?: RuntimeStepResolution;
     readonly companionRuntime: CompanionStepRuntime | undefined;
     readonly providerInfo: StepProviderInfo;
     readonly nextSequence: () => number;
+    readonly discardSession: (sessionId: string | undefined) => void;
+    readonly resolveSessionId?: (sessionId: string | undefined) => string | undefined;
     readonly phase1ExecutionLog?: Phase1ExecutionLog;
     readonly phase1LogSource?: string;
     readonly onSingleFixSettled?: () => void;
     readonly abortSignal: AbortSignal | undefined;
-    readonly afterPhase1Response?: (response: AgentResponse, recoveryInstruction: string) => Promise<CompanionFollowUpResult>;
+    readonly afterPhase1Response?: (
+      result: Phase1RecoveryResponse,
+      recoveryInstruction: string,
+      discardSession: (sessionId: string | undefined) => void,
+    ) => Promise<CompanionFollowUpResult>;
     readonly recordUsage?: (
       success: boolean,
       usage: AgentResponse['providerUsage'],
     ) => void;
-  }): Promise<AgentResponse> {
-    if (input.companionRuntime === undefined) return input.initialResponse;
+  }): Promise<Phase1RecoveryResponse> {
+    const initialResponse = {
+      response: input.initialResponse,
+      ...(input.initialResponseSessionDiscarded === true ? { responseSessionDiscarded: true as const } : {}),
+    };
+    if (input.companionRuntime === undefined) return initialResponse;
     const fixPolicy = this.deps.companionFixPolicy ?? DEFAULT_COMPANION_FIX_POLICY;
     const recordUsage = input.recordUsage
       ?? ((success: boolean, usage: AgentResponse['providerUsage']) => {
@@ -730,19 +770,31 @@ export class StepExecutor {
         );
       });
     let phase1RecoveryInstruction = input.phase1RecoveryInstruction;
+    const discardedSessionIds = new Set<string>();
+    const hasDiscardedSession = (sessionId: string | undefined): boolean =>
+      sessionId === undefined && (discardedSessionIds.size > 0 || input.initialResponseSessionDiscarded === true);
+    const discardSession = (sessionId: string | undefined): void => {
+      if (sessionId !== undefined && sessionId !== 'new') {
+        discardedSessionIds.add(sessionId);
+      }
+      input.discardSession(sessionId);
+    };
     const fixResult = await runCompanionFixPolicy({
       policy: fixPolicy,
       initialResponse: input.initialResponse,
       phase1Options: input.agentOptions,
+      onResponseReplaced: input.usageOwner === 'caller' ? undefined : (response) => {
+        recordUsage(response.status === 'done', response.providerUsage);
+      },
       completeReview: ({ implementerResponse, followUpRound }) => (
         input.companionRuntime!.complete(input.state, implementerResponse, { followUpRound })
       ),
       executeFollowUp: async (attempt): Promise<CompanionFollowUpResult> => {
         input.companionRuntime!.beginFollowUpRound(attempt.sequence, attempt.findingCount);
         const promptResolvedAttempts = new Set<number>();
-        const phaseAttempts = new Map<number, Phase1Attempt>();
+        const phaseAttempts = new Map<Phase1Attempt, Phase1Attempt>();
         const resolvePhaseAttempt = (recoveryAttempt: Phase1Attempt): Phase1Attempt => {
-          const existing = phaseAttempts.get(recoveryAttempt.sequence);
+          const existing = phaseAttempts.get(recoveryAttempt);
           if (existing !== undefined) return existing;
           const created = {
             ...recoveryAttempt,
@@ -751,7 +803,7 @@ export class StepExecutor {
               ? 'companion_fix' as const
               : recoveryAttempt.reason,
           };
-          phaseAttempts.set(recoveryAttempt.sequence, created);
+          phaseAttempts.set(recoveryAttempt, created);
           return created;
         };
         phase1RecoveryInstruction = composeRecoveryInstruction(
@@ -760,14 +812,21 @@ export class StepExecutor {
         );
         const followUpInstruction = this.appendLiveInterventionInstruction(phase1RecoveryInstruction, undefined);
         const recovery = await runPhase1WithEmptyRecovery({
+          abortSignal: attempt.options.abortSignal,
           workflowMeta: attempt.options.workflowMeta,
           language: attempt.options.language,
           instruction: followUpInstruction,
           initialSessionId: attempt.sessionId,
-          execute: async (recoveryAttempt) => {
+          resolveSessionId: input.resolveSessionId,
+          validateResumeRefusalRetry: (response) => this.validateResumeRefusalRetry(
+            input.executableStep, response, input.runtime,
+          ),
+          recordAttemptResult: (response) => input.phase1ExecutionLog?.recordResult(response, input.phase1LogSource),
+          executeObserved: async (recoveryAttempt, observe, finalizeResponse) => {
             const phaseAttempt = resolvePhaseAttempt(recoveryAttempt);
             try {
               const observed = await executeObservedPhase1Attempt({
+                finalizeResponse,
                 enabled: this.deps.observabilityEnabled?.() === true,
                 runId: this.deps.getObservabilityRunId?.(),
                 workflowName: this.deps.getWorkflowName(),
@@ -778,27 +837,35 @@ export class StepExecutor {
                 workflowStack: this.deps.getCurrentWorkflowStack?.(),
                 sanitizeText: this.deps.sanitizeObservabilityText,
                 providerInfo: input.providerInfo,
-                onPromptResolved: (prompt) => input.phase1ExecutionLog?.recordInstruction(phaseAttempt.reason, prompt, input.phase1LogSource),
+                onPromptResolved: (prompt) => {
+                  input.phase1ExecutionLog?.recordInstruction(phaseAttempt.reason, prompt, input.phase1LogSource);
+                  promptResolvedAttempts.add(phaseAttempt.sequence);
+                },
                 onAttemptError: (error) => input.phase1ExecutionLog?.recordFailure(error, input.phase1LogSource),
-                execute: (instruction, sessionId, onPromptResolved) => executeAgent(
+                execute: (instruction, sessionId, onPromptResolved) => runAgent(
                   input.executableStep.persona,
                   instruction,
                   {
                     ...attempt.options,
                     progressNotesInstruction: input.phase1Instruction,
+                    onStream: (event) => {
+                      observe(event);
+                      attempt.options.onStream?.(event);
+                    },
                     progressNotesRecoveryInstruction: composeRecoveryInstruction(followUpInstruction, instruction),
                     sessionId,
+                    validateSessionForDispatch: recoveryAttempt.validateSessionForDispatch,
+                    sessionRetryPolicy: phase1SessionRetryPolicy(recoveryAttempt),
                     onPromptResolved,
                   },
+                  recoveryAttempt.recoveryContext,
                 ),
-                onPhaseStart: (...args) => {
-                  promptResolvedAttempts.add(phaseAttempt.sequence);
-                  this.deps.onPhaseStart?.(...args);
-                },
+                onPhaseStart: this.deps.onPhaseStart,
+                onPhaseCancelled: this.deps.onPhaseComplete,
               });
-              input.phase1ExecutionLog?.recordResult(observed.response, input.phase1LogSource);
-              return observed.response;
+              return observed;
             } catch (error) {
+              if (error instanceof SessionDiscardedBeforeDispatch) throw error;
               if (promptResolvedAttempts.has(phaseAttempt.sequence)) {
                 completeObservedPhase1Attempt({
                   eventStep: input.eventStep,
@@ -818,7 +885,7 @@ export class StepExecutor {
               throw error;
             }
           },
-          discardSession: () => undefined,
+          discardSession,
           recordSupersededAttempt: (response, recoveryAttempt) => {
             const phaseAttempt = resolvePhaseAttempt(recoveryAttempt);
             if (promptResolvedAttempts.has(phaseAttempt.sequence)) {
@@ -842,21 +909,23 @@ export class StepExecutor {
         const afterPhase1Response = input.afterPhase1Response;
         let normalizedResponse: AgentResponse;
         if (input.executableStep.completionRetry !== undefined) {
-          normalizedResponse = this.finalizeObservedReviewerAttempt({
-            eventStep: input.eventStep,
-            executableStep: input.executableStep,
-            iteration: input.state.iteration,
-            attempt: finalAttempt,
-            response: recovery.response,
-            runtime: input.runtime,
-            ...(afterPhase1Response === undefined ? { recordUsage } : {}),
-          });
+          try {
+            normalizedResponse = this.finalizeObservedReviewerAttempt({
+              eventStep: input.eventStep,
+              executableStep: input.executableStep,
+              iteration: input.state.iteration,
+              attempt: finalAttempt,
+              result: recovery,
+              runtime: input.runtime,
+            });
+          } catch (error) {
+            recordUsage(false, recovery.response.providerUsage);
+            throw error;
+          }
         } else {
-          const normalized = this.normalizeStructuredOutputWithDiagnostics(
-            input.executableStep,
-            recovery.response,
-            input.runtime,
-          );
+          const normalized = recovery.requiresStructuredOutputFinalization
+            ? this.normalizeStructuredOutputWithDiagnostics(input.executableStep, recovery.response, input.runtime)
+            : { response: recovery.response };
           if (normalized.invalidDetail !== undefined) {
             const error = new StructuredOutputFinalizationError(
               `Companion fix for step "${input.executableStep.name}" produced invalid structured_output: ${normalized.invalidDetail}`,
@@ -882,21 +951,27 @@ export class StepExecutor {
           normalizedResponse = normalized.response;
         }
         if (afterPhase1Response === undefined) {
-          if (input.executableStep.completionRetry === undefined) {
+          if (input.usageOwner === 'caller'
+            || (normalizedResponse.status !== 'done' && recovery.recovery?.resumeRecoveryFailed !== true)) {
             recordUsage(normalizedResponse.status === 'done', normalizedResponse.providerUsage);
           }
-          return { kind: 'normal_follow_up', response: normalizedResponse };
+          return { kind: 'normal_follow_up', response: normalizedResponse, recovery: recovery.recovery };
         }
         if (normalizedResponse.status !== 'done') {
-          recordUsage(false, normalizedResponse.providerUsage);
-          return { kind: 'normal_follow_up', response: normalizedResponse };
+          if (recovery.recovery?.resumeRecoveryFailed !== true) {
+            recordUsage(false, normalizedResponse.providerUsage);
+          }
+          return { kind: 'normal_follow_up', response: normalizedResponse, recovery: recovery.recovery };
         }
-        const responseAfterLiveIntervention = await afterPhase1Response(normalizedResponse, phase1RecoveryInstruction);
-        recordUsage(
-          responseAfterLiveIntervention.response.status === 'done',
-          responseAfterLiveIntervention.response.providerUsage,
+        const responseAfterLiveIntervention = await afterPhase1Response(
+          {
+            response: normalizedResponse,
+            ...(hasDiscardedSession(normalizedResponse.sessionId) ? { responseSessionDiscarded: true } : {}),
+          },
+          phase1RecoveryInstruction,
+          discardSession,
         );
-        return responseAfterLiveIntervention;
+        return { ...responseAfterLiveIntervention, recovery: responseAfterLiveIntervention.recovery ?? recovery.recovery };
       },
       abortSignal: input.abortSignal,
     });
@@ -917,7 +992,21 @@ export class StepExecutor {
         input.onSingleFixSettled?.();
       }
     }
-    return fixResult.phaseResponse;
+    const { sessionId: responseSessionId, ...responseBody } = fixResult.phaseResponse;
+    const latestSessionId = fixResult.latestSessionId;
+    const sessionId = latestSessionId !== undefined && discardedSessionIds.has(latestSessionId)
+      ? undefined : latestSessionId;
+    const response = sessionId === responseSessionId
+      ? fixResult.phaseResponse
+      : { ...responseBody, ...(sessionId === undefined ? {} : { sessionId }) };
+    const recovery = discardedSessionIds.size === 0
+      ? fixResult.recovery
+      : { sessionDiscarded: true, resumeRecoveryFailed: fixResult.recovery?.resumeRecoveryFailed === true };
+    return {
+      response,
+      recovery,
+      ...(hasDiscardedSession(sessionId) ? { responseSessionDiscarded: true } : {}),
+    };
   }
 
   private resolveDynamicFacetPool(step: NormalOrTeamLeaderWorkflowStep): ResolvedFacetPool | undefined {
@@ -1262,6 +1351,7 @@ export class StepExecutor {
         ? instructionWithoutLiveIntervention
         : this.appendLiveInterventionInstruction(instructionWithoutLiveIntervention, liveInterventionDelivery),
       injectedReports: instruction.injectedReports,
+      declaredReports: instruction.declaredReports,
       requiredReferenceContents: instruction.requiredReferenceContents,
       reportInputs: instruction.reportInputs,
       reviewScope: instruction.reviewScope,
@@ -1344,6 +1434,7 @@ export class StepExecutor {
     step: WorkflowStep,
     response: AgentResponse,
     runtime?: RuntimeStepResolution,
+    failureHandling: 'allow_fallback' | 'reject' = 'allow_fallback',
   ): StructuredOutputNormalizationResult {
     if (StepExecutor.isProviderStreamParseFailure(response)) {
       return { response };
@@ -1407,16 +1498,11 @@ export class StepExecutor {
         && response.structuredOutput === undefined
         ? 'missing'
         : 'schema_error';
-      const fallback = this.buildStructuredOutputFailureFallback(
-        step,
-        response,
-        failureReason,
-        detail,
-      );
-      if (fallback) {
-        return { response: fallback };
+      if (failureHandling === 'allow_fallback') {
+        const fallback = this.buildStructuredOutputFailureFallback(step, response, failureReason, detail);
+        if (fallback) return { response: fallback };
+        this.logStructuredOutputFailure(step, failureReason, detail);
       }
-      this.logStructuredOutputFailure(step, failureReason, detail);
       return {
         response,
         invalidDetail: detail,
@@ -1428,6 +1514,21 @@ export class StepExecutor {
           : {}),
       };
     }
+  }
+
+  validateResumeRefusalRetry(
+    step: AgentWorkflowStep,
+    response: AgentResponse,
+    runtime: RuntimeStepResolution | undefined,
+  ): Phase1ResumeRetryValidation {
+    const normalized = this.normalizeStructuredOutputWithDiagnostics(step, response, runtime, 'reject');
+    if (normalized.invalidDetail !== undefined) {
+      // JSON parser diagnostics can quote parts of the provider reply.
+      return { error: normalized.invalidKind === 'schema_config'
+        ? 'Invalid structured_output schema during resume recovery'
+        : 'Resume recovery returned invalid structured_output' };
+    }
+    return { response: normalized.response };
   }
 
   private buildStructuredOutputFailureFallback(
@@ -1740,7 +1841,7 @@ export class StepExecutor {
         })),
       );
     }
-    return { ...instruction, reviewScope };
+    return { ...instruction, reviewScope, declaredReports: declaredReportInputs.flatMap(({ reports }) => reports) };
   }
 
   savePhase1ExecutionLog(
@@ -2027,6 +2128,18 @@ export class StepExecutor {
       model: providerInfo.model,
       mcpServerIdentity: builtAgentOptions.mcpServerIdentity,
     });
+    const discardedSessions = new Set<string>();
+    const isSessionDiscarded = (sessionId: string): boolean => discardedSessions.has(sessionId)
+      || this.deps.isSessionDiscarded?.(sessionKey, sessionId) === true;
+    const resolveSessionId = (sessionId: string | undefined): string | undefined => (
+      sessionId !== undefined && isSessionDiscarded(sessionId) ? undefined : sessionId
+    );
+    const discardSession = (sessionId: string | undefined): void => {
+      discardPersonaSession(state, sessionKey, sessionId, updatePersonaSession, (key, id) => {
+        discardedSessions.add(id);
+        this.deps.onSessionDiscard?.(key, id);
+      });
+    };
     log.debug('Running step', {
       step: step.name,
       persona: step.persona ?? '(none)',
@@ -2046,7 +2159,14 @@ export class StepExecutor {
     const baseAgentOptions = activeCompanionRuntime?.composeOptions(builtAgentOptions)
       ?? builtAgentOptions;
     try {
-      await compactSessionBeforePhase1(executableStep, baseAgentOptions);
+      await compactSessionBeforePhase1(executableStep, {
+        ...baseAgentOptions,
+        validateSessionForDispatch: (candidate) => {
+          if (candidate !== undefined && resolveSessionId(candidate) === undefined) {
+            throw new SessionDiscardedBeforeDispatch(candidate);
+          }
+        },
+      });
     } catch (error) {
       if (baseAgentOptions.abortSignal?.aborted !== true) {
         invalidatePersonaSessionIfExpected(
@@ -2089,14 +2209,21 @@ export class StepExecutor {
     let phase1Result: Awaited<ReturnType<typeof runPhase1WithEmptyRecovery>>;
     try {
       phase1Result = await runPhase1WithEmptyRecovery({
+        abortSignal: agentOptions.abortSignal,
         workflowMeta: agentOptions.workflowMeta,
         language: agentOptions.language,
         instruction: phase1Instruction,
         initialSessionId: executableStep.internalFreshSession === true
           ? undefined
           : agentOptions.sessionId,
-        execute: async (attempt) => {
+        resolveSessionId,
+        validateResumeRefusalRetry: (response) => this.validateResumeRefusalRetry(
+          executableStep, response, executionRuntime,
+        ),
+        recordAttemptResult: (response) => phase1ExecutionLog?.recordResult(response),
+        executeObserved: async (attempt, observe, finalizeResponse) => {
           const result = await executeObservedPhase1Attempt({
+            finalizeResponse,
             enabled: this.deps.observabilityEnabled?.() === true,
             runId: this.deps.getObservabilityRunId?.(),
             workflowName: this.deps.getWorkflowName(),
@@ -2111,7 +2238,9 @@ export class StepExecutor {
             onAttemptError: (error) => phase1ExecutionLog?.recordFailure(error),
             execute: (attemptInstruction, sessionId, onPromptResolved) => (
               executableStep.internalFreshSession === true
-                ? executeStructuredTextAgent(attemptInstruction, {
+                ? executeStructuredTextAgent(withPhase1RecoveryInformation(
+                    attemptInstruction, attempt.recoveryContext, false, agentOptions.language ?? 'en',
+                  ), {
                     name: executableStep.name,
                     cwd: agentOptions.cwd,
                     projectCwd: agentOptions.projectCwd,
@@ -2133,7 +2262,10 @@ export class StepExecutor {
                     abortSignal: agentOptions.abortSignal,
                     childProcessEnv: agentOptions.childProcessEnv,
                     failureDir: agentOptions.failureDir,
-                    onStream: agentOptions.onStream,
+                    onStream: (event) => {
+                      observe(event);
+                      agentOptions.onStream?.(event);
+                    },
                     onActivity: agentOptions.onActivity,
                     onPromptResolved,
                     onDispatch: agentOptions.onDispatch,
@@ -2161,18 +2293,26 @@ export class StepExecutor {
                     delete failedResponse.sessionId;
                     return failedResponse;
                   })
-                : executeAgent(
+                : runAgent(
                     executableStep.persona,
                     attemptInstruction,
                     {
                       ...agentOptions,
                       progressNotesInstruction: phase1Instruction,
+                      onStream: (event) => {
+                        observe(event);
+                        agentOptions.onStream?.(event);
+                      },
                       sessionId,
+                      validateSessionForDispatch: attempt.validateSessionForDispatch,
+                      sessionRetryPolicy: phase1SessionRetryPolicy(attempt),
                       onPromptResolved,
                     },
+                    attempt.recoveryContext,
                   )
             ),
             onPhaseStart: this.deps.onPhaseStart,
+            onPhaseCancelled: this.deps.onPhaseComplete,
             ...(executableStep.completionRetry === undefined
               ? {}
               : {
@@ -2189,19 +2329,13 @@ export class StepExecutor {
           if (result.promptResolved) {
             promptResolvedAttempts.add(attempt.sequence);
           }
-          phase1ExecutionLog?.recordResult(result.response);
-          return result.response;
+          return result;
         },
         discardSession: (sessionId) => {
           if (executableStep.internalFreshSession === true) {
             return;
           }
-          invalidatePersonaSessionIfExpected(
-            state,
-            sessionKey,
-            sessionId,
-            updatePersonaSession,
-          );
+          discardSession(sessionId);
         },
         recordSupersededAttempt: (supersededResponse, attempt) => {
           if (promptResolvedAttempts.has(attempt.sequence)) {
@@ -2238,7 +2372,7 @@ export class StepExecutor {
         executableStep,
         iteration: state.iteration,
         attempt: phase1Result.finalAttempt,
-        response,
+        result: phase1Result,
         runtime: executionRuntime,
       }, 'normal');
       if (executableStep.internalFreshSession !== true && response.sessionId !== undefined) {
@@ -2250,7 +2384,7 @@ export class StepExecutor {
         executableStep,
         iteration: state.iteration,
         attempt: phase1Result.finalAttempt,
-        response,
+        result: phase1Result,
         runtime: executionRuntime,
       });
       if (response.sessionId !== undefined) {
@@ -2262,19 +2396,21 @@ export class StepExecutor {
     // Follow-ups accumulate independently; live history is replaced from the store at each call.
     let phase1RecoveryInstruction = instructionWithoutLiveIntervention;
     const drainLiveIntervention = async (
-      initialResponse: AgentResponse,
-      initialUsageRecorded = false,
+      initial: Phase1RecoveryResponse,
+      discardLiveSession: (sessionId: string | undefined) => void = discardSession,
     ): Promise<CompanionFollowUpResult> => {
-      let usageRecorded = initialUsageRecorded;
-      let drainedResponse = initialResponse;
+      let drainedResponse = initial.response;
       let drainedLiveIntervention = false;
+      let liveRecoveryState: Phase1RecoveryState | undefined;
+      let responseSessionDiscarded = initial.responseSessionDiscarded;
       if (
         this.deps.liveIntervention === undefined
         || executableStep.internalFreshSession === true
       ) {
-        return { kind: 'normal_follow_up', response: drainedResponse };
+        return { ...initial, kind: 'normal_follow_up' };
       }
       while (drainedResponse.status === 'done' && this.deps.liveIntervention.read().pending > 0) {
+        if (drainedResponse.sessionId === undefined && responseSessionDiscarded === true) break;
         const sameSessionDelivery = await this.prepareLiveInterventionDelivery({
           mode: 'same_session',
           step: executableStep.name,
@@ -2283,10 +2419,16 @@ export class StepExecutor {
         if (sameSessionDelivery === undefined) {
           break;
         }
-        if (drainedResponse.sessionId === undefined) {
+        const { sessionId, ...responseWithoutSession } = drainedResponse;
+        if (sessionId === undefined) {
           throw new Error(
             `Live intervention requires a session ID for Phase 1 step "${executableStep.name}"`,
           );
+        }
+        if (isSessionDiscarded(sessionId)) {
+          drainedResponse = responseWithoutSession;
+          responseSessionDiscarded = true;
+          break;
         }
         const liveInstruction = this.buildPhase1Instruction(
           this.buildPhase1FollowUpInstruction(sameSessionDelivery.prompt, agentOptions),
@@ -2294,11 +2436,18 @@ export class StepExecutor {
           executionRuntime,
         );
         const liveRecoveryInstruction = composeRecoveryInstruction(phase1RecoveryInstruction, liveInstruction);
-        const liveAttempt: Phase1Attempt = {
-          sequence: phaseExecutionSequence++,
-          reason: 'live_intervention',
-          instruction: liveInstruction,
-          sessionId: drainedResponse.sessionId,
+        const liveAttempts = new Map<number, Phase1Attempt>();
+        const resolveLiveAttempt = (attempt: Phase1Attempt): Phase1Attempt => {
+          const existing = liveAttempts.get(attempt.sequence);
+          if (existing !== undefined) return existing;
+          const created: Phase1Attempt = {
+            ...attempt,
+            sequence: phaseExecutionSequence++,
+            reason: attempt.reason === 'initial' ? 'live_intervention' : attempt.reason,
+            instruction: attempt.reason === 'initial' ? liveInstruction : attempt.instruction,
+          };
+          liveAttempts.set(attempt.sequence, created);
+          return created;
         };
         drainedLiveIntervention = true;
         const sameSessionCommitter = createLiveInterventionDeliveryCommitter(
@@ -2311,65 +2460,103 @@ export class StepExecutor {
         );
         // The final response is counted by its caller. Preserve each response
         // that this extra provider turn is about to replace.
-        if (!usageRecorded) {
-          this.deps.recordSynthesizedAgentUsage(
-            step.name, providerInfo, drainedResponse.status === 'done', drainedResponse.providerUsage,
-          );
-        }
-        usageRecorded = false;
+        this.deps.recordSynthesizedAgentUsage(
+          step.name, providerInfo, drainedResponse.status === 'done', drainedResponse.providerUsage,
+        );
         try {
-          const observed = await executeObservedPhase1Attempt({
-            enabled: this.deps.observabilityEnabled?.() === true,
-            runId: this.deps.getObservabilityRunId?.(),
-            workflowName: this.deps.getWorkflowName(),
-            eventStep: step,
-            spanStep: executableStep,
-            iteration: state.iteration,
-            attempt: liveAttempt,
-            workflowStack: this.deps.getCurrentWorkflowStack?.(),
-            sanitizeText: this.deps.sanitizeObservabilityText,
-            providerInfo,
-            onPromptResolved: (prompt) => phase1ExecutionLog?.recordInstruction(liveAttempt.reason, prompt),
-            onAttemptError: (error) => phase1ExecutionLog?.recordFailure(error),
-            execute: (attemptInstruction, sessionId, onPromptResolved) => executeAgent(
-              executableStep.persona,
-              attemptInstruction,
-              {
-                ...agentOptions,
-                progressNotesInstruction: phase1Instruction,
-                progressNotesRecoveryInstruction: liveRecoveryInstruction,
-                sessionId,
-                onPromptResolved,
-                ...(sameSessionCommitter === undefined
-                  ? {}
-                  : { onDispatch: (permissionMode) => {
-                      sameSessionCommitter.onDispatch(permissionMode);
-                      phase1ExecutionLog?.markDispatched();
-                    } }),
-              },
+          const liveResult = await runPhase1WithEmptyRecovery({
+            workflowMeta: agentOptions.workflowMeta,
+            language: agentOptions.language,
+            resumeRefusalOnly: true,
+            instruction: liveRecoveryInstruction,
+            initialSessionId: sessionId,
+            resolveSessionId,
+            validateResumeRefusalRetry: (response) => this.validateResumeRefusalRetry(
+              executableStep, response, executionRuntime,
             ),
-            onPhaseStart: this.deps.onPhaseStart,
-            onPhaseComplete: this.deps.onPhaseComplete,
-            failurePersona: executableStep.persona ?? executableStep.name,
-            recordFailure: () => this.deps.recordSynthesizedAgentUsage(
-              step.name, providerInfo, false, undefined,
-            ),
+            recordAttemptResult: (response) => phase1ExecutionLog?.recordResult(response),
+            executeObserved: async (attempt, observe, finalizeResponse) => {
+              const liveAttempt = resolveLiveAttempt(attempt);
+              const observed = await executeObservedPhase1Attempt({
+                finalizeResponse,
+                enabled: this.deps.observabilityEnabled?.() === true,
+                runId: this.deps.getObservabilityRunId?.(),
+                workflowName: this.deps.getWorkflowName(),
+                eventStep: step,
+                spanStep: executableStep,
+                iteration: state.iteration,
+                attempt: liveAttempt,
+                workflowStack: this.deps.getCurrentWorkflowStack?.(),
+                sanitizeText: this.deps.sanitizeObservabilityText,
+                providerInfo,
+                onPromptResolved: (prompt) => phase1ExecutionLog?.recordInstruction(liveAttempt.reason, prompt),
+                onAttemptError: (error) => phase1ExecutionLog?.recordFailure(error),
+                execute: (attemptInstruction, sessionId, onPromptResolved) => runAgent(
+                  executableStep.persona,
+                  attemptInstruction,
+                  {
+                    ...agentOptions,
+                    progressNotesInstruction: phase1Instruction,
+                    progressNotesRecoveryInstruction: liveRecoveryInstruction,
+                    sessionId,
+                    validateSessionForDispatch: attempt.validateSessionForDispatch,
+                    sessionRetryPolicy: phase1SessionRetryPolicy(attempt),
+                    onPromptResolved,
+                    onStream: (event) => {
+                      observe(event);
+                      agentOptions.onStream?.(event);
+                    },
+                    ...(sameSessionCommitter === undefined
+                      ? {}
+                      : { onDispatch: (permissionMode) => {
+                          sameSessionCommitter.onDispatch(permissionMode);
+                          phase1ExecutionLog?.markDispatched();
+                        } }),
+                  },
+                  liveAttempt.recoveryContext,
+                ),
+                onPhaseStart: this.deps.onPhaseStart,
+                onPhaseCancelled: this.deps.onPhaseComplete,
+                onPhaseComplete: this.deps.onPhaseComplete,
+                failurePersona: executableStep.persona ?? executableStep.name,
+                recordFailure: () => this.deps.recordSynthesizedAgentUsage(
+                  step.name, providerInfo, false, undefined,
+                ),
+              });
+              if (!observed.promptResolved) {
+                phase1ExecutionLog?.recordResult(observed.response);
+                throw new Error(`Missing prompt parts for phase start: ${step.name}:1`);
+              }
+              return observed;
+            },
+            discardSession: discardLiveSession,
+            recordSupersededAttempt: (supersededResponse, attempt) => {
+              completeObservedPhase1Attempt({
+                eventStep: step,
+                iteration: state.iteration,
+                attempt: resolveLiveAttempt(attempt),
+                response: supersededResponse,
+                onPhaseComplete: this.deps.onPhaseComplete,
+              });
+              this.deps.recordSynthesizedAgentUsage(
+                step.name, providerInfo, supersededResponse.status === 'done', supersededResponse.providerUsage,
+              );
+            },
           });
-          phase1ExecutionLog?.recordResult(observed.response);
-          if (!observed.promptResolved) {
-            throw new Error(`Missing prompt parts for phase start: ${step.name}:1`);
-          }
+          liveRecoveryState = liveResult.recovery ?? liveRecoveryState;
           try {
             drainedResponse = this.finalizeObservedLiveInterventionResponse({
               eventStep: step,
               executableStep,
               iteration: state.iteration,
-              attempt: liveAttempt,
-              response: observed.response,
+              attempt: resolveLiveAttempt(liveResult.finalAttempt),
+              result: liveResult,
               runtime: executionRuntime,
             });
+            responseSessionDiscarded = drainedResponse.sessionId === undefined
+              && liveResult.recovery?.sessionDiscarded === true ? true : undefined;
           } catch (error) {
-            this.deps.recordSynthesizedAgentUsage(step.name, providerInfo, false, observed.response.providerUsage);
+            this.deps.recordSynthesizedAgentUsage(step.name, providerInfo, false, liveResult.response.providerUsage);
             throw error;
           }
         } finally {
@@ -2382,14 +2569,27 @@ export class StepExecutor {
       return {
         kind: drainedLiveIntervention ? 'live_intervention' : 'normal_follow_up',
         response: drainedResponse,
+        recovery: liveRecoveryState ?? initial.recovery,
+        responseSessionDiscarded,
       };
     };
+    let responseSessionDiscarded: true | undefined = phase1Result.recovery?.sessionDiscarded === true
+      && (response.sessionId === undefined || isSessionDiscarded(response.sessionId))
+      ? true
+      : undefined;
     if (
       this.deps.liveIntervention !== undefined
       && executableStep.internalFreshSession !== true
       && response.status === 'done'
     ) {
-      response = (await drainLiveIntervention(response)).response;
+      const initialPhase1Response: Phase1RecoveryResponse = {
+        response,
+        ...(phase1Result.recovery === undefined ? {} : { recovery: phase1Result.recovery }),
+        ...(responseSessionDiscarded === true ? { responseSessionDiscarded: true } : {}),
+      };
+      const drained = await drainLiveIntervention(initialPhase1Response);
+      response = drained.response;
+      responseSessionDiscarded = drained.responseSessionDiscarded;
     }
 
     // Provider failures should abort immediately.
@@ -2408,23 +2608,30 @@ export class StepExecutor {
       return { response, instruction: phase1Instruction, providerInfo };
     }
 
-    const afterCompanionPhase1Response = async (companionResponse: AgentResponse, recoveryInstruction: string) => {
+    const afterCompanionPhase1Response = (
+      companionResponse: Phase1RecoveryResponse,
+      recoveryInstruction: string,
+      discardCompanionSession: (sessionId: string | undefined) => void,
+    ) => {
       phase1RecoveryInstruction = recoveryInstruction;
-      return drainLiveIntervention(companionResponse);
+      return drainLiveIntervention(companionResponse, discardCompanionSession);
     };
     let companionSingleFixSettled = false;
-    response = await this.completeCompanionReview({
+    const initialCompanionResult = await this.completeCompanionReview({
       phase1Instruction,
       phase1RecoveryInstruction,
       eventStep: step,
       executableStep,
       state,
       initialResponse: response,
+      initialResponseSessionDiscarded: responseSessionDiscarded,
       agentOptions,
       runtime: executionRuntime,
       companionRuntime: activeCompanionRuntime,
       providerInfo,
       nextSequence: () => phaseExecutionSequence++,
+      discardSession,
+      resolveSessionId,
       phase1ExecutionLog,
       afterPhase1Response: afterCompanionPhase1Response,
       onSingleFixSettled: () => {
@@ -2432,10 +2639,10 @@ export class StepExecutor {
       },
       abortSignal: this.resolveAbortSignal(),
     });
-    if (response.sessionId !== undefined) {
-      updatePersonaSession(sessionKey, response.sessionId);
+    if (initialCompanionResult.response.sessionId !== undefined) {
+      updatePersonaSession(sessionKey, initialCompanionResult.response.sessionId);
     }
-    response = (await drainLiveIntervention(response)).response;
+    ({ response, responseSessionDiscarded } = await drainLiveIntervention(initialCompanionResult));
     if (response.status === 'error' || response.status === 'rate_limited') {
       state.stepOutputs.set(step.name, response);
       state.lastOutput = response;
@@ -2456,6 +2663,11 @@ export class StepExecutor {
           instructionWithoutLiveIntervention, undefined,
         ),
         initialResponse: response,
+        initialResponseSessionDiscarded: responseSessionDiscarded,
+        onResponseDiscarded: (discarded) => this.deps.recordSynthesizedAgentUsage(
+          step.name, providerInfo, discarded.status === 'done', discarded.providerUsage,
+        ),
+        isSessionDiscarded,
         signal: this.resolveAbortSignal(),
         executeRetry: async (retryInstruction, retrySessionId) => {
           phase1RecoveryInstruction = composeRecoveryInstruction(phase1RecoveryInstruction, retryInstruction);
@@ -2463,22 +2675,29 @@ export class StepExecutor {
           if (!companionSingleFixSettled) {
             activeCompanionRuntime?.beginReviewAttempt();
           }
-          const observedAttempts = new Map<number, Phase1Attempt>();
+          const observedAttempts = new Map<Phase1Attempt, Phase1Attempt>();
           const resolveObservedAttempt = (attempt: Phase1Attempt): Phase1Attempt => {
-            const existing = observedAttempts.get(attempt.sequence);
+            const existing = observedAttempts.get(attempt);
             if (existing !== undefined) return existing;
             const created = { ...attempt, sequence: phaseExecutionSequence++ };
-            observedAttempts.set(attempt.sequence, created);
+            observedAttempts.set(attempt, created);
             return created;
           };
           const retryResponse = await runPhase1WithEmptyRecovery({
+            abortSignal: agentOptions.abortSignal,
             workflowMeta: agentOptions.workflowMeta,
             language: agentOptions.language,
             instruction: retryRecoveryInstruction,
             initialSessionId: retrySessionId,
-            execute: async (attempt) => {
+            resolveSessionId,
+            validateResumeRefusalRetry: (response) => this.validateResumeRefusalRetry(
+              executableStep, response, executionRuntime,
+            ),
+            recordAttemptResult: (response) => phase1ExecutionLog?.recordResult(response),
+            executeObserved: async (attempt, observe, finalizeResponse) => {
               const observedAttempt = resolveObservedAttempt(attempt);
               const observed = await executeObservedPhase1Attempt({
+                finalizeResponse,
                 enabled: this.deps.observabilityEnabled?.() === true,
                 runId: this.deps.getObservabilityRunId?.(),
                 workflowName: this.deps.getWorkflowName(),
@@ -2491,20 +2710,28 @@ export class StepExecutor {
                 providerInfo,
                 onPromptResolved: (prompt) => phase1ExecutionLog?.recordInstruction(attempt.reason, prompt),
                 onAttemptError: (error) => phase1ExecutionLog?.recordFailure(error),
-                execute: (attemptInstruction, attemptSessionId, onPromptResolved) => executeAgent(
+                execute: (attemptInstruction, attemptSessionId, onPromptResolved) => runAgent(
                   executableStep.persona,
                   attemptInstruction,
                   {
                     ...agentOptions,
                     progressNotesInstruction: phase1Instruction,
+                    onStream: (event) => {
+                      observe(event);
+                      agentOptions.onStream?.(event);
+                    },
                     progressNotesRecoveryInstruction: composeRecoveryInstruction(
                       retryRecoveryInstruction, attemptInstruction,
                     ),
                     sessionId: attemptSessionId,
+                    validateSessionForDispatch: attempt.validateSessionForDispatch,
+                    sessionRetryPolicy: phase1SessionRetryPolicy(attempt),
                     onPromptResolved,
                   },
+                  attempt.recoveryContext,
                 ),
                 onPhaseStart: this.deps.onPhaseStart,
+                onPhaseCancelled: this.deps.onPhaseComplete,
                 onPhaseComplete: this.deps.onPhaseComplete,
                 failurePersona: executableStep.persona ?? executableStep.name,
                 recordFailure: () => this.deps.recordSynthesizedAgentUsage(
@@ -2514,10 +2741,9 @@ export class StepExecutor {
                   undefined,
                 ),
               });
-              phase1ExecutionLog?.recordResult(observed.response);
-              return observed.response;
+              return observed;
             },
-            discardSession: () => undefined,
+            discardSession,
             recordSupersededAttempt: (supersededResponse, attempt) => {
               completeObservedPhase1Attempt({
                 eventStep: step,
@@ -2534,42 +2760,53 @@ export class StepExecutor {
               );
             },
           });
-          const normalized = this.finalizeObservedReviewerAttempt({
-            eventStep: step,
-            executableStep,
-            iteration: state.iteration,
-            attempt: resolveObservedAttempt(retryResponse.finalAttempt),
-            response: retryResponse.response,
-            runtime: executionRuntime,
-            recordUsage: (success, usage) => this.deps.recordSynthesizedAgentUsage(
-              step.name,
-              providerInfo,
-              success,
-              usage,
-            ),
+          let normalized: AgentResponse;
+          try {
+            normalized = this.finalizeObservedReviewerAttempt({
+              eventStep: step,
+              executableStep,
+              iteration: state.iteration,
+              attempt: resolveObservedAttempt(retryResponse.finalAttempt),
+              result: retryResponse,
+              runtime: executionRuntime,
+            });
+          } catch (error) {
+            this.deps.recordSynthesizedAgentUsage(step.name, providerInfo, false, retryResponse.response.providerUsage);
+            throw error;
+          }
+          if (retryResponse.recovery?.resumeRecoveryFailed === true) {
+            return { response: normalized, recovery: retryResponse.recovery };
+          }
+          const normalizedAfterLiveIntervention = await drainLiveIntervention({
+            response: normalized,
+            recovery: retryResponse.recovery,
+            responseSessionDiscarded: normalized.sessionId === undefined
+              && retryResponse.recovery?.sessionDiscarded === true ? true : undefined,
           });
-          const normalizedAfterLiveIntervention = await drainLiveIntervention(normalized, true);
           if (
             normalizedAfterLiveIntervention.kind === 'live_intervention'
             && normalizedAfterLiveIntervention.response.status !== 'done'
           ) {
-            return normalizedAfterLiveIntervention.response;
+            return normalizedAfterLiveIntervention;
           }
           if (companionSingleFixSettled) {
-            return normalizedAfterLiveIntervention.response;
+            return normalizedAfterLiveIntervention;
           }
-          return this.completeCompanionReview({
+          const companion = await this.completeCompanionReview({
             phase1Instruction,
             phase1RecoveryInstruction,
             eventStep: step,
             executableStep,
             state,
             initialResponse: normalizedAfterLiveIntervention.response,
+            initialResponseSessionDiscarded: normalizedAfterLiveIntervention.responseSessionDiscarded,
             agentOptions,
             runtime: executionRuntime,
             companionRuntime: activeCompanionRuntime,
             providerInfo,
             nextSequence: () => phaseExecutionSequence++,
+            discardSession,
+            resolveSessionId,
             phase1ExecutionLog,
             afterPhase1Response: afterCompanionPhase1Response,
             onSingleFixSettled: () => {
@@ -2577,11 +2814,11 @@ export class StepExecutor {
             },
             abortSignal: this.resolveAbortSignal(),
           });
+          return { ...companion, recovery: companion.recovery ?? normalizedAfterLiveIntervention.recovery };
         },
       });
-      response = completion.response;
       updatePersonaSession(sessionKey, completion.reviewerSessionId);
-      response = (await drainLiveIntervention(response)).response;
+      ({ response, responseSessionDiscarded } = await drainLiveIntervention(completion));
       completionRetryDiagnostic = completion.diagnostic === undefined
         ? undefined
         : formatCompletionRetryDiagnostic(completion.diagnostic, this.deps.getLanguage());
@@ -2617,9 +2854,9 @@ export class StepExecutor {
     let beforeReportGates = await runBeforeReportGates();
     while (beforeReportGates.ok
       && (beforeReportGates.evidence !== undefined || beforeReportGates.machineCheckEvidence !== undefined)) {
-      const followUp = await drainLiveIntervention(response);
+      const followUp = await drainLiveIntervention({ response, responseSessionDiscarded });
       if (followUp.kind !== 'live_intervention') break;
-      response = followUp.response;
+      ({ response, responseSessionDiscarded } = followUp);
       if (response.status === 'error' || response.status === 'rate_limited' || response.status === 'blocked') {
         state.stepOutputs.set(step.name, response);
         state.lastOutput = response;

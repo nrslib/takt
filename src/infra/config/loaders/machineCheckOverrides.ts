@@ -56,10 +56,11 @@ export function applyMachineCheckOverrides(input: {
   readonly workflowChecks: readonly MachineCheckReference[] | undefined;
   readonly workflowChecksPath: readonly PropertyKey[];
   readonly edit: boolean | undefined;
+  readonly includeDefaultEditCheck: boolean;
   readonly inheritCommonChecks: boolean;
   readonly projectOverrides: WorkflowOverrides | undefined;
   readonly globalOverrides: WorkflowOverrides | undefined;
-  readonly registry: MachineCheckRegistry | undefined;
+  readonly registry: Pick<MachineCheckRegistry, 'resolve' | 'resolveDefaultEditCheck'> | undefined;
 }): ResolvedMachineCheck[] | undefined {
   const bindings: MachineCheckBinding[] = [];
   const commonOverridePath = ['workflow_overrides', 'machine_checks'];
@@ -100,19 +101,26 @@ export function applyMachineCheckOverrides(input: {
     }
     firstBindings.set(uses, binding);
   }
-  if (bindings.length === 0) return input.workflowChecks === undefined ? undefined : [];
   const registry = input.registry;
   if (registry === undefined) {
+    if (bindings.length === 0) return input.workflowChecks === undefined ? undefined : [];
     throw withWorkflowConfigErrorPath(
       new Error(`Step "${input.stepName}" has machine checks but no definition registry`),
       input.workflowChecksPath,
     );
   }
-  return bindings.map((binding) => {
+  const resolved = bindings.map((binding) => {
     try {
       return registry.resolve(binding.reference);
     } catch (error) {
       throw bindingResolutionError(error, binding);
     }
   });
+  if (input.inheritCommonChecks && input.includeDefaultEditCheck) {
+    const defaultCheck = registry.resolveDefaultEditCheck();
+    if (defaultCheck !== undefined && !firstBindings.has(defaultCheck.uses)) {
+      resolved.push({ ...defaultCheck, appliedByDefault: true });
+    }
+  }
+  return resolved.length === 0 && input.workflowChecks === undefined ? undefined : resolved;
 }

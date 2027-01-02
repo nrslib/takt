@@ -1,4 +1,4 @@
-import { removeCloneDirectory } from './temporary-clone.js';
+import { savePublishedPrSummary, type WorkflowPrSummary } from '../../infra/pr-summary/service.js';
 import { mkdtempSync, readFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -30,6 +30,7 @@ import { createCacciaCloneGitOperations, type CacciaGitOperations } from '../../
 import { createCacciaOutput, type CacciaDisplayOptions, type CacciaOutput } from './output.js';
 import type { WorkflowExecutionEventSink } from '../tasks/execute/types.js';
 import type { GoalPrClonePushIdentity } from '../../infra/goals/repository-push.js';
+import { removeCloneDirectory } from './temporary-clone.js';
 
 import {
   CACCIA_REPORT_FILE_NAME, CacciaWorkflowError, assertCacciaWorkflowComplete, parseCacciaWorkflowReport,
@@ -128,6 +129,7 @@ interface CacciaLinkedOptions {
   expectedInitialHeadSha?: string;
   onPushedHead?: CacciaPushedHeadListener;
   goalPrClonePush?: GoalPrClonePushIdentity;
+  prSummary?: { readonly publish: WorkflowPrSummary['publish']; readonly parentDirectory: string };
 }
 
 type CacciaNumberInput = CacciaInputBase & (
@@ -178,7 +180,9 @@ export interface CacciaDependencies {
   notifyResult(result: CacciaResult): Promise<void>;
 }
 
-type CacciaExecutionDependencies = Omit<CacciaDependencies, 'detectVcsProvider'>;
+type CacciaExecutionDependencies = Omit<CacciaDependencies, 'detectVcsProvider'> & {
+  publishConfirmedSummary?: (cwd: string, head: string, previousHead: string) => Promise<void>;
+};
 
 function assertNotAborted(signal: AbortSignal | undefined): void {
   if (signal?.aborted) {
@@ -328,12 +332,19 @@ async function waitForPushedPullRequestHead(
   }
 }
 
+interface CacciaClonePublication {
+  readonly operations: CacciaGitOperations;
+  readonly prUrl: string;
+  readonly headBranch: string;
+  readonly baseBranch?: string;
+}
+
 async function createTemporaryClone(
   input: CacciaNumberInput,
   prNumber: number,
   expectedHeadSha: string,
   releaseGitOperations: (cwd: string) => void,
-): Promise<{ cwd: string; title: string; body: string; operations: CacciaGitOperations }> {
+): Promise<CacciaClonePublication & { cwd: string; title: string; body: string }> {
   assertNotAborted(input.abortSignal);
   const targetArguments = input.entry === 'linked' && input.pullRequest !== undefined ? [input.pullRequest] as const : [] as const;
   const pullRequest = await fetchCacciaPullRequestDetails(prNumber, input.projectCwd, input.abortSignal, ...targetArguments);
@@ -371,7 +382,8 @@ async function createTemporaryClone(
     if (headSha !== pullRequest.headSha) {
       throw new Error(`Pull request #${prNumber} head changed while creating its temporary clone`);
     }
-    return { cwd: cloneCwd, title: pullRequest.title, body: pullRequest.body, operations: cloneGit.operations };
+    return { cwd: cloneCwd, title: pullRequest.title, body: pullRequest.body, prUrl: pullRequest.prUrl,
+      headBranch: pullRequest.headBranch, baseBranch: pullRequest.baseBranch, operations: cloneGit.operations };
   } catch (error) {
     removeOwnedTemporaryClone(cloneCwd, true);
     throw error;
@@ -477,8 +489,9 @@ function createProductionDependencies(
   display: CacciaDisplayOptions & { outputMode: 'terminal' | 'silent' },
   out: CacciaOutput,
 ): CacciaExecutionDependencies {
-  const gitOperations = new Map<string, CacciaGitOperations>();
+  const gitOperations = new Map<string, CacciaClonePublication>();
   const target = input.entry === 'linked' ? input.pullRequest : undefined;
+  const prSummary = input.entry === 'linked' ? input.prSummary : undefined;
   const targetArguments = target === undefined ? [] as const : [target] as const;
   return {
     waitForCodeRabbitReview: (prNumber, options) =>
@@ -486,15 +499,26 @@ function createProductionDependencies(
     fetchCodeRabbitReviewThreads: (prNumber, projectCwd, expectedHeadSha, signal) =>
       fetchCodeRabbitReviewThreads(prNumber, projectCwd, expectedHeadSha, signal, ...targetArguments),
     createTemporaryClone: async (prNumber, expectedHeadSha) => {
-      const clone = await createTemporaryClone(input, prNumber, expectedHeadSha, (cwd) => { gitOperations.delete(cwd); });
-      gitOperations.set(clone.cwd, clone.operations);
-      return { cwd: clone.cwd, title: clone.title, body: clone.body };
+      const { cwd, title, body, ...publication } = await createTemporaryClone(
+        input, prNumber, expectedHeadSha, (releasedCwd) => { gitOperations.delete(releasedCwd); },
+      );
+      gitOperations.set(cwd, publication);
+      return { cwd, title, body };
     },
     executeWorkflow: (options) => executeCacciaWorkflow(input, display, options),
-    commitAndPush: (cwd, onPushedHead) => {
-      const operations = gitOperations.get(cwd);
-      if (operations === undefined) throw new Error('Caccia Git operations are missing for the temporary clone');
-      return commitAndPush(cwd, input.projectCwd, input.abortSignal, operations, onPushedHead);
+    commitAndPush: async (cwd, onPushedHead) => {
+      const clone = gitOperations.get(cwd);
+      if (clone === undefined) throw new Error('Caccia Git operations are missing for the temporary clone');
+      return commitAndPush(cwd, input.projectCwd, input.abortSignal, clone.operations, onPushedHead);
+    },
+    publishConfirmedSummary: async (cwd, head, previousHead) => {
+      const clone = gitOperations.get(cwd);
+      if (clone === undefined) return;
+      const publish = prSummary?.publish ?? savePublishedPrSummary;
+      await publish({ cwd: input.projectCwd, executionDirectory: cwd, url: clone.prUrl,
+        selection: { number: input.prNumber, publishedUrl: target?.url }, head, previousHead, waitForPreviousHead: true,
+        headBranch: clone.headBranch, baseBranch: clone.baseBranch, signal: input.abortSignal,
+        ...(prSummary === undefined ? {} : { retainedExecutionDirectory: prSummary.parentDirectory, captureDiff: true as const }) });
     },
     fetchCurrentPullRequestHeadSha: (prNumber, projectCwd, signal, deadlineAt) =>
       fetchCacciaPullRequestHeadSha(prNumber, projectCwd, signal, deadlineAt, ...targetArguments),
@@ -689,12 +713,16 @@ async function runCacciaWithDependencies(
           );
         }
         for (const [index, thread] of threads.entries()) {
-          if (index === 0 && pushResult.headSha !== reviewedHeadSha) {
+          const waitForPush = index === 0 && pushResult.headSha !== reviewedHeadSha;
+          const publishSummary = waitForPush && pushResult.pushed ? dependencies.publishConfirmedSummary : undefined;
+          if (waitForPush) {
             await waitForPushedPullRequestHead(
               dependencies, prNumber, input.projectCwd, reviewedHeadSha,
               pushResult.headSha, thread.id, input.abortSignal,
             );
-          } else {
+          }
+          await publishSummary?.(clone.cwd, pushResult.headSha, reviewedHeadSha);
+          if (!waitForPush || publishSummary !== undefined) {
             const currentHeadSha = await dependencies.fetchCurrentPullRequestHeadSha(
               prNumber, input.projectCwd, input.abortSignal,
             );

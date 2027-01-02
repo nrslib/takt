@@ -10,6 +10,7 @@ import {
   type OpenCodeCompactSessionOptions,
 } from '../opencode/index.js';
 import { keepsOpenCodeAllowedToolWithoutEdit, toOpenCodeMcpToolName } from '../opencode/allowedTools.js';
+import { parseMcpToolName } from './mcp/tool-name.js';
 import { createCompactionAssessor, resumeCompactedSession } from './compaction-recovery.js';
 import { resolveOpenCodeAllowedPermissions } from '../opencode/types.js';
 import { resolveOpenCodeRuntime } from '../opencode/runtime.js';
@@ -70,9 +71,14 @@ function toOpenCodeOptions(options: ProviderCallOptions): OpenCodeCallOptions {
     return true;
   });
   const conversationMcp = options.preparedMcp?.conversationMcpPermissions;
-  const allowedMcpTools = (strictTools ?? conversationMcp?.tools)
+  const trustedMcpTools = strictTools ?? conversationMcp?.tools;
+  const allowedMcpTools = trustedMcpTools
     ?.map(toOpenCodeMcpToolName)
     .filter((tool): tool is string => tool !== undefined);
+  const allowedMcpToolServers = trustedMcpTools?.flatMap((tool) => {
+    const parsed = parseMcpToolName(tool.trim());
+    return parsed !== undefined && toOpenCodeMcpToolName(tool) !== undefined ? [parsed.serverName] : [];
+  });
   const allowedMcpServers = strictTools === undefined ? conversationMcp?.serverNames : undefined;
   if (options.imageAttachments && options.imageAttachments.length > 0) {
     log.info('OpenCode provider does not support imageAttachments; ignoring');
@@ -88,6 +94,8 @@ function toOpenCodeOptions(options: ProviderCallOptions): OpenCodeCallOptions {
       ? {}
       : { externalDirectoryAllowlist: options.openCodeExternalDirectories }),
     callerManagedSession: options.callerManagedSession,
+    ...(options.sessionRetryPolicy === undefined ? {} : { sessionRetryPolicy: options.sessionRetryPolicy }),
+    sessionDispatchGuard: options.sessionDispatchGuard,
     stopOnCompaction: options.stopOnCompaction,
     abortSignal: options.abortSignal,
     sessionId: options.sessionId,
@@ -97,6 +105,7 @@ function toOpenCodeOptions(options: ProviderCallOptions): OpenCodeCallOptions {
     allowedTools: openCodeAllowedTools,
     ...(strictTools === undefined ? {} : { strictToolAllowlist: strictTools }),
     ...(allowedMcpTools === undefined ? {} : { allowedMcpTools }),
+    ...(allowedMcpToolServers === undefined ? {} : { allowedMcpToolServers }),
     ...(allowedMcpServers === undefined ? {} : { allowedMcpServers }),
     permissionMode: options.permissionMode,
     internalAgentIsolation: options.internalAgentIsolation,
@@ -111,7 +120,7 @@ function toOpenCodeOptions(options: ProviderCallOptions): OpenCodeCallOptions {
     onAskUserQuestion: options.onAskUserQuestion,
     onPermissionRequest: options.onPermissionRequest,
     onSkillPermissionRequest: options.onSkillPermissionRequest,
-    opencodeApiKey: options.opencodeApiKey ?? resolveOpencodeApiKey(),
+    opencodeApiKey: options.opencodeApiKey ?? resolveOpencodeApiKey(options.projectCwd ?? options.cwd),
     childProcessEnv: options.childProcessEnv,
     outputSchema: options.outputSchema,
     language: options.language,
@@ -133,7 +142,8 @@ function toOpenCodeCompactSessionOptions(options: ProviderCompactSessionOptions)
     ...(model === undefined ? {} : { model }),
     ...(options.allowDefaultModel === true ? { allowDefaultModel: true } : {}),
     abortSignal: options.abortSignal,
-    opencodeApiKey: resolveOpencodeApiKey(),
+    validateSessionForDispatch: options.validateSessionForDispatch,
+    opencodeApiKey: resolveOpencodeApiKey(options.projectCwd ?? options.cwd),
     childProcessEnv: options.childProcessEnv,
     skillsEnabled: options.providerOptions?.opencode?.skills?.enabled ?? false,
   };
@@ -175,6 +185,7 @@ function requireIsolatedStructuredOutput(
 
 /** OpenCode provider — delegates to OpenCode SDK */
 export class OpenCodeProvider implements Provider {
+  readonly validatesSessionAtDispatch = true;
   readonly supportsMcpOnlySideEffects = true;
   readonly supportsStrictToolAllowlist = true;
   readonly supportsStructuredOutput = true;

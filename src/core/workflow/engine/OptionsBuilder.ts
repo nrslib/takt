@@ -1,4 +1,4 @@
-import type { WorkflowStep, WorkflowState, Language, WorkflowResumePointEntry, McpServerConfig } from '../../models/types.js';
+import type { WorkflowStep, WorkflowState, Language, WorkflowResumePointEntry, McpServerConfig, PermissionMode } from '../../models/types.js';
 import type { StepProviderOptions } from '../../models/workflow-types.js';
 import type { TaskReviewScope } from '../review-scope.js';
 import type { RunAgentOptions } from '../../../agents/runner.js';
@@ -28,6 +28,7 @@ import {
   providerSupportsPermissionControls,
   providerSupportsStructuredOutput,
   providerSupportsAllowedTools,
+  providerRequiresIsolatedReportSession,
 } from '../../../infra/providers/provider-capabilities.js';
 import { reportPhaseEventTools } from '../report-phase-tools.js';
 import type { ProgressNotesRequest } from '../progress-notes.js';
@@ -55,6 +56,7 @@ import { resolveStepProviderModel } from '../provider-resolution.js';
 import { allowsOpenCodeDefaultModel } from '../provider-model-requirements.js';
 import { resolveDeterministicAutoRoutingProviderInfo, toAutoRoutingStepMetadata } from '../auto-routing/resolver.js';
 import { buildPhase1WorkflowMeta } from './workflow-meta.js';
+import type { SessionDiscardPredicate } from './session-invalidation.js';
 import { resolveReportDirectory } from '../run/run-paths.js';
 import {
   captureWorkflowStepProviderActivity,
@@ -109,6 +111,7 @@ export class OptionsBuilder {
     private readonly getReportsRootDir?: () => string,
     private readonly getWorkflowPromptContext?: (step: WorkflowStep, assignment?: WorkflowAssignment) => WorkflowPromptContext | undefined,
     private readonly openCodeExternalDirectories: readonly string[] = [],
+    private readonly isSessionDiscarded?: SessionDiscardPredicate,
   ) {}
 
   private resolveAbortSignal(): AbortSignal | undefined {
@@ -655,7 +658,7 @@ export class OptionsBuilder {
       return undefined;
     }
     const context = this.buildMcpAgentExecutionContext(step);
-    const resolved = resolveMcpAssignment(section, context);
+    const resolved = resolveMcpAssignment(section, context, this.getProjectCwd());
     if (!resolved.enabled) {
       return undefined;
     }
@@ -724,13 +727,14 @@ export class OptionsBuilder {
 
     const mcpServers = this.resolveMcpServersForStep(step, resolvedProvider);
     const mcpServerIdentity = this.resolveMcpServerIdentityForEffectiveServers(mcpServers);
+    const sessionKey = buildSessionKey(step, { provider: resolvedProvider, model: resolvedModel, mcpServerIdentity });
+    const sessionId = shouldResumeSession ? this.getSessionId(sessionKey) : undefined;
 
     return {
       ...baseOptions,
       workflowMeta: this.buildPhase1WorkflowMeta(baseOptions.workflowMeta, runtime),
-      sessionId: shouldResumeSession
-        ? this.getSessionId(buildSessionKey(step, { provider: resolvedProvider, model: resolvedModel, mcpServerIdentity }))
-        : undefined,
+      sessionId: sessionId !== undefined && this.isSessionDiscarded?.(sessionKey, sessionId) === true
+        ? undefined : sessionId,
       allowedTools,
       mcpServers,
       mcpServerIdentity,
@@ -763,11 +767,6 @@ export class OptionsBuilder {
     const allowedTools = providerSupportsAllowedTools(resolvedProvider) === true
       ? [...reportPhaseEventTools(resolvedProvider)]
       : undefined;
-    if (resolvedProvider === 'deepseek-harness') {
-      // The SDK cannot enforce report-phase tool restrictions. Keep even the
-      // synthetic empty allowlist so the provider refuses before any tool runs.
-      return { allowedTools: allowedTools ?? [] };
-    }
     const supportsPermissionControls = providerSupportsPermissionControls(resolvedProvider);
     if (supportsPermissionControls === false) {
       // Preserve constraints for validation at providers without permission controls.
@@ -779,6 +778,23 @@ export class OptionsBuilder {
       permissionMode: 'readonly' as const,
       permissionResolution: undefined,
       allowedTools,
+    };
+  }
+
+  resolveStatusPhaseConstraints(
+    step: WorkflowStep,
+    stepPermissionMode: PermissionMode | undefined,
+    runtime?: RuntimeStepResolution,
+  ): { permissionMode: PermissionMode | undefined; allowedToolsSource: 'explicit' | 'synthetic' } {
+    const { provider } = this.resolveStepProviderModel(step, runtime);
+    const isDeepSeekHarness = provider === 'deepseek-harness';
+    // The status phase is tool-free judgment; DeepSeek Harness enforces that
+    // with the read-only preset and rejects any explicit tool allowlist. The
+    // empty allowlist is therefore marked synthetic there; other providers
+    // keep the step permission and the explicit empty allowlist.
+    return {
+      permissionMode: isDeepSeekHarness ? 'readonly' : stepPermissionMode,
+      allowedToolsSource: isDeepSeekHarness ? 'synthetic' : 'explicit',
     };
   }
 
@@ -796,10 +812,15 @@ export class OptionsBuilder {
     runtime?: RuntimeStepResolution,
   ): RunAgentOptions {
     const maxTurns = this.resolveSupportedMaxTurns(step, overrides.maxTurns, runtime);
+    const baseOptions = this.buildReadonlyPhaseBaseOptions(step, undefined, runtime);
+    // The DeepSeek Harness prompt is installed once per process and differs by
+    // execution phase, so a report phase must never resume the Phase 1 process.
+    // Start a new read-only session; other providers keep the existing resume.
+    const startsNewSession = providerRequiresIsolatedReportSession(baseOptions.resolvedProvider);
     return {
-      ...this.buildReadonlyPhaseBaseOptions(step, undefined, runtime),
+      ...baseOptions,
       ...this.resolveReportPhaseConstraints(step, runtime),
-      sessionId,
+      ...(startsNewSession ? {} : { sessionId }),
       ...(maxTurns !== undefined ? { maxTurns } : {}),
     };
   }
@@ -919,7 +940,7 @@ export class OptionsBuilder {
       sanitizeObservabilityText: this.engineOptions.sanitizeObservabilityText,
       reportContentSanitizer: this.engineOptions.reportContentSanitizer,
       onReportPersisted: (name, content) => this.engineOptions.sharedRuntime?.reportExecutions?.capture(
-        resolveReportDirectory(this.getCwd(), this.getReportDir()), name, content,
+        resolveReportDirectory(this.getCwd(), this.getReportDir()), name, content, step.name,
       ),
       getCurrentWorkflowStack: this.getCurrentWorkflowStack,
       childProcessEnv: this.engineOptions.childProcessEnv,
@@ -941,7 +962,10 @@ export class OptionsBuilder {
       ),
       structuredCaller: this.requireStructuredCaller(),
       resolveStepProviderModel: (step) => this.resolveStepProviderModel(step, runtime),
+      resolveStatusPhaseConstraints: (step, stepPermissionMode) =>
+        this.resolveStatusPhaseConstraints(step, stepPermissionMode, runtime),
       getSessionId: (persona: string) => state.personaSessions.get(persona),
+      isSessionDiscarded: this.isSessionDiscarded,
       resolveSessionKey: (step) => {
         const providerInfo = this.resolveStepProviderModel(step, runtime);
         const mcpServers = this.resolveMcpServersForStep(step, providerInfo.provider);

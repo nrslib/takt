@@ -1,17 +1,23 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { syncBuiltinESMExports } from 'node:module';
+import fs from 'node:fs/promises';
 import { Client } from './helpers/conversation-ipc-client.js';
 import { snapshotItemKey } from '../features/manager/snapshotChanges.js';
 import type { SnapshotItem } from '../features/manager/conversationPort.js';
 import { createTuiConversationPort } from '../features/manager/tuiConversationPort.js';
 import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { access, appendFile, cp, mkdir, readFile, readdir, realpath, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, expect, it, vi } from 'vitest';
 import { getGlobalConfigDir } from '../infra/config/paths.js';
-import { readDaemonOwner, isDaemonOwnerRunning, writeDaemonOwner } from '../infra/daemon/owner.js';
+import { readDaemonOwner, readDaemonStartupDeadline, isDaemonOwnerRunning, writeDaemonOwner } from '../infra/daemon/owner.js';
+import { FileAsyncLock } from '../infra/daemon/lock.js';
 import { readDaemonIpcState } from '../infra/daemon/ipcEndpoint.js';
 import { connectConversationIpc, isConversationIpcReady } from '../features/daemon/conversationReadiness.js';
+import { encodeConversationFrame } from '../features/daemon/conversationFrames.js';
 import { packageVersion } from '../shared/package-info.js';
 import { expectDaemonSurvivesIdle, managerDaemonFixture, submitManagerText, waitForManager } from './helpers/manager-daemon-tui.js';
 import { createWorkspace } from '../infra/config/global/workspaceRegistry.js';
@@ -19,7 +25,9 @@ import { EpicStore } from '../infra/epics/store.js';
 import { getEpic } from '../infra/epics/index.js';
 import { applyEpicVerificationResult, beginEpicVerification, finishEpic, reviseEpic } from '../infra/epics/state.js';
 import { DaemonNotifications } from '../infra/daemon/notifications.js';
+import { FileEventStore } from '../infra/daemon/eventStore.js';
 import { EventRecordSchema } from '../infra/daemon/eventRecord.js';
+import type { AcceptedEvent } from '../core/daemon/events.js';
 import { EpicSchema } from '../infra/epics/schema.js';
 import { completedEpicGoal, epicRecord, verificationResultFor, verificationRunId, verificationStartedAt } from './helpers/epic-fixtures.js';
 import { captureOwnedChild, terminateOwnedProcess } from './helpers/owned-process.js';
@@ -28,6 +36,7 @@ import { conversationId } from '../infra/conversations/identity.js';
 import { registerFixtureGoal } from './helpers/registered-goal.js';
 import { TaskRunner } from '../infra/task/runner.js';
 import { firstTextContent } from './helpers/mcp-content.js';
+import { directorConversationRecord } from './helpers/conversation-fixtures.js';
 
 const lifecycle = await import(pathToFileURL(join(process.cwd(), 'dist/features/daemon/lifecycle.js')).href) as typeof import('../features/daemon/lifecycle.js');
 const webUi = await import(pathToFileURL(join(process.cwd(), 'dist/features/web-ui/index.js')).href) as typeof import('../features/web-ui/index.js');
@@ -420,6 +429,616 @@ it('starts the dedicated daemon entry, confirms authenticated IPC, reuses the ow
   expect(await readDaemonIpcState(directory)).toBeUndefined();
   expect(await isDaemonOwnerRunning(owner, io())).toBe(false);
 });
+
+it.each([
+  { mode: 'managed', holdMs: 0 }, { mode: 'managed', holdMs: 6_000 },
+  { mode: 'resident', holdMs: 0 }, { mode: 'resident', holdMs: 6_000 },
+] as const)('returns an authenticated $mode connection after holding the owner lock for $holdMs ms', async ({ mode, holdMs }) => {
+  const directory = getGlobalConfigDir();
+  const release = await new FileAsyncLock().acquire(join(directory, 'daemon.json.lock'), io());
+  const starting = mode === 'managed' ? lifecycle.ensureDaemon({ retainConnection: true })
+    : lifecycle.connectOrStartIndependentDaemon(directory);
+  void starting.catch(() => {});
+  try {
+    if (holdMs > 0) {
+      await vi.waitFor(async () => {
+        expect((await readdir(join(directory, 'logs'))).some((name) => name.startsWith('daemon-start-'))).toBe(true);
+      });
+      await new Promise<void>((resolve) => setTimeout(resolve, holdMs));
+      expect(await readDaemonOwner(directory)).toBeUndefined();
+    }
+  } finally { await release(); }
+  const socket = await starting;
+  try {
+    const owner = (await readDaemonOwner(directory))!;
+    expect(owner.resident === true).toBe(mode === 'resident');
+    const selected = await createTuiConversationPort(directory, { async deliver() { return { kind: 'delivered' }; } }).resolve({ kind: 'daemon' });
+    const client = new Client(socket);
+    const opened = (await client.request('open', selected)).result!;
+    expect(await client.items(opened.read.transferId)).toContainEqual(expect.objectContaining({ kind: 'state' }));
+  } finally { socket.destroy(); }
+}, 20_000);
+
+async function daemonOwnerAttempts(directory: string): Promise<string[]> {
+  const logs = await readdir(join(directory, 'daemon-logs'));
+  const messages = await Promise.all(logs.filter((name) => name.endsWith('.json')).map(async (name) =>
+    (JSON.parse(await readFile(join(directory, 'daemon-logs', name), 'utf8')) as { message: string }).message));
+  return messages.flatMap((message) => {
+    const attempt = /owner-register (attempt=\d outcome=\w+) lockWaitMs=\d+ writeMs=\d+/u.exec(message)?.[1];
+    return attempt === undefined ? [] : [attempt];
+  }).sort();
+}
+
+it('retries the real owner lock for both daemon entrypoints and stops after all three attempts expire', async () => {
+  const root = getGlobalConfigDir();
+  const cases = (['managed', 'resident'] as const).flatMap((mode) => [false, true].map((exhausted) => ({
+    mode, exhausted, directory: join(root, `${mode}-${exhausted ? 'exhausted' : 'third-attempt'}`),
+  })));
+
+  const results = await Promise.allSettled(cases.map(async ({ mode, exhausted, directory }) => {
+    let release: (() => Promise<void>) | undefined = await new FileAsyncLock().acquire(join(directory, 'daemon.json.lock'), io());
+    let socket: import('node:net').Socket | undefined;
+    try {
+      await writeFile(join(directory, 'config.yaml'), 'provider: mock\nmanager:\n  auto_run: false\n');
+      const start = mode === 'managed' ? lifecycle.ensureDaemon({ retainConnection: true, configDirectory: directory })
+        : lifecycle.connectOrStartIndependentDaemon(directory);
+      const outcome = start.then((connected) => ({ socket: connected }), (error: unknown) => ({ error }));
+      if (exhausted) {
+        const result = await outcome;
+        if ('socket' in result) socket = result.socket;
+        expect(result).toEqual({ error: expect.any(Error) });
+        expect(await readDaemonOwner(directory)).toBeUndefined();
+        expect(await readDaemonIpcState(directory)).toBeUndefined();
+        await expect(access(join(directory, 'daemon-startup.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+        const logs = (await readdir(join(directory, 'logs'))).filter((name) => name.startsWith('daemon-start-'));
+        expect(logs).toHaveLength(1);
+        expect(await readFile(join(directory, 'logs', logs[0]!), 'utf8')).toContain('I/O deadline exceeded');
+      } else {
+        await vi.waitFor(async () => {
+          expect(await daemonOwnerAttempts(directory)).toContain('attempt=2 outcome=retry');
+        }, { timeout: 90_000, interval: 250 });
+        expect(await readDaemonOwner(directory)).toBeUndefined();
+        await release();
+        release = undefined;
+        socket = await start;
+        const owner = await readDaemonOwner(directory);
+        expect(owner).toBeDefined();
+        expect(owner?.resident === true).toBe(mode === 'resident');
+        expect(await readDaemonIpcState(directory)).toMatchObject({ owner });
+        expect((await readdir(join(directory, 'logs'))).filter((name) => name.startsWith('daemon-start-'))).toHaveLength(1);
+      }
+
+      await vi.waitFor(async () => {
+        expect(await daemonOwnerAttempts(directory)).toEqual([
+          'attempt=1 outcome=retry', 'attempt=2 outcome=retry', `attempt=3 outcome=${exhausted ? 'exhausted' : 'saved'}`,
+        ]);
+      });
+    } finally {
+      socket?.destroy();
+      await release?.();
+    }
+  }));
+
+  try {
+    for (const result of results) if (result.status === 'rejected') throw result.reason;
+  } finally {
+    try {
+      for (const { directory } of cases) {
+        vi.stubEnv('TAKT_CONFIG_DIR', directory);
+        await lifecycle.stopDaemon();
+      }
+    } finally { vi.stubEnv('TAKT_CONFIG_DIR', root); }
+  }
+}, 120_000);
+
+it.each(['managed', 'resident'] as const)('lets a second caller join the $mode daemon while the startup marker is active', async (mode) => {
+  const directory = await realpath(getGlobalConfigDir());
+  const lock = new FileAsyncLock();
+  let releaseEvents: (() => Promise<void>) | undefined = await lock.acquire(join(directory, 'daemon-events', '.lock'), io());
+  const requests: Promise<import('node:net').Socket>[] = [];
+  const managed = () => lifecycle.ensureDaemon({ retainConnection: true });
+  const resident = () => lifecycle.connectOrStartIndependentDaemon(directory);
+  const completed = vi.fn();
+  const observe = (request: Promise<import('node:net').Socket>) => {
+    requests.push(request);
+    void request.then(completed, completed);
+  };
+  try {
+    const releaseOwner = await lock.acquire(join(directory, 'daemon.json.lock'), io());
+    try {
+      observe((mode === 'managed' ? managed : resident)());
+      await vi.waitFor(async () => expect((await readdir(join(directory, 'logs')))
+        .filter((name) => name.startsWith('daemon-start-'))).toHaveLength(1));
+      expect(await readDaemonOwner(directory)).toBeUndefined();
+      expect(completed).not.toHaveBeenCalled();
+    } finally { await releaseOwner(); }
+
+    const owner = await vi.waitFor(async () => {
+      const value = await readDaemonOwner(directory);
+      if (value === undefined) throw new Error('Waiting for the daemon to register its owner');
+      await access(join(directory, 'conversations', `${conversationId({ kind: 'daemon' })}.json`));
+      return value;
+    }, { timeout: 5_000 });
+    expect(owner.resident === true).toBe(mode === 'resident');
+    expect(await readDaemonStartupDeadline(directory, owner)).toBeGreaterThan(Date.now());
+    expect(await readDaemonIpcState(directory)).toBeUndefined();
+
+    const caller = new AsyncLocalStorage<{ reads: number }>();
+    const joiner = { reads: 0 };
+    const now = Date.now;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now() + ((caller.getStore()?.reads ?? 0) > 0 ? 6_000 : 0));
+    const open = fs.open;
+    const observeMarker = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+      const file = await open(...args);
+      if (caller.getStore() === joiner && args[0] === join(directory, 'daemon-startup.json')) {
+        const close = file.close.bind(file);
+        file.close = async () => { await close(); joiner.reads++; };
+      }
+      return file;
+    });
+    syncBuiltinESMExports();
+    try {
+      observe(caller.run(joiner, mode === 'managed' ? resident : managed));
+      // The second marker read follows a failed connection after the ordinary readiness deadline.
+      await vi.waitFor(() => expect(joiner.reads).toBeGreaterThanOrEqual(2));
+      expect(completed).not.toHaveBeenCalled();
+      expect(await readDaemonIpcState(directory)).toBeUndefined();
+      expect(await isDaemonOwnerRunning(owner, io())).toBe(true);
+    } finally {
+      clock.mockRestore();
+      observeMarker.mockRestore();
+      syncBuiltinESMExports();
+    }
+
+    await releaseEvents();
+    releaseEvents = undefined;
+    const sockets = await Promise.all(requests);
+    expect(sockets).toHaveLength(2);
+    expect(sockets[0]).not.toBe(sockets[1]);
+    expect(sockets.every((socket) => !socket.destroyed)).toBe(true);
+    expect(await readDaemonStartupDeadline(directory, owner)).toBeUndefined();
+    expect(await readDaemonOwner(directory)).toEqual(owner);
+    expect((await readdir(join(directory, 'logs'))).filter((name) => name.startsWith('daemon-start-'))).toHaveLength(1);
+  } finally {
+    await releaseEvents?.();
+    for (const result of await Promise.allSettled(requests)) {
+      if (result.status === 'fulfilled') result.value.destroy();
+    }
+  }
+}, 25_000);
+
+function launchDaemon(mode: 'managed' | 'resident', directory: string) {
+  return mode === 'managed' ? lifecycle.ensureDaemon({ retainConnection: true, configDirectory: directory })
+    : lifecycle.connectOrStartIndependentDaemon(directory);
+}
+
+async function writeStartupProbe(directory: string, source: string): Promise<void> {
+  const path = join(directory, 'startup-probe.mjs');
+  await writeFile(path, source);
+  vi.stubEnv('NODE_OPTIONS', `--import=${pathToFileURL(path).href}`);
+}
+
+it.each(['managed', 'resident'] as const)('waits for IPC publication and startup completion for the %s daemon and its joiner', async (mode) => {
+  const directory = await realpath(getGlobalConfigDir());
+  const publishing = join(directory, 'ipc-publishing');
+  const publish = join(directory, 'publish-ipc');
+  const removingMarker = join(directory, 'startup-marker-removing');
+  const removeMarker = join(directory, 'remove-startup-marker');
+  const originalNodeOptions = process.env.NODE_OPTIONS;
+  await writeFile(join(directory, 'config.yaml'), 'provider: mock\nmanager:\n  auto_run: false\n');
+  await writeStartupProbe(directory, `
+    import fs from 'node:fs/promises';
+    import { syncBuiltinESMExports } from 'node:module';
+    import { setTimeout as delay } from 'node:timers/promises';
+    async function pause(entered, release) {
+      await fs.writeFile(entered, '');
+      while (!(await fs.access(release).then(() => true, () => false))) await delay(20);
+    }
+    const rename = fs.rename;
+    fs.rename = async (from, to) => {
+      if (to === ${JSON.stringify(join(directory, 'daemon-ipc.json'))}) {
+        await pause(${JSON.stringify(publishing)}, ${JSON.stringify(publish)});
+      }
+      return rename(from, to);
+    };
+    const unlink = fs.unlink;
+    fs.unlink = async (path) => {
+      if (path === ${JSON.stringify(join(directory, 'daemon-startup.json'))}) {
+        await pause(${JSON.stringify(removingMarker)}, ${JSON.stringify(removeMarker)});
+      }
+      return unlink(path);
+    };
+    syncBuiltinESMExports();
+  `);
+  const connections = [launchDaemon(mode, directory)];
+  void connections[0]!.catch(() => {});
+  try {
+    await vi.waitFor(() => access(publishing), { timeout: 8_000 });
+    const owner = (await readDaemonOwner(directory))!;
+    expect(owner).toBeDefined();
+    expect(await readDaemonStartupDeadline(directory, owner)).toBeGreaterThan(Date.now() + 6_000);
+    expect(await readDaemonIpcState(directory)).toBeUndefined();
+
+    const joiner = launchDaemon(mode === 'managed' ? 'resident' : 'managed', directory);
+    connections.push(joiner);
+    let joined = false;
+    void joiner.then(() => { joined = true; }, () => { joined = true; });
+    await new Promise<void>((resolve) => setTimeout(resolve, 6_000));
+    expect(joined).toBe(false);
+    await writeFile(publish, '');
+    await vi.waitFor(() => access(removingMarker), { timeout: 8_000 });
+    expect(await readDaemonIpcState(directory)).toMatchObject({ owner });
+    expect(await connectConversationIpc(directory, owner)).toBeUndefined();
+    expect(joined).toBe(false);
+
+    await writeFile(removeMarker, '');
+    const sockets = await Promise.all(connections);
+    expect(sockets.every((socket) => !socket.destroyed)).toBe(true);
+    expect(await readDaemonOwner(directory)).toEqual(owner);
+    expect(await readDaemonIpcState(directory)).toMatchObject({ owner });
+    expect(await readDaemonStartupDeadline(directory, owner)).toBeUndefined();
+    expect((await readdir(join(directory, 'logs'))).filter((name) => name.startsWith('daemon-start-'))).toHaveLength(1);
+  } finally {
+    vi.stubEnv('NODE_OPTIONS', originalNodeOptions);
+    await Promise.all([writeFile(publish, ''), writeFile(removeMarker, '')]);
+    for (const result of await Promise.allSettled(connections)) if (result.status === 'fulfilled') result.value.destroy();
+  }
+}, 30_000);
+
+async function seedLegacyQueue(directory: string, count: number, runningOperation?: string) {
+  const record = directorConversationRecord();
+  record.directorMessages = Array.from({ length: count }, (_, index) => ({
+    operationId: randomUUID(), text: `Previously accepted message ${index}`, speaker: record.counterpart,
+  }));
+  if (runningOperation !== undefined) {
+    record.lastSpeaker = record.counterpart;
+    record.running = { kind: 'message', operationId: runningOperation, owner: { pid: 123, identity: { startTime: 'legacy' } } };
+  }
+  const path = join(directory, 'conversations', `${record.id}.json`);
+  await mkdir(join(directory, 'conversations'), { recursive: true });
+  await writeFile(path, JSON.stringify(record));
+  await writeFile(join(directory, 'config.yaml'), 'provider: mock\nmanager:\n  auto_run: false\n');
+  return { path, operations: record.directorMessages.map((message) => message.operationId) };
+}
+
+async function readLegacyEvents(directory: string) {
+  const eventsPath = join(directory, 'daemon-events');
+  const names = (await readdir(eventsPath)).filter((name) => name.endsWith('.json'));
+  const events = await Promise.all(names.map(async (name) =>
+    EventRecordSchema.parse(JSON.parse(await readFile(join(eventsPath, name), 'utf8')))));
+  return events.filter(({ event }) => event.eventId.startsWith('legacy-'))
+    .sort((left, right) => left.event.acceptedSequence - right.event.acceptedSequence);
+}
+
+const builtEventStore = pathToFileURL(join(process.cwd(), 'dist/infra/daemon/eventStore.js')).href;
+
+it('waits for history scan and enumeration to advance, and fails when the same scan stalls', async () => {
+  const directory = getGlobalConfigDir();
+  await seedLegacyQueue(directory, 0);
+  const director = directorConversationRecord();
+  const writer = new FileEventStore(directory);
+  const operations = [];
+  for (let sequence = 1; sequence <= 24; sequence++) {
+    const operationId = randomUUID();
+    operations.push(operationId);
+    const event: AcceptedEvent = { eventId: operationId, requestId: operationId, conversationId: director.id, operationId,
+      acceptedSequence: sequence, source: 'daemon', lane: 'human', occurredAt: new Date().toISOString(),
+      event: { kind: 'human_command', command: { kind: 'message', text: `Saved event ${sequence}` }, speaker: director.counterpart } };
+    const result = { event, conversationId: director.id, operationId, generation: 1, outcome: { kind: 'interrupted' as const } };
+    await writer.accept(event);
+    await writer.markStarted(event.eventId, result);
+    await writer.saveResult(event.eventId, result);
+    await writer.markSettled(event.eventId, result);
+  }
+
+  const scale = 20;
+  const originalNodeOptions = process.env.NODE_OPTIONS;
+  const stallFile = join(directory, 'stall-history');
+  await writeStartupProbe(directory, `
+    import { FileEventStore } from ${JSON.stringify(builtEventStore)};
+    import { existsSync } from 'node:fs';
+    import { setTimeout as delay } from 'node:timers/promises';
+    const now = Date.now;
+    const started = now();
+    Date.now = () => started + ${scale} * (now() - started);
+    const stall = existsSync(${JSON.stringify(stallFile)});
+    const stopped = new Promise((resolve) => process.once('SIGTERM', resolve));
+    const prefetch = FileEventStore.prototype.prefetchSettled;
+    const pending = FileEventStore.prototype.pending;
+    const read = FileEventStore.prototype.readStored;
+    let phase, prefetched = 0;
+    FileEventStore.prototype.prefetchSettled = async function (...args) {
+      phase = 'prefetch';
+      try { return await prefetch.apply(this, args); } finally { phase = undefined; }
+    };
+    FileEventStore.prototype.pending = async function* (...args) {
+      phase = 'pending';
+      try { yield* pending.apply(this, args); } finally { phase = undefined; }
+    };
+    FileEventStore.prototype.readStored = async function (...args) {
+      if (phase === 'prefetch') {
+        if (++prefetched > 8 && stall) await stopped;
+        else await delay(${70_000 / scale});
+      } else if (phase === 'pending') await delay(${9_000 / scale});
+      return read.apply(this, args);
+    };
+  `);
+  try {
+    for (const stalled of [false, true]) {
+      if (stalled) await writeFile(stallFile, 'stop after the first batch');
+      const now = Date.now;
+      const started = now();
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => started + scale * (now() - started));
+      const calls = [launchDaemon('managed', directory)];
+      void calls[0]!.catch(() => {});
+      try {
+        const owner = await vi.waitFor(async () => {
+          const owner = await readDaemonOwner(directory);
+          if (owner === undefined) throw new Error('Waiting for the owner to be registered');
+          return owner;
+        }, { timeout: 4_000 });
+        const initialDeadline = await readDaemonStartupDeadline(directory, owner);
+        expect(initialDeadline).toBeGreaterThan(Date.now());
+        expect(await readDaemonIpcState(directory)).toBeUndefined();
+        calls.push(launchDaemon('resident', directory));
+
+        if (stalled) {
+          expect(await Promise.allSettled(calls)).toEqual(calls.map(() => ({ status: 'rejected', reason: expect.any(Error) })));
+          expect(await readDaemonIpcState(directory)).toBeUndefined();
+        } else {
+          const [socket] = await Promise.all(calls);
+          expect(Date.now()).toBeGreaterThan(initialDeadline!);
+          expect(await readDaemonIpcState(directory)).toMatchObject({ owner });
+          const client = new Client(socket!);
+          const selected = await createTuiConversationPort(directory, { async deliver() { return { kind: 'delivered' }; } }).resolve({ kind: 'daemon' });
+          const opened = (await client.request('open', selected)).result!;
+          const items = await client.items(opened.read.transferId) as SnapshotItem[];
+          expect(items.flatMap((item) => item.kind === 'turn_result' ? [item.operationId] : [])).toEqual(operations);
+        }
+      } finally {
+        for (const status of await Promise.allSettled(calls)) if (status.status === 'fulfilled') status.value.destroy();
+        clock.mockRestore();
+        await lifecycle.stopDaemon();
+      }
+    }
+  } finally { vi.stubEnv('NODE_OPTIONS', originalNodeOptions); }
+}, 65_000);
+
+it.each(['managed', 'resident'] as const)('waits for the $mode daemon and its joiner to restore fifteen slow legacy saves', async (mode) => {
+  const directory = getGlobalConfigDir();
+  const { path, operations } = await seedLegacyQueue(directory, 15);
+  const originalNodeOptions = process.env.NODE_OPTIONS;
+  const scale = 20;
+  await writeStartupProbe(directory, `
+    import { FileEventStore } from ${JSON.stringify(builtEventStore)};
+    import { setTimeout as delay } from 'node:timers/promises';
+    const now = Date.now;
+    const started = now();
+    Date.now = () => started + ${scale} * (now() - started);
+    const accept = FileEventStore.prototype.accept;
+    FileEventStore.prototype.accept = async function (event, ...args) {
+      if (event.eventId.startsWith('legacy-')) await delay(${29_000 / scale});
+      return accept.call(this, event, ...args);
+    };
+  `);
+  const now = Date.now;
+  const started = now();
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => started + scale * (now() - started));
+  const connections: Promise<import('node:net').Socket>[] = [];
+  try {
+    const startup = launchDaemon(mode, directory);
+    connections.push(startup);
+    void startup.catch(() => {});
+    const owner = await vi.waitFor(async () => {
+      const value = await readDaemonOwner(directory);
+      if (value === undefined) throw new Error('Waiting for the owner to be registered');
+      return value;
+    }, { timeout: 4_000 });
+    expect(await readDaemonIpcState(directory)).toBeUndefined();
+    const joiner = launchDaemon(mode === 'managed' ? 'resident' : 'managed', directory);
+    connections.push(joiner);
+    const sockets = await Promise.all(connections);
+
+    expect(Date.now() - started).toBeGreaterThan(411_000);
+    expect(sockets.every((socket) => !socket.destroyed)).toBe(true);
+    expect(await readDaemonOwner(directory)).toEqual(owner);
+    expect(await readDaemonIpcState(directory)).toMatchObject({ owner });
+    expect(await readDaemonStartupDeadline(directory, owner)).toBeUndefined();
+    expect((await readdir(join(directory, 'logs'))).filter((name) => name.startsWith('daemon-start-'))).toHaveLength(1);
+    expect((await readLegacyEvents(directory)).map(({ event }) => event.operationId)).toEqual(operations);
+    expect(JSON.parse(await readFile(path, 'utf8'))).toMatchObject({ directorMessages: [] });
+  } finally {
+    clock.mockRestore();
+    vi.stubEnv('NODE_OPTIONS', originalNodeOptions);
+    for (const result of await Promise.allSettled(connections)) if (result.status === 'fulfilled') result.value.destroy();
+  }
+}, 45_000);
+
+it.each(['queued message', 'running result'] as const)('resumes legacy recovery after failing to retire a saved %s', async (phase) => {
+  const directory = getGlobalConfigDir();
+  const isRunning = phase === 'running result';
+  const runningOperation = isRunning ? randomUUID() : undefined;
+  const { path, operations } = await seedLegacyQueue(directory, 3, runningOperation);
+  const target = isRunning ? null : operations[1];
+  const stateStore = pathToFileURL(join(process.cwd(), 'dist/infra/daemon/conversationStateStore.js')).href;
+  const originalNodeOptions = process.env.NODE_OPTIONS;
+  await writeStartupProbe(directory, `
+    import { ConversationStateStore } from ${JSON.stringify(stateStore)};
+    const retireLegacy = ConversationStateStore.prototype.retireLegacy;
+    ConversationStateStore.prototype.retireLegacy = function (id, operation) {
+      if (operation === ${JSON.stringify(target)}) throw new Error('Injected legacy retirement failure');
+      return retireLegacy.call(this, id, operation);
+    };
+  `);
+  try {
+    await expect(launchDaemon(isRunning ? 'resident' : 'managed', directory)).rejects.toThrow();
+    expect(await readDaemonOwner(directory)).toBeUndefined();
+    expect(await readDaemonIpcState(directory)).toBeUndefined();
+    const names = (await readdir(join(directory, 'logs'))).filter((name) => name.startsWith('daemon-start-'));
+    expect(names).toHaveLength(1);
+    expect(await readFile(join(directory, 'logs', names[0]!), 'utf8')).toContain('Injected legacy retirement failure');
+  } finally { vi.stubEnv('NODE_OPTIONS', originalNodeOptions); }
+
+  const committed = await readLegacyEvents(directory);
+  const savedQueue = JSON.parse(await readFile(path, 'utf8')) as ReturnType<typeof directorConversationRecord>;
+  expect(committed.map(({ event }) => event.operationId)).toEqual(isRunning ? [...operations, runningOperation] : operations.slice(0, 2));
+  expect(savedQueue.directorMessages?.map((message) => message.operationId)).toEqual(isRunning ? [] : operations.slice(1));
+  if (isRunning) expect(savedQueue.running?.operationId).toBe(runningOperation);
+
+  const socket = await launchDaemon(isRunning ? 'managed' : 'resident', directory);
+  try {
+    const recovered = await readLegacyEvents(directory);
+    expect(recovered.map(({ event }) => event.operationId)).toEqual(isRunning ? [...operations, runningOperation] : operations);
+    expect(recovered.slice(0, committed.length).map(({ event }) => event)).toEqual(committed.map(({ event }) => event));
+    expect(JSON.parse(await readFile(path, 'utf8'))).toMatchObject({ directorMessages: [], running: null });
+    if (isRunning) {
+      expect(recovered.at(-1)).toMatchObject({ state: 'settled', result: { operationId: runningOperation, outcome: { kind: 'interrupted' } } });
+      const notes = [];
+      for await (const note of new DaemonNotifications(directory).iterateHistory()) if (note.id === `result-${runningOperation}`) notes.push(note);
+      expect(notes).toHaveLength(1);
+    }
+  } finally { socket.destroy(); }
+}, 20_000);
+
+it.each([
+  { operation: 'rename', file: 'daemon-startup.json', phase: 'marker publication' },
+  { operation: 'unlink', file: 'daemon-startup.json', phase: 'marker removal' },
+  { operation: 'rename', file: 'daemon-ipc.json', phase: 'IPC publication after rename' },
+] as const)('does not leave an IPC server after $phase fails', async ({ operation, file, phase }) => {
+  const directory = await realpath(getGlobalConfigDir());
+  const entered = join(directory, 'startup-failure-entered');
+  const release = join(directory, 'startup-failure-release');
+  const errorMessage = `Injected ${phase} failure`;
+  const publishesIpc = file === 'daemon-ipc.json';
+  const probe = `
+    import fs from 'node:fs/promises';
+    import { syncBuiltinESMExports } from 'node:module';
+    import { setTimeout as delay } from 'node:timers/promises';
+    const operation = ${JSON.stringify(operation)};
+    const original = fs[operation];
+    fs[operation] = async (...args) => {
+      if (args.at(-1) !== ${JSON.stringify(join(directory, file))}) return original(...args);
+      if (${publishesIpc}) await original(...args);
+      if (${operation === 'unlink' || publishesIpc}) {
+        await fs.writeFile(${JSON.stringify(entered)}, '');
+        while (!(await fs.access(${JSON.stringify(release)}).then(() => true, () => false))) await delay(20);
+      }
+      throw new Error(${JSON.stringify(errorMessage)});
+    };
+    syncBuiltinESMExports();
+  `;
+  const child = spawn(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(probe)}`, lifecycle.daemonEntryPath(), '--resident'],
+    { cwd: directory, env: { ...process.env, TAKT_CONFIG_DIR: directory, NODE_OPTIONS: '' }, stdio: ['ignore', 'ignore', 'pipe'] });
+  let errors = '';
+  child.stderr.on('data', (chunk: Buffer) => { errors += chunk.toString(); });
+  const closed = once(child, 'close');
+  const owned = await captureOwnedChild(child);
+  try {
+    let endpoint: string | undefined;
+    if (operation === 'unlink' || publishesIpc) {
+      await vi.waitFor(() => access(entered), { timeout: 8_000 });
+      const state = (await readDaemonIpcState(directory))!;
+      expect(state).toBeDefined();
+      endpoint = state.endpoint;
+      expect(await readDaemonOwner(directory)).toEqual(state.owner);
+      expect(await readDaemonStartupDeadline(directory, state.owner)).toBeGreaterThan(Date.now());
+      expect(await connectConversationIpc(directory, state.owner)).toBeUndefined();
+      await writeFile(release, '');
+    }
+    await vi.waitFor(() => expect(child.exitCode ?? child.signalCode).not.toBeNull(), { timeout: 8_000 });
+    const [code] = await closed;
+    expect(code).toBe(1);
+    expect(errors).toContain(errorMessage);
+    expect(await readDaemonIpcState(directory)).toBeUndefined();
+    expect(await readDaemonOwner(directory)).toBeUndefined();
+    if (endpoint !== undefined && process.platform !== 'win32') {
+      await expect(access(endpoint)).rejects.toMatchObject({ code: 'ENOENT' });
+    }
+  } finally {
+    await writeFile(release, '');
+    if (owned !== undefined) await terminateOwnedProcess(owned, () => child.exitCode !== null || child.signalCode !== null);
+  }
+}, 20_000);
+
+it.each(['initial trial', 'retry'] as const)('stops the CLI after an admitted message is saved by the %s', async (releaseOn) => {
+  const directory = getGlobalConfigDir();
+  const admittedPath = join(directory, 'admission-entered');
+  const stoppingPath = join(directory, 'stop-received');
+  const text = 'Save this admission before exiting';
+  const eventStoreUrl = pathToFileURL(join(process.cwd(), 'dist/infra/daemon/eventStore.js')).href;
+  const probe = `
+    import { writeFileSync } from 'node:fs';
+    import { FileEventStore } from ${JSON.stringify(eventStoreUrl)};
+    const accept = FileEventStore.prototype.accept;
+    FileEventStore.prototype.accept = function (input) {
+      if (input.event.command?.text === ${JSON.stringify(text)}) writeFileSync(${JSON.stringify(admittedPath)}, input.eventId);
+      return accept.call(this, input);
+    };
+    process.once('SIGTERM', () => writeFileSync(${JSON.stringify(stoppingPath)}, 'stopping'));
+  `;
+  const env = { ...process.env, TAKT_CONFIG_DIR: directory, NODE_OPTIONS: '' };
+  await writeFile(join(directory, 'config.yaml'), 'provider: mock\nmanager:\n  auto_run: false\n');
+  const child = spawn(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(probe)}`, lifecycle.daemonEntryPath(), '--resident'],
+    { cwd: directory, env, stdio: 'ignore' });
+  const exited = once(child, 'exit');
+  const owned = await captureOwnedChild(child);
+  let socket: import('node:net').Socket | undefined;
+  let unlock: (() => Promise<void>) | undefined;
+  try {
+    const owner = await vi.waitFor(async () => {
+      const owner = await readDaemonOwner(directory);
+      expect(owner?.pid).toBe(child.pid);
+      expect(await isConversationIpcReady(directory, owner!)).toBe(true);
+      return owner!;
+    }, { timeout: 10_000 });
+    socket = await connectConversationIpc(directory, owner);
+    const selected = await createTuiConversationPort(directory, { async deliver() { return { kind: 'delivered' }; } }).resolve({ kind: 'daemon' });
+    const client = new Client(socket!);
+    const opened = (await client.request('open', selected)).result!;
+    await client.items(opened.read.transferId);
+    const events = join(directory, 'daemon-events');
+    unlock = await new FileAsyncLock().acquire(join(events, '.lock'), io());
+    socket!.write(encodeConversationFrame({ protocolVersion: 1, type: 'request', requestId: randomUUID(), method: 'submit',
+      params: { attachmentId: opened.attachmentId, speaker: selected.speaker, command: { kind: 'message', text } } }));
+    const eventId = await vi.waitFor(() => readFile(admittedPath, 'utf8'), { timeout: 5_000 });
+
+    const stopping = spawn(process.execPath, [join(process.cwd(), 'dist/app/cli/index.js'), UPDATE_NOTIFIER_DISABLED_ARG, 'daemon', 'stop'],
+      { cwd: directory, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let output = '';
+    for (const stream of [stopping.stdout, stopping.stderr]) stream.on('data', (chunk: Buffer) => { output += chunk.toString(); });
+    const stopped = once(stopping, 'close');
+    const stopOwner = await captureOwnedChild(stopping);
+    try {
+      await vi.waitFor(() => access(stoppingPath), { timeout: 5_000 });
+      if (releaseOn === 'retry') {
+        await vi.waitFor(async () => {
+          const logDirectory = join(directory, 'daemon-logs');
+          const records = await Promise.all((await readdir(logDirectory)).filter((file) => file.endsWith('.json'))
+            .map((file) => readFile(join(logDirectory, file), 'utf8')));
+          expect(records.some((record) => record.includes('Daemon storage events attempt=1 outcome=retry'))).toBe(true);
+        }, { timeout: 35_000 });
+      }
+      await unlock();
+      unlock = undefined;
+      await vi.waitFor(() => expect(stopping.exitCode ?? stopping.signalCode).not.toBeNull(), { timeout: 8_000 });
+      const [code] = await stopped;
+      expect(code, output).toBe(0);
+      expect(await isDaemonOwnerRunning(owner, io())).toBe(false);
+      expect(await readDaemonOwner(directory)).toBeUndefined();
+      await vi.waitFor(() => expect(child.exitCode ?? child.signalCode).not.toBeNull(), { timeout: 5_000 });
+      expect(await exited).toEqual([0, null]);
+      const records = await Promise.all((await readdir(events)).filter((file) => file.endsWith('.json'))
+        .map(async (file) => EventRecordSchema.parse(JSON.parse(await readFile(join(events, file), 'utf8')))));
+      expect(records.filter(({ event }) => event.eventId === eventId)).toHaveLength(1);
+    } finally {
+      if (stopOwner !== undefined) await terminateOwnedProcess(stopOwner, () => stopping.exitCode !== null || stopping.signalCode !== null);
+    }
+  } finally {
+    socket?.destroy();
+    await unlock?.();
+    if (owned !== undefined) await terminateOwnedProcess(owned, () => child.exitCode !== null || child.signalCode !== null);
+  }
+}, 50_000);
 
 it('lets concurrent starters reuse the single daemon owner', async () => {
   await Promise.all([lifecycle.ensureDaemon(), lifecycle.ensureDaemon()]);

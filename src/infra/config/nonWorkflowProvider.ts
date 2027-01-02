@@ -6,7 +6,7 @@ import { validateProviderModelRequirements } from '../../core/workflow/provider-
 import { loadGlobalConfig } from './global/globalConfig.js';
 import { loadProjectConfig } from './project/projectConfig.js';
 import { resolveConfigValueWithSource } from './resolveConfigValue.js';
-import { resolveRuntimeNonWorkflowProvider } from './runtime-provider/internal-agents.js';
+import { resolveRuntimeInternalAgentProvider, resolveRuntimeNonWorkflowProvider, type RuntimeInternalAgent } from './runtime-provider/internal-agents.js';
 import { composeRuntimeProviderOverride } from './runtime-provider/override.js';
 import { resolveRuntimeProviderOptions } from './runtime-provider/provider-options.js';
 
@@ -34,8 +34,8 @@ export interface ResolvedNonWorkflowProvider {
  * resolving options via `resolveNonWorkflowProviderOptions`. A mixed configuration fails fast
  * inside `resolveRuntimeNonWorkflowProvider`, consistent with the sibling selector/assistant seams.
  */
-export function resolveNonWorkflowProviderModel(cwd: string): ResolvedNonWorkflowProvider {
-  const runtime = resolveRuntimeNonWorkflowProvider(cwd);
+export function resolveNonWorkflowProviderModel(cwd: string, agent?: RuntimeInternalAgent): ResolvedNonWorkflowProvider {
+  const runtime = agent === undefined ? resolveRuntimeNonWorkflowProvider(cwd) : resolveRuntimeInternalAgentProvider(cwd, agent);
   if (runtime !== undefined) {
     // An env (`TAKT_PROVIDER`/`TAKT_MODEL`) override is a runtime override in both modes, the same
     // rule the selector/assistant seams apply: a provider override drops the runtime-tied

@@ -8,11 +8,12 @@ import { conversationId } from '../../infra/conversations/identity.js';
 import type { DaemonPersistedFiles } from '../../infra/daemon/persistedFiles.js';
 import { hasCode, readPrivateFile, writePrivateFile } from '../../infra/daemon/privateFile.js';
 import type { Goal } from '../../infra/goals/schema.js';
-import { parseGitHubPullRequestTarget } from '../../infra/github/pull-request-target.js';
+import { goalPreparationHistory, preparedGoalTask } from '../../infra/task/goalPreparation.js';
 import { fetchPreparedPrObservation, type PreparedPrObservation } from '../../infra/github/pr-status.js';
 import { GithubAccountUnavailableError } from '../../infra/github/account-context.js';
 import { DirectorManagerStateStore } from '../../infra/director/managerState.js';
 import type { SlackDeliveryResult } from '../../infra/slack/client.js';
+import { stripAnsi } from '../../shared/utils/text.js';
 import { getLabel } from '../../shared/i18n/index.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
 import { globalDaemonConfiguration, readDaemonConfiguration } from './configuration.js';
@@ -42,24 +43,33 @@ interface SlackNoticeSender { channelId: string; deliver(message: string): Promi
 
 export const isPreparedGoalPrNotice = (id: string): boolean => id.startsWith(PREFIX);
 
-function latestPreparedGoalTask(goalId: string, tasks: readonly WatchTask[]) {
-  const task = tasks.filter((candidate) => candidate.goal_id === goalId && candidate.merge_task === true).at(-1);
-  if (task?.run_slug === undefined || task.status !== 'completed' || task.merge_until !== 'prepare'
-    || task.completion?.success !== true || task.completion.interrupted || task.completion.mergeOutcome !== 'prepared'
-    || task.completion.preparedPrHeadSha === undefined) return undefined;
-  return { task, runSlug: task.run_slug, head: task.completion.preparedPrHeadSha };
+export function hasPreparedGoalPrNoticeHeading(message: string): boolean {
+  const heading = stripAnsi(message.split('\n', 1)[0] ?? '');
+  // An escape sequence can cross the first newline.
+  const normalized = heading.includes('\u001b') ? stripAnsi(message).split('\n', 1)[0] ?? '' : heading;
+  return normalized.trim() !== '';
 }
 
-export function currentPreparedGoalPr(goal: Goal, tasks: readonly WatchTask[]) {
-  if (goal.status !== 'awaiting_merge' || goal.executionStatus !== 'active' || goal.pullRequest === undefined) return undefined;
-  const prepared = latestPreparedGoalTask(goal.id, tasks);
-  if (prepared === undefined) return undefined;
-  const { task, head, runSlug } = prepared;
-  if (task.pr_number !== goal.pullRequest.number
-    || task.pr_url === undefined || task.branch !== goal.branch || task.base_branch !== goal.integrationBranch) return undefined;
-  const pr = parseGitHubPullRequestTarget(goal.pullRequest.url);
-  if (pr.number !== goal.pullRequest.number || parseGitHubPullRequestTarget(task.pr_url).url !== pr.url) return undefined;
-  return { pr, head, branch: goal.branch, baseBranch: goal.integrationBranch, taskName: task.name, runSlug };
+export function recentPreparedGoalPrNotices<T extends { id: string; recordedAt: string }>(notices: Iterable<T>): T[] {
+  const seen = new Set<string>();
+  const recent: T[] = [];
+  const limit = 5;
+  for (const notice of notices) {
+    const { id, recordedAt } = notice;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const timestamp = Date.parse(recordedAt);
+    const position = recent.findIndex((current) => timestamp > Date.parse(current.recordedAt)
+      || timestamp === Date.parse(current.recordedAt) && id.localeCompare(current.id) > 0);
+    if (position >= 0) recent.splice(position, 0, notice);
+    else if (recent.length < limit) recent.push(notice);
+    if (recent.length > limit) recent.pop();
+  }
+  return recent;
+}
+
+function currentPreparedGoalPr(goal: Goal, tasks: readonly WatchTask[]) {
+  return preparedGoalTask(goal, tasks.filter((task) => task.goal_id === goal.id && task.merge_task === true).at(-1));
 }
 
 function noticeId(repositoryDirectory: string, goalId: string, prepared: PreparedPr): string {
@@ -70,9 +80,13 @@ function receiptPath(directory: string, id: string): string {
   return join(directory, 'director-prepared-pr', 'slack', id + '.json');
 }
 
-export async function isPreparedGoalPrObsolete(configDirectory: string, repositoryDirectory: string, goalId: string,
-  prepared: PreparedPr): Promise<boolean> {
-  return await readPrivateFile(obsoletePath(configDirectory, { ...prepared, repositoryDirectory, goalId }), 128) !== undefined;
+export async function displayPreparedGoalPr(configDirectory: string, repositoryDirectory: string, goal: Goal,
+  tasks: readonly WatchTask[]) {
+  const { prepared } = goalPreparationHistory(goal, tasks);
+  if (prepared === undefined) return undefined;
+  const path = obsoletePath(configDirectory, { ...prepared, repositoryDirectory, goalId: goal.id });
+  if (await readPrivateFile(path, 128) !== undefined) return undefined;
+  return { number: prepared.pr.number, url: prepared.pr.url, head: prepared.head };
 }
 
 function hash(values: readonly string[]): string {

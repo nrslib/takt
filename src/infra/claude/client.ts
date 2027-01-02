@@ -1,3 +1,4 @@
+import { withProviderCredentialRedaction } from '../provider-credential-redaction.js';
 /**
  * High-level Claude client for agent interactions
  *
@@ -37,10 +38,12 @@ export class ClaudeClient {
     return {
       cwd: options.cwd,
       callerManagedSession: options.callerManagedSession,
+      ...(options.returnResumeRefusal ? { returnResumeRefusal: true } : {}),
       strictToolAllowlist: options.strictToolAllowlist,
       mcpOnlySideEffects: options.mcpOnlySideEffects,
       abortSignal: options.abortSignal,
       sessionId: options.sessionId,
+      sessionDispatchGuard: options.sessionDispatchGuard,
       internalAgentIsolation: options.internalAgentIsolation,
       ...(options.allowReadonlyFileRead ? { allowReadonlyFileRead: true } : {}),
       ...(options.readonlyFileReadPaths === undefined
@@ -96,6 +99,7 @@ export class ClaudeClient {
       error: result.error,
       errorKind: result.errorKind,
       failureCategory: result.failureCategory,
+      ...(result.sessionFailureReason === undefined ? {} : { sessionFailureReason: result.sessionFailureReason }),
       rateLimitInfo: result.rateLimitInfo,
       structuredOutput: result.structuredOutput,
       providerUsage: result.providerUsage,
@@ -129,6 +133,7 @@ export class ClaudeClient {
       error: result.error,
       errorKind: result.errorKind,
       failureCategory: result.failureCategory,
+      ...(result.sessionFailureReason === undefined ? {} : { sessionFailureReason: result.sessionFailureReason }),
       rateLimitInfo: result.rateLimitInfo,
       structuredOutput: result.structuredOutput,
       providerUsage: result.providerUsage,
@@ -146,7 +151,7 @@ export async function callClaude(
   prompt: string,
   options: ClaudeCallOptions,
 ): Promise<AgentResponse> {
-  return defaultClient.call(agentType, prompt, options);
+  return withProviderCredentialRedaction([options.anthropicApiKey], options, (resolved) => defaultClient.call(agentType, prompt, resolved));
 }
 
 export async function callClaudeCustom(
@@ -155,5 +160,5 @@ export async function callClaudeCustom(
   systemPrompt: string,
   options: ClaudeCallOptions,
 ): Promise<AgentResponse> {
-  return defaultClient.callCustom(agentName, prompt, systemPrompt, options);
+  return withProviderCredentialRedaction([options.anthropicApiKey], options, (resolved) => defaultClient.callCustom(agentName, prompt, systemPrompt, resolved));
 }

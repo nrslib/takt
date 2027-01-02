@@ -1,7 +1,7 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { execFileSync } from 'node:child_process';
-import { cpSync,existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,realpathSync,rmSync,writeFileSync } from 'node:fs';
+import { cpSync,existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,realpathSync,renameSync,rmSync,writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach,beforeEach,describe,expect,it,vi } from 'vitest';
@@ -73,7 +73,7 @@ vi.mock('node:child_process', async (original) => {
 
 vi.mock('node:fs', async (original) => {
   const module = await original<typeof import('node:fs')>();
-  return { ...module, rmSync: vi.fn(module.rmSync), unlinkSync: vi.fn(module.unlinkSync) };
+  return { ...module, renameSync: vi.fn(module.renameSync), rmSync: vi.fn(module.rmSync), unlinkSync: vi.fn(module.unlinkSync) };
 });
 
 const taskName = 'goal-work';
@@ -677,7 +677,11 @@ describe('goal task retry through manager MCP and persistent task execution', ()
         }
         started.push(config.name);
         if (expectedNote !== undefined) expect(prompt).toContain(expectedNote);
-        setMockScenario([{ persona: config.name, status: 'done', content: 'Complete.' }]);
+        setMockScenario([
+          { persona: config.name, status: 'done', content: 'Complete.' },
+          { persona: 'manager-step-review', status: 'done', content: '',
+            structuredOutput: { decision: 'continue', evidence: '', correction: '' } },
+        ]);
         return agent.call(prompt, options);
       } };
     });
@@ -778,6 +782,59 @@ describe('goal task retry through manager MCP and persistent task execution', ()
     expect(runner.listTaskStateItems()).toEqual([]);
     expect(existsSync(clone)).toBe(false);
     expect((await store.get(goalId)).workLog.at(-1)!.summary).toContain('discardUnmerged: true');
+  });
+
+  it.each(['present', 'already absent'] as const)('clears the local PR clone path when publishing task removal fails (clone %s)', async (cloneState) => {
+    const tasks = new TaskStore(cwd);
+    tasks.update((current) => ({
+      tasks: current.tasks.map((task) => ({
+        ...task,
+        source: 'pr_review',
+        pr_number: 1,
+        base_branch: 'main',
+        merge_task: true,
+        merge_method: 'merge',
+        merge_head_repository_url: cwd,
+        merge_head_repository_push_urls: [cwd],
+        merge_initial_head_sha: resultSha,
+        merge_threat_check_max_diff_bytes: 0,
+        merge_clone_prepared: true,
+      })),
+    }));
+    if (cloneState === 'already absent') rmSync(clone, { recursive: true, force: true });
+    const previousWorkLog = (await store.get(goalId)).workLog;
+    const originalRename = vi.mocked(renameSync).getMockImplementation()!;
+    let taskPublications = 0;
+    vi.mocked(renameSync).mockImplementation((source, destination) => {
+      if (destination === tasks.getTasksFilePath() && ++taskPublications === 2) {
+        expect(existsSync(clone)).toBe(false);
+        throw new Error('Injected task record publication failure');
+      }
+      originalRename(source, destination);
+    });
+    try {
+      await withClient(async (client) => {
+        const request = { name: 'takt_remove_goal_task', arguments: {
+          cwd, goalId, taskName, reason: 'Discard the obsolete PR clone', discardUnmerged: true,
+        } };
+        const failed = await client.callTool(request);
+        expect(failed.isError).toBe(true);
+        expect(firstTextContent(failed.content)).toContain('Injected task record publication failure');
+        expect(existsSync(clone)).toBe(false);
+        const task = tasks.read().tasks[0]!;
+        expect(task).toMatchObject({ name: taskName, status: 'failed' });
+        expect(task.deletion).toBeUndefined();
+        expect(task.worktree_path).toBeUndefined();
+        expect((await store.get(goalId)).workLog).toEqual(previousWorkLog);
+
+        const retried = await client.callTool(request);
+        expect(retried.isError, firstTextContent(retried.content)).toBeUndefined();
+      });
+    } finally {
+      vi.mocked(renameSync).mockImplementation(originalRename);
+    }
+    expect(tasks.read().tasks).toEqual([]);
+    expect((await store.get(goalId)).workLog).toHaveLength(previousWorkLog.length + 1);
   });
 
   it.each(['requeue', 'retry', 'remove'] as const)('retrieves saved %s results through task and work-log read tools', async (kind) => {

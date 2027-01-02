@@ -100,14 +100,7 @@ assistant:
 #   claude-sdk:
 #     default_permission_mode: edit
 
-# API キー設定（省略可）
-# 環境変数 TAKT_ANTHROPIC_API_KEY / TAKT_OPENAI_API_KEY / TAKT_OPENCODE_API_KEY / TAKT_CURSOR_API_KEY / TAKT_COPILOT_GITHUB_TOKEN / TAKT_KIRO_API_KEY で上書き可能。DeepSeek Harness は公式store（$DSH_HOME/.credentials.yaml、既定 ~/.dsh/.credentials.yaml）または DEEPSEEK_API_KEY と任意の DEEPSEEK_BASE_URL を使います（YAML の API キー項目はありません）。
-# anthropic_api_key: sk-ant-...  # Claude（Anthropic）用
-# openai_api_key: sk-...         # Codex（OpenAI）用
-# opencode_api_key: ...          # OpenCode 用
-# cursor_api_key: ...            # Cursor Agent 用（省略時は login セッションにフォールバック）
-# copilot_github_token: ...      # Copilot 用（GitHub トークン）
-# kiro_api_key: ...              # Kiro CLI 用
+# 認証情報はプロジェクトの `.takt/credentials.yaml` またはグローバルの `~/.takt/credentials.yaml` に置きます。空のひな形には `.takt/credentials.sample.yaml` を使います。値を入れたファイルは Git に含めないでください。
 
 # CLI パス上書き（省略可）
 # provider の CLI バイナリを上書き（実行可能ファイルの絶対パスが必要）
@@ -219,6 +212,7 @@ dynamic parallel と `dynamic_facets` の selector は読み取り専用で、`R
 | `sync_project_local_takt_on_retry` | boolean | `true` | 既存 worktree の再試行位置を選ぶ前、または SDK を確認する前にルートの project-local `.takt` を同期します。SDK 導入を断った場合や選択を中止した場合も同期済みのファイルは残ります。`false` では worktree 側のコピーを維持します。 |
 | `worktree_dir` | string | - | 共有クローンのディレクトリ（デフォルトは `../{clone-name}`） |
 | `manager.main_merge` | `"approve"` \| `"auto"` \| `"branch"` \| `"local"` | `"approve"` | manager がゴールを完成させる方式。プロジェクトの値がグローバルより優先されます。[ゴールの完成方式](#ゴールの完成方式)を参照。 |
+| `manager.final_review.enabled` | boolean | `false` | ゴール PR の仕上げ時に[最終レビュー](#ゴール-pr-の最終レビュー)を行います。 |
 | `manager.preserve_goal_worktree` | boolean | `false` | manager がゴールタスクの成果を取り込んだ後も worktree と run 証跡を保持します。[ゴールタスクの worktree 保持](#ゴールタスクの-worktree-保持)を参照。 |
 | `allow_git_hooks` | boolean | `false` | TAKT 管理の auto-commit 時に git hooks を許可 |
 | `allow_git_filters` | boolean | `false` | TAKT 管理の auto-commit 時に git filter を許可 |
@@ -325,7 +319,7 @@ daemon:
 
 `port: 0` の実ポートは `~/.takt/daemon-logs/*.json` にある起動infoの `message` で確認できます。`TAKT_CONFIG_DIR` を指定した場合の保存先は `$TAKT_CONFIG_DIR/daemon-logs/*.json` です。`Daemon started (12345), worker port: 49152` のPIDを現在の daemon のPIDと照合してください。手動起動（`takt daemon --resident`）と自動起動の両方で記録されます。待受ホストと記録されたポートから worker の接続URLを作ります。たとえばホストが `127.0.0.1` で実ポートが `49152` なら `http://127.0.0.1:49152` です。localhost以外への接続にはHTTPSが必要です。リバースプロキシを使う場合は公開HTTPS URLを worker に指定し、daemon内部の待受ホストと実ポートへ転送します。公開ポートとログに記録された内部ポートは異なる場合があります。
 
-認証設定の値は `${ENV_NAME}` 形式の参照だけを受け付け、平文の秘密値は受け付けません。参照先は daemon の環境で解決されます。空・未設定、または8192バイトを超える値では認証配送が失敗します。設定していない環境変数を自動で全配送することはありません。
+配布対象の欄には `${ENV_NAME}` 形式の参照を書きます。daemon の環境変数を先に参照し、未設定なら割り当て先プロジェクトとグローバルの秘密ファイルを順に調べます。環境変数が空の場合も未設定時と同じ順序で秘密ファイルを調べます。秘密ファイルでは `daemon.remote_worker.credentials` 配下の対応する欄に値を書きます。値が未設定か8192バイトを超える場合は配布に失敗します。配布対象は daemon 設定で指定した欄に限ります。
 
 | `providers` のキー | タスク子環境の変数 |
 |--------------------|--------------------|
@@ -584,6 +578,8 @@ workflow_overrides:
 
 merge は additive で、global 共通 → global step → project 共通 → project step → step fragment → workflow step の順です。同じ `uses` ID を複数層で使うと、黙った重複排除ではなく読み込み時の重複エラーになります。共通一覧は parallel の子を含む対応する agent step だけが継承し、parallel 親と arpeggio 親は継承しません。これらの非対応の親に workflow で直接宣言する場合と step 固有で明示する場合は、従来どおりエラーです。system と workflow_call step でも global / project の step 固有指定を拒否し、共通一覧は継承しません。`machine_checks_edit_only` は、その層の共通一覧だけを `edit: true` step に限定し、step 固有の指定は除外しません。legacy の `quality_gates_edit_only` とは独立です。binding の `enforcement`、`max_attempts`、`on_exhausted` は外部定義の default を上書きします。`on_exhausted` の既定は `abort` で、`continue` は未解消の FAIL 証跡を保持したまま上限到達後に継続します。advisory binding に `max_attempts` と `on_exhausted` は指定できません。persona 単位の `machine_checks` はありません。実行・証跡・外部定義 schema は[ワークフロー](workflows.ja.md#外部定義の機械検査machine_checks)を参照してください。
 
+TAKT は明示指定を解決した後で、対応する編集ステップに同梱の `ai-antipattern/empty-catch` を追加します。`edit` を省略して `required_permission_mode: edit` を指定するステップと、パートで編集モードを宣言する Team Leader も対象です。プロジェクトやグローバルの設定がなくても `advisory` で動作します。同じ ID の明示指定がそのステップに適用される場合、既定分は追加されません。明示指定が `required` の場合、`FAIL` 後の再試行と上限到達後の扱いは `max_attempts` と `on_exhausted` に従います。明示指定同士の重複は引き続き読み込みエラーになります。Team Leader の継承、対象言語、結果の見方は[ワークフロー](workflows.ja.md#外部定義の機械検査machine_checks)を参照してください。
+
 legacy `quality_gates` の文字列は AI への完了指示のままです。`type: command` と `workflow_command_gates.custom_scripts` は後方互換のために維持しますが、新しい機械検査には `machine_checks` を使ってください。
 
 ## workflow の system command input を許可するポリシー
@@ -647,6 +643,110 @@ manager:
 blocked の応答にも、同じサニタイズ済みの理由を `reason` として返し、blocked 通知を無効にしていても返します。
 
 `until: prepare` は `merge.prepare_workflow`（未設定なら `merge-prepare`）を使います。`until: merge` は `merge.workflow`（未設定なら `merge-review-fix-simple`）を使い、manager はワークフロー名を指定しません。`merge.prepare_workflow` はこの manager の操作だけに適用され、`takt merge` の workflow 選択は変わりません。`merge.auto_start` は通常タスクの PR 公開後の起動を制御し、ゴール PR は manager が明示的にタスクを積みます。
+
+## 成果のまとめ
+
+`~/.takt/config.yaml` またはプロジェクトの `.takt/config.yaml` に `pr_summary` を設定します。プロジェクトにこのブロックがあれば、プロジェクト側が優先されます。省略した項目には以下の既定値を使います。
+
+```yaml
+pr_summary:
+  enabled: true
+  publish: text
+```
+
+TAKT が作成した PR と、PR を作成せず成功した `takt run` のまとめを `.takt/summaries/` に HTML で保存します。Web UI または保存先から開けます。ゴールの PR のまとめはゴール詳細からも開けます。生成を止めるには `enabled: false` を指定します。
+
+| `publish` | PR 本文に載せる内容 |
+|-----------|------------------|
+| `text` | 受け入れ条件ごとの結果と手元のまとめの開き方 |
+| `text_and_diagram` | 文と Mermaid の図 |
+| `text_diagram_and_images` | 文と Mermaid 図に加え、添付機能が使える場合は撮影したスクリーンショットを公開します。 |
+| `none` | 手元だけに保存します。すでに公開した要点は次回のまとめ更新時に取り除きます。 |
+
+エビデンスを収集するには元プロジェクトの `.takt/config.yaml` を設定します。`screenshot` と `recording` は任意です。指定したコマンドを実行するには、そのプロジェクトで `custom_scripts: true` を設定します。コマンドは照合済みコミットの作業コピー、または成功したローカル run の作業コピーで動きます。
+
+```yaml
+pr_summary:
+  custom_scripts: true
+  publish: text_diagram_and_images
+  screenshot:
+    command: { executable: sh, args: [scripts/preview-for-summary.sh] }
+    ready_url: http://127.0.0.1:4173/
+    pages:
+      - url: http://127.0.0.1:4173/
+        mask: ["[data-private]"]
+  recording:
+    cli: { executable: node, args: [examples/cli-demo.mjs] }
+    tui: { executable: node, args: [examples/tui-demo.mjs] }
+```
+
+PR の撮影時は、照合済みコミットから新しい detached worktree を作成します。元の作業コピーにある Git 管理外の依存関係やビルド成果物は引き継がれません。依存関係を準備してプレビューを起動するスクリプトをコミットし、上の設定から指定してください。次の例は npm の `build` と `preview` スクリプトを使います。
+
+```sh
+set -e
+npm ci
+npm run build
+exec npm run preview
+```
+
+依存関係の準備とビルドも20秒の起動待ち時間に含まれます。
+
+撮影には Playwright と Chromium が必要です。TAKT はシステムの `ps` と `lsof` を使って、準備確認 URL と撮影ページの接続先が起動したアプリであることを照合します。照合できない場合は理由を記録して撮影を省略します。`ready_url` の応答を待ち、`mask` で指定した要素を覆って PNG に保存し、アプリを停止します。録画には asciinema 3 と自動で終了するデモコマンドが必要です。手元の `.cast` ファイルは `asciinema play` で再生できます。ツール不足や収集の失敗は保存したまとめに表示されます。起動コマンドには環境を限定し、一時ホームディレクトリを渡します。
+
+閲覧者に見せてよいページとデモ出力を選んでください。録画は手元のまとめに保存します。画像付き公開ではマスク済み画像を対象 PR や MR の閲覧者に共有します。GitHub では PR 添付に対応した `gh` が必要です。GitLab の非公開・内部プロジェクトではアップロードファイルの認可確認が必要です。
+
+## Manager による各 step の確認
+
+ゴールタスクでは既定で各 step の完了時に専任の判定エージェントが結果を確認します。並列実行では合流前に各子の結果も確認対象に含めます。ゴールの目的、対象外の事項、受け入れ条件、制約と担当タスクを基準にします。必要な調査や関連不具合の修正は許容し、レビュー指摘の採否は再裁定しません。裁定の採否が入力から確認できなければ、採否に依存する介入は保留します。ゴールのないタスクは対象外です。
+
+リモート実行では worker が完了結果を送り、daemon 側のプロジェクトで割当を検証して判定します。是正には既存の追加指示の配送経路を使います。接続には従来どおり同じバージョンの TAKT が必要です。実行開始時に完了通知が有効でなかったタスクでは判定しません。
+
+明白な逸脱が続く場合だけ根拠と是正指示をゴールの作業記録に残し、実行中の run に追加指示を送ります。最終 step などで run が終了していれば記録だけを残します。判定中に別の step が完了した場合は次の判定でその結果も踏まえます。
+
+判定には Manager と同じ assistant のモデル設定を使います。隔離された構造化出力に対応するプロバイダーが必要です。通常は step ごとに追加のモデル利用料が発生します。判定中に届いた結果は次の呼び出しでまとめて確認します。各結果の本文は先頭 8 KiB までです。次の step や人との会話は判定を待ちません。判定の呼び出しに失敗した場合は、同じ結果を使って 1 回だけ再試行します。再試行を含む判定の制限時間は 60 秒です。ワークフロー終了時は最大 15 秒待ちます。最後の 1 秒は記録用に確保し、判定を取得できなかった場合は介入せずに対象のステップ名と警告をゴールの作業記録に残します。実行がキャンセルされた場合や保存が期限に間に合わない場合は記録されません。
+
+確認用の指示だけを差し替えるには `.takt/runtime.yaml` または `~/.takt/runtime.yaml` に本文を書きます。空白だけの値は設定エラーです。プロジェクトの設定がグローバルの設定に優先します。どちらにも本文がなければ、プロジェクト、グローバルの順に `facets/instructions/manager-step-review.md` を探します。ファイルが見つからなければ TAKT の既定の指示を使います。通常の Manager 会話の指示は変わりません。
+
+```yaml
+version: 1
+manager:
+  prompt:
+    event:
+      step-end: |
+        合意した対象外の作業に踏み込んだ事実がある場合だけ correct を選び、
+        evidence に根拠、correction に短い是正指示を書いてください。
+        前回の指示（lastCorrection）に対応して逸脱が解消したと確認できたら resolved を選び、
+        evidence に解消の根拠を書いて correction を空にしてください。
+        判断保留を含むその他の場合は continue を選び、両欄を空にしてください。
+```
+
+## ゴール PR の最終レビュー
+
+`manager.final_review` をプロジェクトの `.takt/config.yaml` またはグローバルの `~/.takt/config.yaml` に指定します。既定では無効です。プロジェクトに指定するとブロック全体がグローバルの設定に優先します。
+
+```yaml
+manager:
+  final_review:
+    enabled: true
+    # persona: coding-reviewer
+    # instruction: review-merge-quality
+    # policy: [review]
+    # knowledge: [architecture]
+```
+
+`enabled: true` にすると、読み取り専用のサブエージェントが新しいセッションでゴールの要求と PR の累積差分を照合します。CI の合否は従来どおりワークフローが確認します。承認が得られるまで準備完了の通知と `merge_pr` を止めます。否決、判断保留、実行失敗の場合は理由を Manager に返し、結果を `unresolved` とします。同じ PR の同じ head では承認を再利用します。head、差分の起点、要求、レビュー指示、モデル設定のいずれかが変わると再判定します。
+
+独自の `merge.prepare_workflow` でも、最終レビューを有効にすると準備完了コメントの投稿前に PR の状態と CI を確認します。ワークフロー自体に待機処理がなくても、CI が未完了または失敗していれば投稿を止めます。CI 対象なしと判定した場合や `merge.ci: skip` を明示した場合は CI 通過を求めません。
+
+準備完了コメントの投稿前に最終レビューを行うのは `until: prepare` のみです。`until: merge` では `merge_pr` の実行前に最終レビューを行います。マージ成功の報告など `comment_pr` の投稿自体は対象外です。
+
+`until: prepare` で準備完了コメントとみなすのは `comment_pr` が成功したときに `next: COMPLETE` に進むものと、子ワークフローが `return: prepared` を返すものです。単独の `comment_pr` で `when` 規則が否決時に `ABORT` を選ぶ場合は否決理由をそのまま投稿します。複数の効果を持つステップや `when` 以外の条件、対話時専用の規則があるステップでは、準備完了の規則があればすべての `comment_pr` が最終レビューの対象です。否決理由を必ず投稿したい場合は準備完了の規則を持たない別のステップに分けてください。
+
+PR の状態を再確認するときは、実行中のワークフローで `rerun_from` または `recheck_caccia_from` を指定して取得した最後の `pr_status` を再開時も含めて使います。独自の準備ワークフローでは投稿時点の判定を使い、同じ head の CI が投稿後に再実行されても、それだけで準備タスクの成功を取り消しません。準備済み head の保存と Slack への準備完了通知は組み込みの `merge-prepare` に限ります。
+
+投稿後に PR の対象変更などで準備完了を確認できなくなった場合は、同じ PR に訂正の投稿を試みます。処理の中断や投稿失敗で訂正が届かないことがあります。再起動後の自動再送はありません。
+
+既定の指示は `review-merge-quality` です。省略時と `instruction: review-merge-quality` の指定時は、プロジェクト、グローバルの順で同名の指示を探し、見つからなければ TAKT の既定の指示を使います。その他のファセット名は、プロジェクト、グローバル、組み込みの順で探します。`persona` と `instruction` は各1件、`policy` と `knowledge` はリストで指定します。モデルは `runtime.yaml` の `provider.targets.internal_agents.manager-final-review` にプロファイルを割り当てて選択します。省略時は通常の既定モデルを使います。隔離された構造化出力に対応するプロバイダーが必要です。
 
 ## ゴール PR の push 認証
 
@@ -973,14 +1073,16 @@ export TAKT_CURSOR_API_KEY=...
 # GitHub Copilot CLI 用
 export TAKT_COPILOT_GITHUB_TOKEN=ghp_...
 
-# Kiro CLI 用（TAKT_KIRO_API_KEY と kiro_api_key が未設定の場合は KIRO_API_KEY も使用）
+# Kiro CLI 用（Kiro の優先順位は下記を参照）
 export TAKT_KIRO_API_KEY=...
 ```
 
-### 設定ファイル
+### 秘密ファイル
+
+認証情報はプロジェクトの `.takt/credentials.yaml` またはグローバルの `~/.takt/credentials.yaml` に置きます。空のひな形には `.takt/credentials.sample.yaml` を使います。値を入れたファイルは Git に含めないでください。
 
 ```yaml
-# ~/.takt/config.yaml
+# ~/.takt/credentials.yaml
 anthropic_api_key: sk-ant-...  # Claude 用
 openai_api_key: sk-...         # Codex 用
 opencode_api_key: ...          # OpenCode 用
@@ -991,7 +1093,7 @@ kiro_api_key: ...              # Kiro CLI 用
 
 ### 優先順位
 
-環境変数は `config.yaml` の設定よりも優先されます。
+環境変数、プロジェクトの秘密ファイル、グローバルの秘密ファイルの順に読み込みます。この版は `config.yaml` と `runtime.yaml` にある従来の値も読み込み、警告で移行先を示します。次の版では両ファイルの平文の秘密をエラーとして扱います。
 
 | Provider | 環境変数 | 設定キー |
 |----------|---------|---------|
@@ -1002,19 +1104,18 @@ kiro_api_key: ...              # Kiro CLI 用
 | DeepSeek Harness | 公式store `$DSH_HOME/.credentials.yaml`（既定 `~/.dsh/.credentials.yaml`）または `DEEPSEEK_API_KEY`（任意で `DEEPSEEK_BASE_URL`） | - |
 | Cursor Agent | `TAKT_CURSOR_API_KEY` | `cursor_api_key` |
 | GitHub Copilot CLI | `TAKT_COPILOT_GITHUB_TOKEN` | `copilot_github_token` |
-| Kiro CLI | `TAKT_KIRO_API_KEY`（`KIRO_API_KEY` フォールバック） | `kiro_api_key` |
+| Kiro CLI | `TAKT_KIRO_API_KEY`、`KIRO_API_KEY`（下記参照） | `kiro_api_key` |
 | Devin CLI | `devin auth login` のクレデンシャルストア | - |
+
+いずれかの `credentials.yaml` に Kiro のキーがある場合は `TAKT_KIRO_API_KEY`、`KIRO_API_KEY`、プロジェクトの秘密ファイル、グローバルの秘密ファイルの順で選びます。どちらの秘密ファイルにも Kiro のキーがない場合は `TAKT_KIRO_API_KEY`、`config.yaml` の従来の `kiro_api_key`、`KIRO_API_KEY` の順です。
 
 ### セキュリティ
 
-- `config.yaml` に API キーを記載する場合、このファイルを Git にコミットしないよう注意してください。
-- 環境変数の使用を検討してください。
-- 必要に応じて `~/.takt/config.yaml` をグローバル `.gitignore` に追加してください。
 - Cursor provider は `cursor-agent login` が済んでいれば API キーなしでも動作できます。
 - 認証情報を設定すれば、対応する CLI ツール（Claude SDK、Codex、Pi）のインストールは不要です。TAKT が対応する API を直接呼び出します。DeepSeek Harness は固定済み TypeScript SDK/runtime を使い、glibc `>= 2.28` の Linux x64/arm64、macOS arm64 `>= 14.0`、Windows x64 に対応します。
 - DeepSeek credential は公式 runtime に渡します。TAKT は保存済み credential 値を読みません。
 - Copilot provider は `copilot` CLI のインストールが必要です。GitHub トークンは認証に使用されます。
-- Kiro provider は `kiro-cli` CLI のインストールが必要です。`TAKT_KIRO_API_KEY` / `kiro_api_key` は子プロセスの `KIRO_API_KEY` として渡されます。どちらも未設定の場合は公式の `KIRO_API_KEY` 環境変数を使用します。
+- Kiro provider には `kiro-cli` のインストールが必要です。TAKT は選択したキーを子プロセスの `KIRO_API_KEY` として渡します。
 - Devin provider は `devin` CLI のインストールと `devin auth login` による認証が必要です。TAKT は子プロセスにクレデンシャルを渡しませんが、例外として `WINDSURF_API_KEY` が設定されている場合はその値を子プロセスの環境へ引き継ぎます。
 
 ### CLI パス上書き
@@ -1172,6 +1273,8 @@ v2 で MCP server を使う場合、TAKT は許可した tool の登録を最大
 1. `~/.takt/runtime.yaml`
 2. `<project>/.takt/runtime.yaml`
 
+`manager.prompt.event.step-end` で各ステップ完了時の判定指示を差し替えられます。設定例は [Manager による各 step の確認](#manager-による各-step-の確認)を参照してください。
+
 companion reviewer は既定で無効です。有効化する場合はトップレベルの
 `companion.enabled` を設定します。
 
@@ -1281,6 +1384,8 @@ provider:
         profile: router
       review-completion-judge:
         profile: router
+      manager-final-review:
+        profile: router
 
   auto_routing:
     strategy: balanced
@@ -1350,7 +1455,7 @@ global と project のレイヤーで `assignments` が定義されている場�
 `provider.assignments` から名前を選びます。`provider.directories` の一致より CLI 指定が優先します。
 assignment は合成直後のトップレベルへ1回だけ適用します。`defaults` を省略するとトップレベルの profile または ladder を継承し、
 `targets` を省略するとトップレベルの値を継承します。`targets` を指定すると map 全体を置き換えます。
-`profiles`、`auto_routing`、`mcp`、`companion`、`loop_analysis` は共通のままです。
+`profiles`、`auto_routing`、`mcp`、`companion`、`loop_analysis`、`manager` は共通のままです。
 既存の `--provider`、`--model`、`--auto-strategy` override は選択後の設定より優先します。
 
 共有する `.takt/runtime.yaml` に profile とコスト重視・品質重視のプリセットを定義します。
@@ -1457,7 +1562,7 @@ defaults
   < steps
 ```
 
-内部 agent（`selector`、`assistant`、`loop-judge`、`review-completion-judge`）は独立した解決順序を使います。`selector` は動的な作業選択、`assistant` は対話セッション、`loop-judge` は loop monitor の判定、`review-completion-judge` は opt-in した reviewer に再確認が必要かの判定を担当します。各 agent の設定は省略でき、未指定なら通常の既定解決を使います。廃止した `manager-permission-judge` は読み飛ばします。
+内部 agent（`selector`、`assistant`、`loop-judge`、`review-completion-judge`、`manager-final-review`）は独立した解決順序を使います。`selector` は動的な作業選択、`assistant` は対話セッション、`loop-judge` は loop monitor の判定、`review-completion-judge` は opt-in した reviewer に再確認が必要かの判定を担当します。各 agent の設定は省略でき、未指定なら通常の既定解決を使います。廃止した `manager-permission-judge` は読み飛ばします。
 
 ```text
 defaults
@@ -1502,6 +1607,18 @@ the following legacy settings:
 初回起動時、TAKT は `~/.takt/runtime.yaml` を atomic に生成し、既存ファイルは上書きしません。project 側の `.takt/runtime.yaml` は自動生成されません。新規環境では選択された provider/model を `provider.profiles.default` と `provider.defaults.profile: default` として書き込みます。legacy provider 設定が既に存在する環境には inactive な `version: 1` ファイルだけを生成し、移行するまで動作は変わりません。
 
 ## `runtime.yaml` の Runtime MCP 設定
+
+`runtime.yaml` の認証欄には `Bearer ${MCP_TOKEN}` のような参照を書きます。値は環境変数 `MCP_TOKEN` または秘密ファイルの `mcp.servers.<server>.MCP_TOKEN` に置きます。`<server>` は `runtime.yaml` のサーバー名です。
+
+OpenCode のリモート MCP 認証ヘッダーのうち1つでも `credentials.yaml` に解決される場合、同じサーバーの全ヘッダーが中継を通ります。たとえば `Authorization` が認証ファイル由来で `X-Provider-Key` が環境変数由来なら、両方を中継します。TAKT は認証値を保持し、許可された MCP リクエストをループバック中継で設定済みの宛先へ送ります。宛先がループバックの場合は HTTP も使用できます。それ以外は HTTPS が必須です。中継専用の認可情報は起動時にプラグインへ渡し、ファイルの値は OpenCode の起動設定やツールのシェル環境に入りません。シェルだけを許可した呼び出しには中継を割り当てません。Streamable HTTP の SSE 応答を中継できます。リダイレクトと自動 OAuth は無効です。
+
+保護付き起動の制限は、呼び出しで認可された中継先がある場合に適用します。環境変数だけで認証するサーバーは、同じ割り当てに未許可のファイル認証サーバーがあっても直接接続できます。
+
+この中継は OpenCode 2.0.18 と 2.2.5 に対応します。TAKT は `OPENCODE_CONFIG_DIR` の `opencode.json` と `opencode.jsonc` を検査してから OpenCode に渡します。プロバイダー設定や既存の MCP 定義も利用できます。ディレクトリの相対パスは OpenCode の起動時の作業ディレクトリを基準に解決し、設定内の相対ファイル参照は元の設定ディレクトリを基準に解決します。`model` は `provider/model` 形式の文字列か、`providerID` と `model` を持つオブジェクトで指定できます。TAKT にモデルの明示指定がある場合はそちらを優先します。`runtime.yaml` と設定ディレクトリのどちらで定義したローカル MCP にも、OpenCode サーバーのパスワードと中継の起動フラグは空の値で渡します。
+
+設定ディレクトリ内の MCP が認可済みの中継対象と同名の場合、`runtime.yaml` の定義が優先されます。中継はファイル由来の認証ヘッダーを `runtime.yaml` で設定した HTTP(S) 宛先だけに送ります。
+
+OpenCode と同じプロセスで動くプラグイン、ツール拡張、外部プロバイダーパッケージがある場合は起動前に拒否します。保護付き起動ではプロジェクトの OpenCode 設定を読み飛ばします。`OPENCODE_CONFIG`、`OPENCODE_CLI_CONFIG_CONTENT`、グローバルの OpenCode 設定や拡張、保存済みの外部連携がある場合も起動前に拒否します。保存データを検査できない場合や旧認証ファイルからの移行が未確認の場合も拒否します。中継は明示的な `type: sse`、ユーザー情報やフラグメントを含む URL、不正または重複するヘッダー、`Content-Length` や `Accept` など要求側が設定する予約ヘッダーを拒否します。
 
 `runtime.yaml` の `mcp` セクションは MCP server の定義と agent への割り当てを管理します。`provider` と同じトップレベルに置き、`provider` セクションなしでも単独で有効化できます。その場合は従来の `config.yaml` で provider/model を解決し、MCP server を注入します。
 
@@ -1626,15 +1743,15 @@ mcp:
 | Provider / 実行経路 | runtime ヘッダ参照への対応 |
 |---|---|
 | Codex（MCP 専用実行を含む。CLI 0.162.1 で確認） | 対応。`Authorization: "Bearer ${env:X}"` は `bearer_token_env_var`、値全体が `${env:X}` のヘッダは `env_http_headers` へ変換 |
-| OpenCode v2（CLI 2.0.18 で確認） | 対応。`OPENCODE_CONFIG_CONTENT` 内の `{env:X}` へ変換。前後の文字列も利用可能 |
+| OpenCode v2 | 認証ヘッダーが環境変数だけから解決されるサーバーは `OPENCODE_CONFIG_CONTENT` 内で `{env:X}` に変換し、直接接続。認可されたサーバーにファイル由来の認証ヘッダーが1つでもあれば、そのサーバーの全ヘッダーを中継し、保護付き起動の制限を適用 |
 | Claude SDK / Headless / Terminal | TAKT のインライン・ファイル・terminal 経路は未確認のため対象サーバを除外 |
 | Cursor / Copilot / その他の provider | 未確認のため対象サーバを除外 |
 
 Codex では `Token ${env:X}` のような別の前置文字列や、1 つのヘッダ内の複数参照を表現できません。TAKT は provider 名・サーバ名・理由を含む警告を出し、その実行ではサーバ全体を除外します。未確認の provider にも同じ規則を適用します。他のサーバと後続の workflow step は継続します。平文へのフォールバックは行いません。従来の展開が必要な場合は利用者が `${NAME}` を明示してください。未定義変数は非対応 provider でも除外警告や provider 起動より前にエラーになります。空文字列でも定義済みなら受理します。URL と stdio のフィールドに `${env:NAME}` の意味は追加しません。`${NAME}` の展開結果も provider 参照として再解釈しません。
 
-Codex では参照変数を AI のツールシェルから `shell_environment_policy.filters` で自動除外し、通常の PATH 設定と合成します。PATH 自身が参照対象ならシェル設定へ値を転記しません。通常実行と MCP 専用実行の両方に適用します。他の provider には TAKT が提供する同等のシェル除外がなく、OpenCode のシェルツールには参照変数が継承されます。
+Codex では参照変数を AI のツールシェルから `shell_environment_policy.filters` で自動除外し、通常の PATH 設定と合成します。PATH 自身が参照対象ならシェル設定へ値を転記しません。通常実行と MCP 専用実行の両方に適用します。他の provider には TAKT が提供する同等のシェル除外がなく、環境変数だけで直接接続する OpenCode では、シェルツールに参照変数が継承される場合があります。
 
-`${NAME}` を使う場合の起動素材への露出先は、Codex と Claude SDK では argv、Claude Headless/Terminal・Cursor・Copilot では一時ファイル、OpenCode では `OPENCODE_CONFIG_CONTENT` の JSON です。`${env:NAME}` は上表の対応経路でこれらへの転記を防ぎますが、provider 自身のプロセス環境から値を削除する機能ではありません。
+`${NAME}` を使う場合の起動素材への露出先は、Codex と Claude SDK では argv、Claude Headless/Terminal・Cursor・Copilot では一時ファイル、環境変数だけで直接接続する OpenCode では `OPENCODE_CONFIG_CONTENT` の JSON です。`${env:NAME}` は上表の対応経路でこれらへの転記を防ぎますが、provider 自身のプロセス環境から値を削除する機能ではありません。
 
 ### provider 別 transport 対応
 
@@ -1951,11 +2068,11 @@ Git source の動作も引き続き利用できます。平文の `http://` と 
 
 DeepSeek SDK はファイル操作、検索、shell、subagent などのツールを使います。SDK の workspace-write は書き込みを制限しますが、secret file の読み取りを隔離しません。信頼する workspace で実行してください。TAKT は SDK の session ファイルへの永続化と session log の API 送信を無効にしています。
 
-DeepSeek SDK は permission mode/callback、`bypassPermissions`、明示的な allowed-tools list、空でない MCP server map、`maxTurns`、structured output、image attachment に対応していません。これらを必要とする step は実行前にエラーになります。読み取り専用のツールを使う report phase と、ツールを使わない status phase も実行できません。対応する制約を提供する別の provider を選んでください。
+DeepSeek SDK 自体には permission mode/callback はありません。TAKT は `readonly`/`edit`/`full` の permission mode（および `bypassPermissions`）を SDK の permission preset `read-only`/`workspace-write`/`danger-full-access` に step ごとに割り当てます。異なる権限レベルは process/session を共有しません。`danger-full-access` は `full` または `bypassPermissions` が明示されたときだけ使います。non-interactive な実行は approval を待たず、sandbox の外の操作は拒否されます。`allowedTools` と読み取り専用のファイル参照は SDK が強制できないため、黙って無視せず解決方法を示すエラーになります。`maxTurns` は SDK に turn 上限がないため引き継ぎません。前の step と system prompt が異なる step は古い runtime を再利用せず、新しいセッションで実行します。report phase と status phase は、process 作成時に phase の prompt が設定されるため、新しい読み取り専用セッションで実行します。structured output と image attachment は引き続き未対応です。
 
 以前の Python/uv 版から移行する場合は、`runtime_mode` と Python/uv 専用 option、および `TAKT_PROVIDER_OPTIONS_DEEPSEEK_HARNESS_RUNTIME_MODE` と `TAKT_PROVIDER_OPTIONS_DEEPSEEK_HARNESS_PYTHON_PATH` を設定から除いてください。現在の導入コマンドは `takt install deepseek-harness` です。旧 `venv/`、`pyproject.toml`、`uv.lock` を手動で整理する場合は、すべての TAKT/DeepSeek process を停止し、必要なデータをバックアップしてから旧環境のファイルであることを確認してください。`$DSH_HOME` の credential store と現在の `deepseek-harness/sdk`、`state/`、`dsh-home/`、`install.lock` は保持します。
 
-別の TAKT process が同じ管理ディレクトリの runtime を使用中なら、その終了を待つか別の `TAKT_CONFIG_DIR` を使います。異常終了後に起動が拒否される場合は、旧 runtime・supervisor・tool process がすべて終了したことを確認してください。その後に限り `deepseek-harness/state/` の `.runtime-state-lock` と `cleanup-blocked` を手動で整理できます。
+別の TAKT process が同じ管理ディレクトリの runtime を使用中なら、その終了を待つか別の `TAKT_CONFIG_DIR` を使います。持ち主の process が終了した `.runtime-state-lock` は自動で回収されます。cleanup barrier は、記録されたすべての runtime の終了が確認できた時点で自動的に解除されます。記録された runtime が生きている可能性がある間や、状態を判定できない間は fail-closed のまま残ります。retained lock、旧形式の 1 行ロック、回収用 claim は fail-closed のまま残ります。異常終了後に起動が拒否される場合は、旧 runtime・supervisor・tool process と、同じ state directory を使う他のすべての TAKT process が終了したことを確認し、手動整理が終わるまで再起動しないでください。その後に限り `deepseek-harness/state/` の `.runtime-state-lock`、`.runtime-state-lock.reclaim`（存在する場合）、`cleanup-blocked` を手動で整理できます。
 
 #### ネットワークアクセス (`network_access`)
 
@@ -2403,7 +2520,13 @@ merge:
 
 3分の起点はTAKTが検証済みのheadを初めて観測した時刻です。元プロジェクトの `.takt/pr-ci-observations/` に保存し、head変更時に取り直します。GitLabではマージ不能を観測した場合も継続期間を取り直します。実際のpushより後に観測を始めるため、待機が3分より長くなることがあります。観測の間に同じSHAへ再pushされ、head変更も観測できなかった場合は起点を正確に復元できません。
 
-Actionsの不在確認には既存のActions状態取得や再実行と同じ `gh` の認証を使います。検証済みの空応答だけを不在の根拠にします。権限不足、ネットワーク障害、不正応答、観測記録の異常では追加権限を要求せずにCIの結果待ちを続けます。このような環境ではCIのないリポジトリでも既定の待機上限で時間切れになることがあります。チェックがある場合の完了・成功判定は従来どおりです。`wait` では0件でもCI完了を待ちます。明示的な `skip` では実行中・失敗済みのチェックがあっても待機とCI修復を省きます。head一致、レビュー、競合、準備済みPRの制約は維持します。コメントと仕上げ完了通知ではCI通過、CI対象なし、明示skipを区別し、実際の `ci.finished` と `ci.passed` を書き換えません。待機間隔15秒と上限120回は変わりません。
+GitHubではチェックにジョブが表示される前にActionsの実行が始まることがあります。TAKTは同じheadとブランチの `pull_request`、`push`、`workflow_dispatch` の実行も `gh` で確認します。実行中のものがあれば引き続き待ち、失敗したものがあればCI失敗として扱います。スキップ済みのチェックしか見えない場合は初回観測から3分間、ほかのCIの登録を待ちます。
+
+Actionsの実行を確認できない場合はCI対象なしと判定しません。通信障害や不正な応答が続くと待機上限に達することがあります。外部CIの結果だけが見えていてActionsの読み取り権限がない場合は外部CIの結果を使います。
+
+daemonの組み込みworkerはゴールのPRを仕上げるとき、CIのポーリング中にworkerとプロジェクトの実行枠をほかのタスクへ譲ります。枠を取り直すと同じタスクでPRの最新状態を確認して処理を続けます。待機中もタスクは実行中のままで停止できます。プロセスが異常終了した場合は明示的に再試行してください。
+
+`wait` では0件でもCI完了を待ちます。明示的な `skip` では実行中・失敗済みのチェックがあっても待機とCI修復を省きます。head一致、レビュー、競合、準備済みPRの制約は維持します。コメントと仕上げ完了通知ではCI通過、CI対象なし、明示skipを区別し、実際の `ci.finished` と `ci.passed` を書き換えません。待機間隔15秒と上限120回は変わりません。
 
 project と global に `merge` を保存できます。project のブロックが global 全体に優先し、省略項目は既定値になります。
 

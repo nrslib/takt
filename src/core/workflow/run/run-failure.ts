@@ -18,6 +18,14 @@ interface RunFailureInput {
   readonly error: string;
   readonly failureCategory?: AgentFailureCategory;
   readonly machineCheckEvidence?: MachineCheckEvidence;
+  readonly freshRetryFailed?: true;
+}
+
+// A workflow call carries the marker without adding a field to serialized failures.
+export const freshRetryFailureMarker = Symbol('freshRetryFailure');
+
+export function isFreshRetryFailure(failure: WorkflowStepFailureSummary): boolean {
+  return failure[freshRetryFailureMarker] === true;
 }
 
 export function createRunFailure(input: RunFailureInput): WorkflowStepFailureSummary {
@@ -31,6 +39,7 @@ export function createRunFailure(input: RunFailureInput): WorkflowStepFailureSum
     step: input.step,
     reason: sanitizeAndBound(input.reason),
     error: sanitizeAndBound(input.error),
+    ...(input.freshRetryFailed === true ? { [freshRetryFailureMarker]: true } : {}),
     ...(input.failureCategory === undefined ? {} : { failureCategory: input.failureCategory }),
     ...(input.machineCheckEvidence === undefined
       ? {}

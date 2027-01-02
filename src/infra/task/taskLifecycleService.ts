@@ -2,7 +2,8 @@ import { TaskRecordSchema, type TaskFileData, type TaskRecord, type TaskFailure 
 import type { TaskInfo, TaskResult, TaskState } from './types.js';
 import { resolveTaskContent, toTaskInfo, toTaskState } from './mapper.js';
 import { cleanupTaskSpecDirectory, prepareTaskSpecDirectory, type PreparedTaskSpecDirectory } from './enqueueService.js';
-import { TaskStore } from './store.js';
+import { TaskStore, type LockedTaskStore } from './store.js';
+import { goalPreparationHistory } from './goalPreparation.js';
 import { firstLine, nowIso } from './naming.js';
 import { slugify } from '../../shared/utils/slug.js';
 import { isProcessAlive, isStaleRunningTask } from './process.js';
@@ -20,9 +21,11 @@ import { getErrorMessage } from '../../shared/utils/error.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
 import { parseGitHubPullRequestTarget } from '../github/pull-request-target.js';
 import type { Goal } from '../goals/schema.js';
+import type { MeasureSaveWrite } from '../daemon/lock.js';
 import { GoalStore } from '../goals/store.js';
 import { isGoalPaused } from '../goals/state.js';
-import { withGoalExecutionLock } from '../goals/execution-lock.js';
+import { withGoalExecutionLock, withGoalExecutionLockAsync } from '../goals/execution-lock.js';
+import { reportDaemonError } from '../daemon/diagnostics.js';
 import type { MergeMethod } from '../../core/models/config-types.js';
 import type { PrExecutionContext } from '../../core/workflow/system/pr-execution-context.js';
 import { getSelfTaskProcessIdentity, getTaskProcessIdentity } from './taskProcessIdentity.js';
@@ -38,6 +41,15 @@ export interface PrMergeTaskInput {
   threatCheckMaxDiffBytes: number;
   concurrency?: number;
 }
+
+export type NewTaskOptions = Omit<TaskFileData, 'task'> & {
+  content_file?: string;
+  task_dir?: string;
+  worktree_path?: string;
+  slug?: string;
+  summary?: string;
+  deduplicateActiveTargets?: boolean;
+};
 
 export class TaskClaimLockAcquisitionError extends Error {}
 
@@ -57,14 +69,16 @@ export class TaskLifecycleService {
     private readonly store: TaskStore,
     private readonly onWarning?: (warning: string) => void,
     private readonly goalTasksOnly?: boolean,
+    private readonly isWaitingForCi?: (task: TaskRecord) => boolean,
   ) {}
 
   startPrMergeTask(input: PrMergeTaskInput & { parentTaskName?: string }): TaskInfo {
-    return this.createPrMergeTask(input, 'running');
+    return this.createPrMergeTask(this.store, input, 'running');
   }
 
-  enqueuePrMergeTask(input: PrMergeTaskInput & { goalId: string }): TaskInfo {
-    return withGoalExecutionLock(this.projectDir, () => {
+  enqueuePrMergeTask(input: PrMergeTaskInput & { goalId: string }, signal?: AbortSignal,
+    measureWrite?: MeasureSaveWrite): Promise<TaskInfo> {
+    return this.store.save(signal, (tasks) => {
       const goal = new GoalStore(this.projectDir).getSync(input.goalId);
       if (isGoalPaused(goal) || goal.executionStatus === 'aborted' || goal.status !== 'awaiting_merge'
         || goal.pullRequest?.number !== input.prNumber || input.prUrl === undefined
@@ -72,12 +86,16 @@ export class TaskLifecycleService {
         || goal.branch !== input.headBranch || goal.integrationBranch !== input.baseBranch) {
         throw new Error('Goal is no longer available for this PR merge task');
       }
-      return this.createPrMergeTask(input, 'pending', goal);
-    });
+      return this.createPrMergeTask(tasks, input, 'pending', goal, measureWrite);
+    }, (attempt, apply) => withGoalExecutionLockAsync(this.projectDir, apply, {
+      signal: attempt.signal, reportCommittedReleaseFailure: reportDaemonError,
+    }));
   }
 
   private createPrMergeTask(
-    input: PrMergeTaskInput & { parentTaskName?: string; goalId?: string }, status: 'pending' | 'running', goal?: Goal,
+    store: LockedTaskStore, input: PrMergeTaskInput & { parentTaskName?: string; goalId?: string },
+    status: 'pending' | 'running', goal?: Goal,
+    measureWrite?: MeasureSaveWrite,
   ): TaskInfo {
     const content = [
       `Evaluate pull request #${input.prNumber} using this workflow. Review the cumulative PR diff and record the outcome on the PR.`,
@@ -86,12 +104,13 @@ export class TaskLifecycleService {
         ...(goal.outOfScope.length === 0 ? [] : [
           `Out of scope:\n${formatGoalList(goal.outOfScope)}`,
         ]),
+        `Compatibility:\n${formatGoalList([goal.compatibility ?? 'Unconfirmed'])}`,
         `Constraints:\n${formatGoalList(goal.constraints)}`,
         `Acceptance criteria:\n${formatGoalList(goal.acceptanceCriteria)}`,
       ]),
     ].join('\n\n');
     const ownerStartTime = getSelfTaskProcessIdentity()?.startTime ?? null;
-    const state = this.store.update((current) => {
+    const state = store.update((current) => {
       const parent = input.parentTaskName === undefined ? undefined
         : current.tasks.find((task) => task.name === input.parentTaskName);
       if (input.parentTaskName !== undefined && (parent?.status !== 'running'
@@ -102,6 +121,10 @@ export class TaskLifecycleService {
         throw new Error(`Linked merge parent task is no longer running on ${input.headBranch}`);
       }
       const slug = `merge-pr-${input.prNumber}`;
+      // Preserve the verified link even if the previous preparation task is later deleted.
+      const submission = goal?.completion?.goalSha;
+      const inherited = goal !== undefined && submission !== undefined && input.headSha !== submission
+        && goalPreparationHistory(goal, current.tasks).heads.has(input.headSha);
       const record = TaskRecordSchema.parse({
         name: generateTaskName(slug, current.tasks.map((task) => task.name)),
         slug, summary: `Merge PR #${input.prNumber}`, content,
@@ -120,6 +143,7 @@ export class TaskLifecycleService {
         merge_concurrency: input.concurrency,
         merge_head_repository_url: input.headRepositoryUrl,
         merge_head_repository_push_urls: input.headRepositoryPushUrls,
+        ...(inherited ? { merge_submission_sha: submission } : {}),
         merge_initial_head_sha: input.headSha,
         merge_clone_prepared: false,
         auto_pr: false, should_publish_branch_to_origin: false,
@@ -129,11 +153,11 @@ export class TaskLifecycleService {
       );
       if (conflict) throw conflict;
       return { tasks: [...current.tasks, record] };
-    });
+    }, { measureWrite });
     return toTaskInfo(this.projectDir, this.tasksFile, state.tasks[state.tasks.length - 1]!);
   }
 
-  recordPrMergeClonePrepared(taskName: string, executionId?: string): void {
+  recordPrMergeClonePrepared(taskName: string, executionId?: string, initialHeadSha?: string): void {
     this.store.update((current) => {
       const index = current.tasks.findIndex((task) => task.name === taskName);
       const task = current.tasks[index];
@@ -142,7 +166,9 @@ export class TaskLifecycleService {
         throw new Error(`Running PR merge task not found: ${taskName}`);
       }
       const tasks = [...current.tasks];
-      tasks[index] = { ...task, merge_clone_prepared: true };
+      tasks[index] = { ...task, merge_clone_prepared: true,
+        ...(task.goal_id !== undefined && initialHeadSha !== undefined && initialHeadSha !== task.merge_initial_head_sha
+          ? { merge_clone_head_sha: initialHeadSha } : {}) };
       return { tasks };
     });
   }
@@ -156,7 +182,11 @@ export class TaskLifecycleService {
         throw new Error(`Running PR merge task not found: ${taskName}`);
       }
       const tasks = [...current.tasks];
-      tasks[index] = { ...task, merge_known_remote_head_sha: headSha };
+      // A later push replaces the known remote head, but the synchronized heads remain part of the clone.
+      const rememberHead = task.goal_id !== undefined && headSha !== (task.merge_clone_head_sha ?? task.merge_initial_head_sha)
+        && !task.merge_retry_heads?.includes(headSha);
+      tasks[index] = { ...task, merge_known_remote_head_sha: headSha,
+        ...(rememberHead ? { merge_retry_heads: [...(task.merge_retry_heads ?? []), headSha] } : {}) };
       return { tasks };
     });
   }
@@ -198,19 +228,17 @@ export class TaskLifecycleService {
     });
   }
 
-  addTask(
-    content: string,
-    options?: Omit<TaskFileData, 'task'> & {
-      content_file?: string;
-      task_dir?: string;
-      worktree_path?: string;
-      slug?: string;
-      summary?: string;
-      deduplicateActiveTargets?: boolean;
-    },
-  ): TaskInfo {
+  addTask(content: string, options?: NewTaskOptions): TaskInfo {
+    return this.addTaskToStore(this.store, content, options);
+  }
+
+  addTaskForSave(content: string, options: NewTaskOptions, signal: AbortSignal | undefined): Promise<TaskInfo> {
+    return this.store.save(signal, (tasks) => this.addTaskToStore(tasks, content, options));
+  }
+
+  private addTaskToStore(store: LockedTaskStore, content: string, options?: NewTaskOptions): TaskInfo {
     const { deduplicateActiveTargets, ...recordOptions } = options ?? {};
-    const state = this.store.update((current) => {
+    const state = store.update((current) => {
       const slug = options?.slug ?? slugify(firstLine(content));
       const name = generateTaskName(slug, current.tasks.map((task) => task.name));
       const contentValue = options?.task_dir ? undefined : content;
@@ -312,7 +340,8 @@ export class TaskLifecycleService {
     const saved = withGoalExecutionLock(this.projectDir, () => this.store.update((current) => {
       const concurrency = selection?.resolveConcurrency?.();
       if (concurrency !== undefined && current.tasks.filter((task) =>
-        task.status === 'running' && (this.goalTasksOnly !== true || task.goal_id !== undefined)).length >= concurrency) return undefined;
+        task.status === 'running' && (this.goalTasksOnly !== true || task.goal_id !== undefined)
+        && !this.isWaitingForCi?.(task)).length >= concurrency) return undefined;
       let remaining = count;
       const goalStore = new GoalStore(this.projectDir);
       const blockedByGoal = new Map<string, boolean>();
@@ -626,6 +655,7 @@ export class TaskLifecycleService {
     const task = this.store.read().tasks.find((candidate) => candidate.name === taskName);
     assertTaskExecutionCurrent(task, executionId);
     if (task?.remote_assignment !== undefined) throw new TaskExecutionSupersededError(executionId);
+    if (task) assertTaskStopHandled(task);
   }
 
   updateRunningTaskExecution(

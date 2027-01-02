@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { unlinkSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   ensurePrivateDirectory,
   PrivateArtifactContentWriteFailedError,
@@ -24,6 +25,8 @@ export class PrivateFileLockAcquisitionError extends Error {
 export interface PrivateFileExclusiveAsyncOptions {
   timeoutMs?: number;
   onWait?: () => void;
+  signal?: AbortSignal;
+  reportCommittedReleaseFailure?: (error: unknown) => void;
 }
 
 interface LockHolder {
@@ -154,13 +157,14 @@ function assertLockDeadline(lockPath: string, deadline: number): void {
   }
 }
 
-function acquirePrivateFileLock(lockPath: string): AcquiredPrivateFileLock {
+function acquirePrivateFileLock(lockPath: string, onWait?: () => void): AcquiredPrivateFileLock {
   ensurePrivateDirectory(dirname(lockPath));
   const deadline = Date.now() + LOCK_TIMEOUT_MS;
   while (true) {
     const acquired = tryAcquirePrivateFileLock(lockPath);
     if (acquired !== undefined) return acquired;
     assertLockDeadline(lockPath, deadline);
+    onWait?.();
     waitForLock();
   }
 }
@@ -172,21 +176,28 @@ export async function runPrivateFileExclusiveAsync<Result>(
   options: PrivateFileExclusiveAsyncOptions = {},
 ): Promise<Result> {
   ensurePrivateDirectory(dirname(lockPath));
-  const deadline = Date.now() + (options.timeoutMs ?? LOCK_TIMEOUT_MS);
+  const deadline = Date.now() + (options.timeoutMs ?? (options.signal === undefined ? LOCK_TIMEOUT_MS : Infinity));
   while (true) {
+    options.signal?.throwIfAborted();
     const acquired = tryAcquirePrivateFileLock(lockPath);
-    if (acquired !== undefined) return runWithAcquiredLockAsync(lockPath, acquired, action);
+    if (acquired !== undefined) return runWithAcquiredLockAsync(lockPath, acquired, action, options.reportCommittedReleaseFailure);
     assertLockDeadline(lockPath, deadline);
     options.onWait?.();
-    await new Promise<void>((resolve) => setTimeout(resolve, LOCK_RETRY_DELAY_MS));
+    if (options.signal === undefined) {
+      await new Promise<void>((resolve) => setTimeout(resolve, LOCK_RETRY_DELAY_MS));
+    } else {
+      try { await delay(LOCK_RETRY_DELAY_MS, undefined, { signal: options.signal }); }
+      catch (error) { options.signal.throwIfAborted(); throw error; }
+    }
   }
 }
 
 export function runPrivateFileExclusive<Result>(
   lockPath: string,
   action: () => Result,
+  onWait?: () => void,
 ): Result {
-  const acquired = acquirePrivateFileLock(lockPath);
+  const acquired = acquirePrivateFileLock(lockPath, onWait);
   return runWithAcquiredLock(lockPath, acquired, action);
 }
 
@@ -249,17 +260,27 @@ async function runWithAcquiredLockAsync<Result>(
   lockPath: string,
   acquired: AcquiredPrivateFileLock,
   action: () => Result | PromiseLike<Result>,
+  reportCommittedReleaseFailure: PrivateFileExclusiveAsyncOptions['reportCommittedReleaseFailure'],
 ): Promise<Result> {
   let result!: Result;
   let actionFailed = false;
   let actionError: unknown;
   try {
-    result = await action();
+    const value = action();
+    // A synchronous lock user in this process cannot wait for a pending microtask to release the lock.
+    result = typeof (value as PromiseLike<Result> | undefined)?.then === 'function' ? await value : value as Result;
   } catch (error) {
     actionFailed = true;
     actionError = error;
   }
   const releaseError = releasePrivateFileLock(lockPath, acquired);
+  if (!actionFailed && releaseError !== undefined && reportCommittedReleaseFailure !== undefined) {
+    const failure = releaseError instanceof Error && (releaseError as NodeJS.ErrnoException).code === 'EIO'
+      ? releasePrivateFileLock(lockPath, acquired)
+      : releaseError;
+    if (failure !== undefined) reportCommittedReleaseFailure(failure);
+    return result;
+  }
   combineLockActionErrors(lockPath, actionFailed, actionError, releaseError);
   return result;
 }

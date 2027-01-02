@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   approveTaktGoalProposal,
@@ -6,6 +7,7 @@ import {
   listTaktGoalProposals,
   rejectTaktGoalProposal,
 } from '../features/mcp/goalProposalOperations.js';
+import { getGoalProposalInputSchema, listGoalProposalsInputSchema } from '../features/mcp/schemas.js';
 import type { ConversationCommand, PortOutput } from '../features/manager/conversationPort.js';
 import { conversationId } from '../infra/conversations/identity.js';
 import { ConversationRecordSchema } from '../infra/conversations/schema.js';
@@ -74,6 +76,16 @@ function recordFixture(
   });
 }
 
+function pendingProposalBatch() {
+  const record = recordFixture(repositoryAssignment, { revision, repositoryDirectory: cwd, summary });
+  const [first] = record.proposals;
+  if (first === undefined) throw new Error('Missing first proposal in fixture');
+  const second = { ...first, proposalId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', revision: first.revision + 1,
+    summary: { ...summary, objective: 'Search archived reports' } };
+  doubles.read.mockResolvedValue({ record: { ...record, revision: second.revision, proposals: [first, second] } });
+  return { first, second };
+}
+
 let emit: ((output: PortOutput) => void) | undefined;
 
 beforeEach(() => {
@@ -124,6 +136,43 @@ it('lists the pending goal proposal of the current repository conversation', asy
   for (const text of [summary.objective, ...summary.outOfScope, ...summary.acceptanceCriteria]) {
     expect(firstTextContent(result.content)).not.toContain(text);
   }
+});
+
+it('lists both pending revisions so the Manager MCP client can select a proposal', async () => {
+  const { first, second } = pendingProposalBatch();
+
+  const result = await listTaktGoalProposals({ cwd }, {});
+
+  expect(result.isError, firstTextContent(result.content)).toBeUndefined();
+  const { proposals } = JSON.parse(firstTextContent(result.content));
+  expect(proposals).toHaveLength(2);
+  expect(proposals).toEqual(expect.arrayContaining([first, second].map((proposal) =>
+    expect.objectContaining({ revision: proposal.revision, conversationId: ownerConversationId, repositoryDirectory: cwd }))));
+});
+
+it('pages through every pending goal proposal', async () => {
+  const record = recordFixture(repositoryAssignment, { revision, repositoryDirectory: cwd, summary });
+  const first = record.proposals[0]!;
+  const proposals = Array.from({ length: 55 }, (_, index) => ({ ...first, proposalId: randomUUID(), revision: index + 1,
+    summary: { ...summary, objective: `Proposal ${index + 1}` } }));
+  doubles.read.mockResolvedValue({ record: { ...record, revision: proposals.length, proposals } });
+  const firstPageInput = listGoalProposalsInputSchema.parse({ cwd, limit: 50 });
+
+  const firstPageResult = await listTaktGoalProposals(firstPageInput, {});
+  expect(firstPageResult.isError, firstTextContent(firstPageResult.content)).toBeUndefined();
+  const firstPage = JSON.parse(firstTextContent(firstPageResult.content));
+  expect(firstPage).toMatchObject({ totalCount: 55, returnedCount: 50, offset: 0, nextOffset: 50, truncated: true });
+  expect(firstPage.proposals.map(({ revision: itemRevision }: { revision: number }) => itemRevision))
+    .toEqual(proposals.slice(0, 50).map(({ revision: itemRevision }) => itemRevision));
+
+  const nextPageInput = listGoalProposalsInputSchema.parse({ cwd, offset: firstPage.nextOffset, limit: 10 });
+  const result = await listTaktGoalProposals(nextPageInput, {});
+
+  expect(result.isError, firstTextContent(result.content)).toBeUndefined();
+  expect(JSON.parse(firstTextContent(result.content))).toMatchObject({
+    proposals: proposals.slice(50).map((proposal) => expect.objectContaining({ revision: proposal.revision })),
+    collection: 'proposals', totalCount: 55, returnedCount: 5, omittedCount: 50, offset: 50, nextOffset: null, truncated: true,
+  });
 });
 
 it('reads the repository conversation from the normalized git root when the cwd is a subdirectory', async () => {
@@ -386,6 +435,18 @@ describe('takt_get_goal_proposal', () => {
     });
   });
 
+  it('reads the second pending proposal by its listed revision', async () => {
+    const { second } = pendingProposalBatch();
+    const selection = getGoalProposalInputSchema.parse({ ...owned, revision: second.revision, path: 'summary.objective' });
+
+    const result = await getTaktGoalProposal(selection, {});
+
+    expect(result.isError, firstTextContent(result.content)).toBeUndefined();
+    expect(JSON.parse(firstTextContent(result.content))).toMatchObject({
+      revision: second.revision, conversationId: ownerConversationId, content: second.summary.objective,
+    });
+  });
+
   it('fails when no proposal is pending', async () => {
     doubles.read.mockResolvedValue({ record: recordFixture(repositoryAssignment, null) });
 
@@ -422,6 +483,50 @@ describe('when the MCP server is limited to a project root', () => {
   function outsideRoot(): void {
     doubles.withinRoot.mockImplementation((target: string) => target !== outside);
   }
+
+  it('reads the first listed proposal by default even when an out-of-scope proposal was saved first', async () => {
+    const repositoryDirectory = '/allowed/repo-b';
+    const outsideDirectory = '/elsewhere/repo-a';
+    const allowedSummary = { ...summary, objective: 'Read the pending proposal for repository B' };
+    const record = recordFixture(workspaceAssignment, { revision, repositoryDirectory: outsideDirectory, summary });
+    const allowedRevision = revision + 1;
+    doubles.assignment.mockResolvedValue({ ...workspaceAssignment, name: 'Workspace', repositoryDirectories: [outsideDirectory, repositoryDirectory] });
+    doubles.read.mockResolvedValue({ record: ConversationRecordSchema.parse({
+      ...record, revision: allowedRevision, proposals: [...record.proposals, {
+        proposalId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', revision: allowedRevision, repositoryDirectory, summary: allowedSummary,
+      }],
+    }) });
+    doubles.withinRoot.mockImplementation((target: string, allowedRoot: string) => target === allowedRoot);
+    const deps = { allowedProjectRoot: repositoryDirectory };
+    const listInput = listGoalProposalsInputSchema.parse({ cwd: repositoryDirectory });
+    const readInput = { cwd: repositoryDirectory, conversationId: workspaceConversationId, path: 'summary.objective' };
+    const allowedIdentity = { revision: allowedRevision, conversationId: workspaceConversationId, repositoryDirectory };
+
+    const listed = await listTaktGoalProposals(listInput, deps);
+    expect(listed.isError, firstTextContent(listed.content)).toBeUndefined();
+    expect(JSON.parse(firstTextContent(listed.content))).toMatchObject({ proposals: [allowedIdentity] });
+
+    const selected = await getTaktGoalProposal(getGoalProposalInputSchema.parse(readInput), deps);
+    expect(selected.isError, firstTextContent(selected.content)).toBeUndefined();
+    expect(JSON.parse(firstTextContent(selected.content))).toMatchObject({
+      ...allowedIdentity, content: allowedSummary.objective,
+    });
+
+    const explicit = await getTaktGoalProposal(getGoalProposalInputSchema.parse({
+      cwd: repositoryDirectory, conversationId: workspaceConversationId, revision: allowedRevision,
+    }), deps);
+    expect(explicit.isError, firstTextContent(explicit.content)).toBeUndefined();
+    expect(JSON.parse(firstTextContent(explicit.content))).toMatchObject({
+      proposal: { ...allowedIdentity, summary: allowedSummary },
+    });
+
+    const refused = await getTaktGoalProposal(getGoalProposalInputSchema.parse({ ...readInput, revision }), deps);
+    expect(refused.isError).toBe(true);
+    expect(refused.structuredContent).toBeUndefined();
+    expect(refused.content).toEqual([{ type: 'text', text: expect.stringContaining('outside the allowed project root') }]);
+    expect(firstTextContent(refused.content)).not.toContain(summary.objective);
+    expect(firstTextContent(refused.content)).not.toContain(allowedSummary.objective);
+  });
 
   it('fails the list without exposing a workspace proposal whose repository is outside the root', async () => {
     pendingIn(outside);

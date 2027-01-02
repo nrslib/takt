@@ -1,8 +1,12 @@
+import { readSummaryPresentation } from '../../infra/pr-summary/media.js';
+import { hasPublishedSummaryPage, readSummaryPage, summaryKey } from '../../infra/pr-summary/store.js';
+import { summaryPrTarget } from '../../infra/pr-summary/target.js';
 import { createHash } from 'node:crypto';
 import { DIRECTOR_COMMAND_BYTE_LIMIT } from '../../shared/types/director-command-limits.js';
 import { webOperationRequestId, type WebOperation } from '../../core/daemon/webOperation.js';
 import { z } from 'zod/v4';
 import { messageWithAttachment, plainConversationMessage } from '../../shared/conversations/message-attachment.js';
+import { UNSUPPORTED_GOAL_PROPOSAL_REQUEST } from '../../shared/conversations/goal-proposal-error.js';
 import { truncateUtf8 } from '../../shared/utils/utf8.js';
 import { DaemonNotifications } from '../../infra/daemon/notifications.js';
 import { conversationId } from '../../infra/conversations/identity.js';
@@ -12,19 +16,21 @@ import { StandaloneInquiryStore } from '../../infra/goals/standalone-inquiries.j
 import { isGoalFinished } from '../../infra/goals/activity.js';
 import { GoalAnswerInputSchema, type GoalAnswerInput, type GoalQuestion } from '../../infra/goals/schema.js';
 import { goalDeletionVersion } from '../director/deleteGoal.js';
-import { MAKE_GOAL_COMMAND } from '../manager/conversationCommands.js';
-import { directorGoalRequestKind, makeDirectorGoalBatchRequest, makeGoalRequest } from '../manager/goalProposalRequest.js';
+import { makeGoalRequest, parseGoalProposalRequest } from '../manager/goalProposalRequest.js';
+import type { GoalProposalRequest } from '../../shared/types/goal-proposal-request.js';
 import { globalDaemonConfiguration } from '../daemon/configuration.js';
 import { DaemonRouting, routeAssignment } from '../daemon/routing.js';
 import { standaloneInquiries } from '../daemon/conversationProjection.js';
 import type { ConversationClientSnapshot } from '../manager/conversationIpcClient.js';
-import type { QuestionTarget } from '../manager/conversationPort.js';
+import type { ConversationCommand, QuestionTarget } from '../manager/conversationPort.js';
 import type { ManagerAssignment } from '../manager/startupResolution.js';
 import { DirectorManagerStateStore } from '../../infra/director/managerState.js';
 import { ConversationStateStore } from '../../infra/daemon/conversationStateStore.js';
 import { DaemonDisplayFiles } from '../../infra/daemon/displayFiles.js';
 import { FileEventStore } from '../../infra/daemon/eventStore.js';
-import { operationResultOf } from '../daemon/conversationState.js';
+import { operationResultOf } from '../../core/daemon/messages.js';
+import { ConversationHistoryCursorSchema } from '../../shared/conversations/history.js';
+import { registrationIssueMessage } from '../manager/conversationTranscript.js';
 import { resolveDaemonConfigDirectory } from '../../infra/daemon/ipcEndpoint.js';
 import { isPendingHumanQuestion } from '../manager/inquiryAnswer.js';
 import { snapshotItemKey } from '../manager/snapshotChanges.js';
@@ -36,17 +42,18 @@ import { decodeDirectorImages } from './director-images.js';
 import type { PastedImage } from '../interactive/inlineImagePaste.js';
 import { destination, directorCommand, directorImageCommand, directorImageRequest, DIRECTOR_ID, opaqueId, revision, type AcceptanceResult, type CommandReceipt, type DashboardState, type ManagerProposals, type DirectorOperationResult, type WorkerListing } from './director-api.js';
 import { observeBoardGoals } from './director-board-activity.js';
-import { attachmentTitle, conversationLog, conversationPage, dashboardId, directorInventory, displayBoardProposals, displayInventory, displaySavedGoalDetails, goalMessage, proposalHeader, preparedNoticeDisplay, preparedNotices, registrationIssueMessage, interruptibleResponse } from './director-view-data.js';
+import { ConversationModelReader } from './conversation-model-reader.js';
+import { attachmentTitle, conversationLog, conversationPage, dashboardId, directorInventory, displayBoardProposals, displayInventory, displaySavedGoalDetails, goalMessage, proposalHeader, preparedNoticeDisplay, preparedNotices, interruptibleResponse } from './director-view-data.js';
 import { displayWorkers, workerLog, workerWorkflow } from './director-workers.js';
 
 const director = { kind: 'daemon' } as const;
-const cursor = z.object({ sequence: revision, reply: z.boolean() });
-const query = z.object({ target: destination.optional(), before: cursor.optional(), board: z.literal('1').optional(), goals: z.literal('1').optional() });
+const query = z.object({ target: destination.optional(), before: ConversationHistoryCursorSchema.optional(), board: z.literal('1').optional(), goals: z.literal('1').optional() });
 const acceptanceQuery = z.object({ id: z.uuid(), target: destination.optional() });
 const operationQuery = z.object({ target: destination, id: z.uuid(), eventId: z.uuid() });
 const goalSpecificationsQuery = z.object({ goal: opaqueId,
   acceptanceCriteriaVersion: z.string().regex(/^[1-9]\d*$/u).transform(Number).pipe(revision).optional() });
 const MAX_WORKER_WORKFLOW_READS = 2;
+type WebMessage = Extract<z.output<typeof directorCommand>, { kind: 'message' }>;
 
 interface ProposalAssignments {
   directory: string;
@@ -65,7 +72,7 @@ function assignedProposals<T extends { repositoryDirectory: string }>(proposals:
 }
 
 export class DirectorDashboardError extends Error {
-  constructor(readonly status: number, message: string) { super(message); }
+  constructor(readonly status: number, message: string, readonly code?: typeof UNSUPPORTED_GOAL_PROPOSAL_REQUEST) { super(message); }
 }
 
 function parse<T>(schema: z.ZodType<T>, value: unknown): T {
@@ -83,12 +90,13 @@ export class DirectorDashboard {
   private readonly conversations: DirectorConversations;
   private readonly boardFiles = new DaemonDisplayFiles();
   private workerWorkflowReads = 0;
+  private readonly models = new ConversationModelReader();
 
   constructor(private readonly configDirectory: string) {
     this.conversations = new DirectorConversations(configDirectory);
   }
 
-  close(): void { this.conversations.close(); }
+  close(): void { this.conversations.close(); this.models.close(); }
 
   async read(params: URLSearchParams): Promise<DashboardState> {
     const sequence = params.get('beforeSequence');
@@ -105,22 +113,29 @@ export class DirectorDashboard {
     if (parsed.target === undefined && parsed.before !== undefined) {
       throw new DirectorDashboardError(400, '会話を指定してください。');
     }
-    const snapshot = await this.conversations.read(director);
+    const directorChat = parsed.target === DIRECTOR_ID && parsed.before === undefined;
+    const snapshot = directorChat ? await this.conversations.readChat(director, undefined) : await this.conversations.read(director);
     const inventory = await this.inventoryWithStandalone(snapshot);
     const managerTarget = parsed.target !== undefined && parsed.target !== DIRECTOR_ID;
     const assignments = (parsed.goals !== undefined || managerTarget) && inventory.managers.length > 0
       ? await this.proposalAssignments(inventory) : undefined;
-    const notices = preparedNotices(snapshot);
+    const notices = snapshot.items.find((item) => item.kind === 'web_history')?.notificationStatus === undefined
+      ? preparedNotices(snapshot) : undefined;
     let conversation: DashboardState['conversation'];
     if (parsed.target !== undefined) {
       const assignment = parsed.target === DIRECTOR_ID ? director : this.assignment(inventory, parsed.target);
       const { directory } = await this.verifyAssignment(assignment, assignments);
-      const current = assignment === director ? snapshot : await this.conversations.read(assignment);
-      const reports = assignment === director ? await readDirectorReports(snapshot, new DaemonNotifications(directory)) : undefined;
+      const current = directorChat ? snapshot : await this.conversations.readChat(assignment, parsed.before);
+      const reports = assignment === director && !current.webHistoryPages
+        ? await readDirectorReports(current, new DaemonNotifications(directory)) : undefined;
       const proposals = managerTarget ? assignedProposals(current.state?.proposals ?? [], parsed.target, assignments) : undefined;
       const visible = proposals === undefined || current.state === null ? current
         : { ...current, state: { ...current.state, proposals: proposals.current } };
-      conversation = { ...conversationPage(visible, parsed.before, inventory.goals, assignment === director && parsed.board === undefined ? notices : undefined, reports),
+      const display = current.items.find((item) => item.kind === 'assignment');
+      const conversationModel = display?.modelOverrides === undefined ? undefined : await this.models.read({
+        configDirectory: directory, assignment: display.assignment, overrides: display.modelOverrides,
+      });
+      conversation = { conversationModel, ...conversationPage(visible, parsed.before, inventory.goals, assignment === director && parsed.board === undefined ? notices : undefined, reports),
         ...(proposals?.incomplete ? { proposalListIncomplete: true } : {}),
         ...(parsed.before === undefined ? { responseProgress: responseProgress(current) } : {}),
         ...(current.quintProposalVerification ? { quintProposalVerification: true } : {}),
@@ -137,7 +152,7 @@ export class DirectorDashboard {
       boardProposals: displayBoardProposals(snapshot, inventory),
       ...(parsed.goals === undefined ? {} : { managerProposals: await this.managerProposals(inventory, assignments) }),
       conversation,
-      preparedNotices: notices,
+      ...(notices === undefined ? {} : { preparedNotices: notices }),
     };
   }
 
@@ -160,7 +175,8 @@ export class DirectorDashboard {
   }
 
   private async sendCommand(input: z.output<typeof directorCommand>, images?: readonly PastedImage[]) {
-    const requestedTarget = input.kind === 'create-proposal' || input.kind === 'delete-goal' ? DIRECTOR_ID : 'target' in input ? input.target : undefined;
+    const requestedTarget = input.kind === 'delete-goal' ? DIRECTOR_ID : input.kind === 'create-proposal'
+      ? input.target ?? DIRECTOR_ID : 'target' in input ? input.target : undefined;
     let webOperation: WebOperation | undefined;
     if ('clientOperationId' in input && input.clientOperationId !== undefined) {
       const { clientOperationId: id, ...command } = input;
@@ -186,31 +202,27 @@ export class DirectorDashboard {
 
   private async submitCommand(input: z.output<typeof directorCommand>, webOperation: WebOperation | undefined,
     images?: readonly PastedImage[]): Promise<CommandReceipt> {
-    const goalRequest = input.kind === 'message' && input.target === DIRECTOR_ID && input.goal === undefined
-      && input.preparedNotice === undefined && input.proposalReference === undefined && images === undefined
-      ? directorGoalRequestKind(input.text, 'web') : undefined;
-    if (input.kind === 'create-proposal' && input.comment !== undefined) {
-      return this.accept(director, makeDirectorGoalBatchRequest(`${MAKE_GOAL_COMMAND} ${input.comment}`), webOperation);
+    if (input.kind === 'create-proposal' && input.goal === undefined && input.proposalReference === undefined) {
+      const { mode, comment, target = DIRECTOR_ID } = input;
+      return this.submitGoalProposal(target, { mode, ...(comment === undefined ? {} : { comment }) }, webOperation);
     }
-    if (input.kind === 'create-proposal' || goalRequest === 'single') {
-      const directory = await resolveDaemonConfigDirectory(this.configDirectory);
-      const { language = 'en' } = await globalDaemonConfiguration(directory);
-      const request = makeGoalRequest(language, 'director');
-      return this.accept(director, input.kind === 'create-proposal' ? { ...request, display: true } : request, webOperation);
+    const request = input.kind === 'message' ? parseGoalProposalRequest(input.text, 'web') : undefined;
+    if (input.kind === 'message' && input.goal === undefined && input.preparedNotice === undefined) {
+      if (request !== undefined && (request.mode === 'batch' || input.proposalReference === undefined)) {
+        return this.submitGoalProposal(input.target, request, webOperation,
+          input.target === DIRECTOR_ID ? input.text : undefined, images);
+      }
     }
     if (input.kind === 'message' && input.target === DIRECTOR_ID && input.goal === undefined) {
-      if (goalRequest === 'batch') return this.accept(director, makeDirectorGoalBatchRequest(input.text), webOperation);
-      return this.accept(director, {
-        kind: 'message', text: input.preparedNotice !== undefined
-          ? await this.noticeMessage(input.preparedNotice, input.text)
-          : input.proposalReference === undefined ? plainConversationMessage(input.text) : input.text,
-        ...(input.proposalReference === undefined ? {} : { proposalReference: input.proposalReference }),
-      }, webOperation, images);
+      const command = await this.messageCommand(input, request);
+      const text = input.preparedNotice === undefined ? command.text : await this.noticeMessage(input.preparedNotice, command.text);
+      return this.accept(director, { ...command, text }, webOperation, images);
     }
     const snapshot = await this.conversations.read(director, input.kind === 'delete-goal' ? 'fresh' : 'shared');
     const inventory = input.kind === 'inquiry' ? await this.inventoryWithStandalone(snapshot) : directorInventory(snapshot);
-    const assignment = 'target' in input && input.target !== DIRECTOR_ID ? this.assignment(inventory, input.target) : director;
-    const proposalReference = input.kind === 'message' ? input.proposalReference
+    const assignment = 'target' in input && input.target !== undefined && input.target !== DIRECTOR_ID
+      ? this.assignment(inventory, input.target) : director;
+    const proposalReference = input.kind === 'message' || input.kind === 'create-proposal' ? input.proposalReference
       : input.kind === 'proposal' || input.kind === 'verify-proposal-quint' ? input : undefined;
     const managerProposal = assignment.kind !== 'daemon' && proposalReference !== undefined;
     const assignments = managerProposal ? await this.proposalAssignments(inventory) : undefined;
@@ -223,6 +235,16 @@ export class DirectorDashboard {
         throw new DirectorDashboardError(409, '担当 Manager の登録案を確認できません。');
       }
     }
+    if (input.kind === 'create-proposal') {
+      const { mode, comment, goal, target = DIRECTOR_ID } = input;
+      const command = await this.proposalCommand(target, { mode, ...(comment === undefined ? {} : { comment }) });
+      if (goal === undefined) return this.accept(assignment, { ...command, proposalReference: input.proposalReference }, webOperation);
+      const selected = await this.attachedGoal(inventory, target, goal);
+      const attached = { ...command, text: goalMessage(selected, command.text) };
+      if (assignment.kind !== 'daemon') return this.accept(assignment, attached, webOperation);
+      const goalRevisionTarget = { goalId: selected.goal.id, repositoryDirectory: selected.goal.repositoryDirectory, managerId: selected.managerId };
+      return this.accept(assignment, { ...attached, goalRevisionTarget }, webOperation);
+    }
     if (input.kind === 'delete-goal') {
       if (!snapshot.directorGoalDeletion || !snapshot.webOperationIds) {
         throw new DirectorDashboardError(409, '接続中の daemon では Web からゴールを削除できません。');
@@ -233,7 +255,7 @@ export class DirectorDashboard {
       if (selected === undefined) throw new DirectorDashboardError(404, 'ゴールを確認できません。');
       const { managerId, goal: { repositoryDirectory, id: goalId } } = selected;
       const goal = await this.verifyGoal(this.assignment(inventory, managerId), repositoryDirectory, goalId);
-      if (!isGoalFinished(goal) || goalDeletionVersion(managerId, repositoryDirectory, goal) !== input.confirmation) {
+      if (goalDeletionVersion(managerId, repositoryDirectory, goal) !== input.confirmation) {
         throw new DirectorDashboardError(409, 'ゴールの情報が変わりました。内容を確認し直してください。');
       }
       return this.accept(director, { kind: 'delete_director_goal', target: { managerId, repositoryDirectory, goalId },
@@ -258,20 +280,10 @@ export class DirectorDashboard {
       return this.accept(assignment, { kind: 'abort_turn', operationId: input.operationId, generation: input.generation });
     }
     if (input.kind === 'message') {
-      if (input.proposalReference !== undefined) {
-        return this.accept(assignment, { kind: 'message', text: input.text, proposalReference: input.proposalReference }, webOperation, images);
-      }
-      let message = plainConversationMessage(input.text);
-      if (input.goal !== undefined) {
-        const selected = inventory.goals.find((item) => dashboardId(snapshotItemKey(item)) === input.goal);
-        if (selected === undefined || input.target !== DIRECTOR_ID && input.target !== selected.managerId) {
-          throw new DirectorDashboardError(409, 'ゴールと会話相手の組み合わせを確認してください。');
-        }
-        const manager = this.assignment(inventory, selected.managerId);
-        const goal = await this.verifyGoal(manager, selected.goal.repositoryDirectory, selected.goal.id);
-        message = goalMessage({ ...selected, goal: { ...selected.goal, title: goal.title, objective: goal.objective } }, input.text);
-      }
-      return this.accept(assignment, { kind: 'message', text: message }, webOperation, images);
+      const attachedGoal = input.goal === undefined ? undefined : await this.attachedGoal(inventory, input.target, input.goal);
+      const command = await this.messageCommand(input, request);
+      const text = attachedGoal === undefined ? command.text : goalMessage(attachedGoal, command.text);
+      return this.accept(assignment, { ...command, text }, webOperation, images);
     }
     if (input.kind === 'proposal' || input.kind === 'verify-proposal-quint') {
       const { proposalId, revision } = input;
@@ -304,6 +316,24 @@ export class DirectorDashboard {
     }, webOperation);
   }
 
+  private async attachedGoal(inventory: ReturnType<typeof directorInventory>, target: string, id: string) {
+    const selected = inventory.goals.find((item) => dashboardId(snapshotItemKey(item)) === id);
+    if (selected === undefined || target !== DIRECTOR_ID && target !== selected.managerId) {
+      throw new DirectorDashboardError(409, 'ゴールと会話相手の組み合わせを確認してください。');
+    }
+    const manager = this.assignment(inventory, selected.managerId);
+    const goal = await this.verifyGoal(manager, selected.goal.repositoryDirectory, selected.goal.id);
+    return { ...selected, goal: { ...selected.goal, title: goal.title, objective: goal.objective } };
+  }
+
+  private async messageCommand(input: WebMessage, request: GoalProposalRequest | undefined): Promise<Extract<ConversationCommand, { kind: 'message' }>> {
+    const { target, text, proposalReference, goal, preparedNotice } = input;
+    const hasAttachment = proposalReference !== undefined || goal !== undefined || preparedNotice !== undefined;
+    const command = request === undefined ? { kind: 'message' as const, text: hasAttachment ? text : plainConversationMessage(text) }
+      : await this.proposalCommand(target, request, target === DIRECTOR_ID ? text : undefined);
+    return { ...command, ...(proposalReference === undefined ? {} : { proposalReference }) };
+  }
+
   private async noticeMessage(id: string, text: string): Promise<string> {
     const directory = await resolveDaemonConfigDirectory(this.configDirectory);
     const notice = await new DaemonNotifications(directory).read(id);
@@ -318,6 +348,21 @@ export class DirectorDashboard {
       pullRequest: pullRequest.url,
       notice: truncateUtf8(detail, 8 * 1024).value,
     });
+  }
+
+  private async proposalCommand(target: string, request: GoalProposalRequest, sourceText?: string) {
+    const directory = await resolveDaemonConfigDirectory(this.configDirectory);
+    const { language = 'en' } = await globalDaemonConfiguration(directory);
+    return makeGoalRequest(language, target === DIRECTOR_ID ? 'director' : 'manager', request, sourceText);
+  }
+
+  private async submitGoalProposal(target: string, request: GoalProposalRequest, webOperation: WebOperation | undefined, sourceText?: string,
+    images?: readonly PastedImage[]) {
+    const command = await this.proposalCommand(target, request, sourceText);
+    const assignment = target === DIRECTOR_ID ? director
+      : this.assignment(directorInventory(await this.conversations.read(director)), target);
+    await this.verifyAssignment(assignment);
+    return this.accept(assignment, command, webOperation, images);
   }
 
   async acceptance(params: URLSearchParams): Promise<AcceptanceResult> {
@@ -416,7 +461,7 @@ export class DirectorDashboard {
     return 'unconfirmed';
   }
 
-  async goalSpecifications(params: URLSearchParams) {
+  private async verifiedGoalDetails(params: URLSearchParams) {
     const { goal: key, acceptanceCriteriaVersion } = parse(goalSpecificationsQuery, {
       goal: params.get('goal'), acceptanceCriteriaVersion: params.get('acceptanceCriteriaVersion') ?? undefined,
     });
@@ -430,7 +475,35 @@ export class DirectorDashboard {
     if (acceptanceCriteriaVersion !== undefined && acceptanceCriteriaVersion !== record.acceptanceCriteriaVersion) {
       throw new DirectorDashboardError(412, 'ゴールの合意が更新されました。');
     }
-    return displaySavedGoalDetails(record);
+    return { record, cwd: item.goal.repositoryDirectory };
+  }
+
+  async goalSpecifications(params: URLSearchParams) {
+    const { record, cwd } = await this.verifiedGoalDetails(params);
+    const details = displaySavedGoalDetails(record);
+    const key = this.goalSummaryKey(details.pullRequest?.url);
+    if (key === undefined) return details;
+    // Let the summary endpoint report read errors while keeping the link and goal details available.
+    const hasSummary = await hasPublishedSummaryPage(cwd, key).catch(() => true);
+    return hasSummary ? { ...details, hasSummary: true } : details;
+  }
+
+  private goalSummaryKey(url: string | undefined): string | undefined {
+    if (url === undefined) return undefined;
+    try {
+      return summaryKey('pr', summaryPrTarget(url).key);
+    } catch {
+      return undefined;
+    }
+  }
+
+  async goalSummary(params: URLSearchParams) {
+    const { record, cwd } = await this.verifiedGoalDetails(params);
+    const key = this.goalSummaryKey(displaySavedGoalDetails(record).pullRequest?.url);
+    if (key === undefined) throw new DirectorDashboardError(404, '成果のまとめがありません。');
+    const page = await readSummaryPage(cwd, key);
+    if (page === undefined) throw new DirectorDashboardError(404, '成果のまとめがありません。');
+    return readSummaryPresentation(page);
   }
 
   async workers(): Promise<WorkerListing> {
@@ -445,13 +518,13 @@ export class DirectorDashboard {
     const task = params.get('task');
     const agent = params.get('agent');
     if ((task === null) === (agent === null)) throw new DirectorDashboardError(400, 'ログの対象を一つ選んでください。');
+    if (agent === DIRECTOR_ID) return conversationLog(await this.conversations.readLog(director));
     const snapshot = await this.conversations.read(director);
-    if (agent === DIRECTOR_ID) return conversationLog(snapshot);
     const inventory = directorInventory(snapshot);
     if (agent !== null) {
       const assignment = this.assignment(inventory, parse(destination, agent));
       await this.verifyAssignment(assignment);
-      return conversationLog(await this.conversations.read(assignment));
+      return conversationLog(await this.conversations.readLog(assignment));
     }
     const taskId = parse(opaqueId, task);
     const inspection = await this.conversations.workers();
@@ -586,8 +659,11 @@ export class DirectorDashboard {
     if (submission.kind === 'error' && submission.code === 'storage_error' && webOperation !== undefined) {
       throw new DirectorDashboardError(503, '処理の受付を確認できません。');
     }
-    if (submission.kind === 'error') throw new DirectorDashboardError(409, submission.code === 'request_conflict'
-      ? '送信識別子は別の操作に使用されています。' : sanitizeSensitiveText(submission.message));
+    if (submission.kind === 'error') {
+      const message = submission.code === 'request_conflict' ? '送信識別子は別の操作に使用されています。' : sanitizeSensitiveText(submission.message);
+      const code = submission.code === UNSUPPORTED_GOAL_PROPOSAL_REQUEST ? submission.code : undefined;
+      throw new DirectorDashboardError(409, message, code);
+    }
     if (request.kind === 'message' || request.kind === 'abort_turn') return { operationId: submission.operationId };
     if (submission.eventId === undefined) throw new DirectorDashboardError(503, '処理の受付を確認できません。');
     return { operationId: submission.operationId, eventId: submission.eventId, status: 'pending',

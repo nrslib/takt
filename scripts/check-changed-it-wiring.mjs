@@ -11,7 +11,7 @@ import {
   readPackageManifests,
   runProjectNpm,
 } from './changed-project-inputs.mjs';
-import { selectNpmTestRuns } from './run-npm-test.mjs';
+import { runNpmTest, selectNpmTestRuns } from './run-npm-test.mjs';
 import { hasIntegrationBoundary } from './test-integration-boundary.mjs';
 
 const wiringTest = 'src/__tests__/releaseVerificationWiring.test.ts';
@@ -76,7 +76,7 @@ function snapshot() {
 
 function verifyClassificationResult(reportPath) {
   if (!existsSync(reportPath)) {
-    throw new Error(`npm test exited successfully without a test report for ${wiringTest}`);
+    throw new Error(`Classification runner exited successfully without a test report for ${wiringTest}`);
   }
   const report = JSON.parse(readFileSync(reportPath, 'utf8'));
   const [suite] = report.testResults;
@@ -103,9 +103,10 @@ if (before.integrationTests.length === 0 && before.changedClassificationInputs.l
   const temporary = mkdtempSync(join(tmpdir(), 'takt-it-wiring-'));
   try {
     const reportPath = join(temporary, 'report.json');
-    process.exitCode = runProjectNpm([
-      'test', '--', wiringTest, '--reporter=dot', '--reporter=json', `--outputFile.json=${reportPath}`,
-    ]);
+    const testArgs = [wiringTest, '--reporter=dot', '--reporter=json', `--outputFile.json=${reportPath}`];
+    process.exitCode = before.changedClassificationInputs.length === 0
+      ? await runNpmTest(testArgs)
+      : runProjectNpm(['test', '--', ...testArgs]);
     if (process.exitCode === 0) {
       verifyClassificationResult(reportPath);
       if (JSON.stringify(snapshot()) !== JSON.stringify(before)) {

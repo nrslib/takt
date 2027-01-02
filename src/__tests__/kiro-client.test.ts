@@ -40,6 +40,9 @@ import { callKiro } from '../infra/kiro/client.js';
 import { execKiro } from '../infra/kiro/process.js';
 import { formatTaskStateReferenceMarker } from '../shared/task-state-reference.js';
 import { withExecutionEnvironment } from '../shared/utils/execution-env.js';
+import { requireKiroSessionInWorkspace } from '../infra/kiro/sessionList.js';
+import { runAgent } from '../agents/runner.js';
+import { runPhase1WithEmptyRecovery } from '../core/workflow/engine/phase1-empty-recovery.js';
 
 beforeEach(() => {
   vi.stubEnv('TAKT_KIRO_TRUSTED_WORKSPACES', JSON.stringify(['/repo']));
@@ -200,6 +203,49 @@ describe('callKiro', () => {
   afterEach(() => {
     vi.useRealTimers();
     restoreEnv();
+  });
+
+  it.each([
+    { candidate: 'sess_old', discard: true, expected: undefined },
+    { candidate: 'sess_old', discard: false, expected: 'sess_old' },
+    { candidate: 'sess_valid', discard: true, expected: 'sess_valid' },
+  ])('checks the Phase 1 candidate after the Kiro list ($candidate, discard: $discard)', async ({ candidate, discard, expected }) => {
+    const realList = await vi.importActual<typeof import('../infra/kiro/sessionList.js')>('../infra/kiro/sessionList.js');
+    let discarded: string | undefined;
+    const onDispatch = vi.fn();
+    mockSpawnWithScenario({ stdout: 'Repair complete.' });
+    const spawn = mockSpawn.getMockImplementation()!;
+    mockSpawnWithScenario({ stdout: JSON.stringify([{ cwd: '/repo', sessions: [{ sessionId: candidate, source: 'v3' }] }]) });
+    const spawnList = mockSpawn.getMockImplementation()!;
+    mockSpawn.mockImplementation((...args: [string, string[], object]) => {
+      if (!args[1].includes('--list-sessions')) return spawn(...args);
+      expect(onDispatch).not.toHaveBeenCalled();
+      const child = spawnList(...args);
+      if (discard) discarded = 'sess_old';
+      return child;
+    });
+    vi.mocked(requireKiroSessionInWorkspace).mockImplementationOnce(realList.requireKiroSessionInWorkspace);
+    const result = await runPhase1WithEmptyRecovery({
+      instruction: 'Repair the existing change.',
+      initialSessionId: candidate,
+      resolveSessionId: (id) => id === discarded ? undefined : id,
+      discardSession: (id) => { discarded = id; },
+      execute: (attempt, onStream) => runAgent(undefined, attempt.instruction, {
+        cwd: '/repo', resolvedProvider: 'kiro', executionPhase: 1, sessionId: attempt.sessionId,
+        validateSessionForDispatch: attempt.validateSessionForDispatch, onStream, onDispatch,
+      }, attempt.recoveryContext),
+    });
+
+    expect(mockSpawn).toHaveBeenCalledTimes(2);
+    const args = mockSpawn.mock.calls[1]![1] as string[];
+    const index = args.indexOf('--resume-id');
+    expect(index < 0 ? undefined : args[index + 1]).toBe(expected);
+    const child = mockSpawn.mock.results[1]!.value as MockChildProcess;
+    expect(child.stdin.write).toHaveBeenCalledWith(expect.stringContaining('Repair the existing change.'));
+    if (expected === undefined) expect(child.stdin.write).toHaveBeenCalledWith(expect.stringContaining('The previous session was discarded.'));
+    expect(onDispatch).toHaveBeenCalledOnce();
+    expect(result.finalAttempt.sequence).toBe(expected === undefined ? 2 : 1);
+    expect(result.response).toMatchObject({ status: 'done', sessionId: expected });
   });
 
   it('passes the assigned GitHub account to each child without changing parent authentication', async () => {

@@ -13,8 +13,10 @@ import type { ReportPhaseRunnerContext } from './phase-runner.js';
 import { runWithPhaseSpan } from './observability/workflowSpans.js';
 import { writeReportFile } from './report-writer.js';
 import { reportPhaseEventTools, reportPhaseToolsMatchByKindOnly } from './report-phase-tools.js';
+import { providerRequiresIsolatedReportSession } from '../../infra/providers/provider-capabilities.js';
 import { AGENT_FAILURE_CATEGORIES, isSessionResumeFailureCategory } from '../../shared/types/agent-failure.js';
 import { REDACTED_VALUE, sanitizeSensitiveText } from '../../shared/utils/sensitive-text.js';
+import { SessionDiscardedBeforeDispatch } from '../../shared/types/session-dispatch.js';
 
 const log = createLogger('phase-runner');
 const REPORT_PHASE_MAX_TURNS = 3;
@@ -63,6 +65,8 @@ export interface ReportAttemptIdentity {
   readonly providerInfo: StepProviderInfo;
   readonly sessionKey: string;
   readonly sessionId: string | undefined;
+  /** True when persisting this session would replace the Phase 1 session under its key. */
+  readonly wouldOverwritePrimarySession: boolean;
   /** Phase 2 の実試行に渡した capability-sensitive options の完全なスナップショット。 */
   readonly agentOptions: Readonly<RunAgentOptions>;
 }
@@ -133,10 +137,23 @@ async function executeReportPhase(
 ): Promise<ReportPhaseBlockedResult | ReportPhaseRateLimitedResult | void> {
   const primarySessionKey = ctx.resolveSessionKey(step);
   let currentSessionId = ctx.getSessionId(primarySessionKey);
+  const updatePrimarySession = (attempt: ReportAttemptIdentity): void => {
+    const { sessionKey, sessionId } = attempt;
+    if (!attempt.wouldOverwritePrimarySession
+      && (sessionId === undefined
+        ? ctx.getSessionId(sessionKey) === currentSessionId
+        : ctx.isSessionDiscarded?.(sessionKey, sessionId) !== true)) {
+      ctx.updatePersonaSession(sessionKey, sessionId);
+    }
+    currentSessionId = sessionId;
+  };
   const lastResponse = ctx.lastStructuredOutput !== undefined && !ctx.lastResponse?.trim()
     ? JSON.stringify(ctx.lastStructuredOutput, null, 2)
     : ctx.lastResponse;
   const hasLastResponse = lastResponse != null && lastResponse.trim().length > 0;
+  const missingResumeInformation = () => new Error(
+    `Report phase requires a session to resume, but no sessionId found for persona "${primarySessionKey}" in step "${step.name}"`,
+  );
 
   log.debug('Running report phase', {
     step: step.name,
@@ -159,8 +176,11 @@ async function executeReportPhase(
       throw new Error(`Invalid report file name: ${fileName}`);
     }
 
-    if (!currentSessionId && !hasLastResponse) {
-      throw new Error(`Report phase requires a session to resume, but no sessionId found for persona "${primarySessionKey}" in step "${step.name}"`);
+    const resumeSessionId = currentSessionId !== undefined
+      && ctx.isSessionDiscarded?.(primarySessionKey, currentSessionId) === true
+      ? undefined : currentSessionId;
+    if (!resumeSessionId && !hasLastResponse) {
+      throw missingResumeInformation();
     }
 
     log.debug('Generating report file', { step: step.name, fileName });
@@ -186,21 +206,41 @@ async function executeReportPhase(
       completionRetryDiagnostic: ctx.completionRetryDiagnostic,
     }).build();
     let firstAttemptOptions: RunAgentOptions;
-    if (currentSessionId === undefined) {
+    if (resumeSessionId === undefined) {
       firstAttemptOptions = buildNewSessionRetryOptions(step, ctx);
     } else {
-      firstAttemptOptions = ctx.buildResumeOptions(step, currentSessionId, {
+      const resumed = ctx.buildResumeOptions(step, resumeSessionId, {
         maxTurns: REPORT_PHASE_MAX_TURNS,
       });
+      const isDiscarded = ctx.isSessionDiscarded;
+      firstAttemptOptions = isDiscarded === undefined ? resumed : {
+        ...resumed,
+        validateSessionForDispatch: (candidate) => {
+          if (candidate !== undefined && isDiscarded(primarySessionKey, candidate)) {
+            throw new SessionDiscardedBeforeDispatch(candidate);
+          }
+        },
+      };
     }
-    const firstAttempt = await runSingleReportAttempt(
+    const phaseExecutionId = nextReportPhaseExecutionId(step.name, ctx.iteration, nextPhaseSequence());
+    const runFirstAttempt = (agentOptions: RunAgentOptions) => runSingleReportAttempt(
       step,
       firstAttemptInstruction,
-      firstAttemptOptions,
+      agentOptions,
       ctx,
-      nextReportPhaseExecutionId(step.name, ctx.iteration, nextPhaseSequence()),
+      phaseExecutionId,
       options.validateReportContent,
     );
+    let firstAttempt: ReportAttemptResult;
+    try {
+      firstAttempt = await runFirstAttempt(firstAttemptOptions);
+    } catch (error) {
+      if (!(error instanceof SessionDiscardedBeforeDispatch)
+        || firstAttemptOptions.validateSessionForDispatch === undefined) throw error;
+      if (!hasLastResponse) throw missingResumeInformation();
+      firstAttemptOptions = buildNewSessionRetryOptions(step, ctx);
+      firstAttempt = await runFirstAttempt(firstAttemptOptions);
+    }
     if (firstAttempt.kind === 'blocked') {
       return {
         blocked: true,
@@ -222,8 +262,7 @@ async function executeReportPhase(
         response: firstAttempt.response,
         attemptIdentity: firstAttempt.attemptIdentity,
       });
-      currentSessionId = firstAttempt.attemptIdentity.sessionId;
-      ctx.updatePersonaSession(firstAttempt.attemptIdentity.sessionKey, currentSessionId);
+      updatePrimarySession(firstAttempt.attemptIdentity);
       log.debug('Report file generated', { step: step.name, fileName });
       continue;
     }
@@ -273,7 +312,18 @@ async function executeReportPhase(
     let retryFailure: Extract<ReportAttemptResult, { kind: 'retryable_failure' }> = firstAttempt;
     let fallbackBaseOptions = firstAttemptOptions;
 
-    if (currentSessionId || firstAttempt.failureReason === 'invalid_output') {
+    const canRetryIsolatedFailure = firstAttempt.failureReason === 'tool_call'
+      || firstAttempt.failureReason === 'provider_error'
+      || firstAttempt.failureReason === 'empty_output';
+    const isolatedReportPrimarySessionId = canRetryIsolatedFailure
+      && firstAttemptOptions.sessionId === undefined
+      && providerRequiresIsolatedReportSession(resolveReportAttemptProviderInfo(step, firstAttemptOptions, ctx).provider)
+      ? ctx.getSessionId(primarySessionKey)
+      : undefined;
+    const retryIsolatedReport = isolatedReportPrimarySessionId !== undefined
+      && ctx.isSessionDiscarded?.(primarySessionKey, isolatedReportPrimarySessionId) !== true;
+
+    if (firstAttemptOptions.sessionId || firstAttempt.failureReason === 'invalid_output' || retryIsolatedReport) {
       log.info('Report phase failed, retrying with new session', {
         step: step.name,
         fileName,
@@ -310,8 +360,7 @@ async function executeReportPhase(
           response: retryAttempt.response,
           attemptIdentity: retryAttempt.attemptIdentity,
         });
-        currentSessionId = retryAttempt.attemptIdentity.sessionId;
-        ctx.updatePersonaSession(retryAttempt.attemptIdentity.sessionKey, currentSessionId);
+        updatePrimarySession(retryAttempt.attemptIdentity);
         log.debug('Report file generated', { step: step.name, fileName });
         continue;
       }
@@ -381,11 +430,14 @@ async function executeReportPhase(
       response: fallbackAttempt.response,
       attemptIdentity: fallbackAttempt.attemptIdentity,
     });
-    if (fallbackAttempt.attemptIdentity.sessionId !== undefined) {
-      ctx.updatePersonaSession(
-        fallbackAttempt.attemptIdentity.sessionKey,
-        fallbackAttempt.attemptIdentity.sessionId,
-      );
+    const { sessionKey, sessionId, providerInfo } = fallbackAttempt.attemptIdentity;
+    if (sessionId !== undefined && ctx.isSessionDiscarded?.(sessionKey, sessionId) !== true) {
+      // Isolated report sessions are closed after the report. Keep their IDs
+      // outside the key space used to resume work sessions.
+      const storageKey = providerRequiresIsolatedReportSession(providerInfo.provider)
+        ? JSON.stringify([{ reportSessionFor: sessionKey }])
+        : sessionKey;
+      ctx.updatePersonaSession(storageKey, sessionId);
     }
     log.debug('Report file generated by fallback provider', { step: step.name, fileName });
   }
@@ -535,12 +587,20 @@ async function runSingleReportAttempt(
     }
     return outputFailure;
   };
+  const emitPhaseStart = (): void => {
+    if (didEmitPhaseStart || resolvedPromptParts === undefined) return;
+    didEmitPhaseStart = true;
+    ctx.onPhaseStart?.(step, 2, 'report', instruction, resolvedPromptParts, phaseExecutionId, ctx.iteration);
+  };
   const callOptions: RunAgentOptions = {
     ...options,
     onPromptResolved: (promptParts) => {
       resolvedPromptParts = promptParts;
-      ctx.onPhaseStart?.(step, 2, 'report', instruction, promptParts, phaseExecutionId, ctx.iteration);
-      didEmitPhaseStart = true;
+      if (options.validateSessionForDispatch === undefined) emitPhaseStart();
+    },
+    onDispatch: (permissionMode) => {
+      options.onDispatch?.(permissionMode);
+      emitPhaseStart();
     },
     onStream: (event) => {
       if (event.type === 'context_compacted') {
@@ -593,7 +653,8 @@ async function runSingleReportAttempt(
         reportToolCallError,
         classifiedFailure,
       );
-    });
+    }, (error) => error instanceof SessionDiscardedBeforeDispatch ? { status: 'cancelled' } : undefined);
+    emitPhaseStart();
     if (!didClassifySpanOutcome) {
       classifiedFailure = classifyAttemptFailure(response);
     }
@@ -609,6 +670,8 @@ async function runSingleReportAttempt(
       throw new Error(`Missing prompt parts for phase start: ${step.name}:2`);
     }
   } catch (error) {
+    if (error instanceof SessionDiscardedBeforeDispatch) throw error;
+    emitPhaseStart();
     if (!didRecordProviderAttempt) {
       didRecordProviderAttempt = true;
       ctx.onProviderAttempt?.(
@@ -820,18 +883,24 @@ function buildReportAttemptIdentity(
 ): ReportAttemptIdentity {
   const providerInfo = resolveReportAttemptProviderInfo(step, options, ctx);
   const primaryProviderInfo = ctx.resolveStepProviderModel(step);
+  const primarySessionKey = ctx.resolveSessionKey(step);
   const isPrimaryTarget = providerInfo.provider === primaryProviderInfo.provider
     && providerInfo.model === primaryProviderInfo.model;
   return {
     providerInfo,
     sessionKey: isPrimaryTarget
-      ? ctx.resolveSessionKey(step)
+      ? primarySessionKey
       : buildSessionKey(step, {
         provider: providerInfo.provider,
         model: providerInfo.model,
         mcpServerIdentity: options.mcpServerIdentity,
       }),
     sessionId: response.sessionId ?? options.sessionId,
+    // A fresh DSH report session is isolated from the Phase 1 session by design;
+    // other providers keep their existing retry recovery (replace/clear the
+    // saved session when a fresh attempt succeeds).
+    wouldOverwritePrimarySession: isPrimaryTarget
+      && providerRequiresIsolatedReportSession(providerInfo.provider),
     agentOptions: Object.freeze({ ...options }),
   };
 }

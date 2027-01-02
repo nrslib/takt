@@ -1,7 +1,7 @@
 import { TurnToolScope } from '../daemonTurn/toolScope.js';
 import { createHash } from 'node:crypto';
 import { invalidateGlobalConfigCache } from '../../infra/config/global/globalConfig.js';
-import { createWorkspaceManagerContext } from './startupResolution.js';
+import { conversationDirectory } from './startupResolution.js';
 import { conversationId } from '../../infra/conversations/identity.js';
 import type { ConversationAssignment } from '../../infra/conversations/schema.js';
 import { createManagerConversationPlan } from './conversationPlan.js';
@@ -18,7 +18,7 @@ import { registerExecutionSecrets } from '../../shared/utils/execution-env.js';
 import type { DirectorProposalAction } from '../director/turnResponse.js';
 
 type ManagerTurnOutput = Awaited<ReturnType<ReturnType<typeof createManagerTurnExecutor>['execute']>>;
-type ConversationTurnOutput = Omit<ManagerTurnOutput, 'summary'> & {
+type ConversationTurnOutput = Omit<ManagerTurnOutput, 'summary' | 'proposalAction'> & {
   summary: (NonNullable<ManagerTurnOutput['summary']> & { managerId?: string }) | null;
   proposalAction?: DirectorProposalAction | null;
 };
@@ -46,8 +46,7 @@ export function createConversationRuntime(configDirectory: string): Conversation
       const identity: ConversationAssignment = assignment.kind === 'workspace'
         ? { kind: 'workspace', workspaceId: assignment.workspaceId }
         : { kind: 'repository', repositoryDirectory: assignment.repositoryDirectory };
-      const cwd = assignment.kind === 'repository' ? assignment.repositoryDirectory
-        : createWorkspaceManagerContext({ id: assignment.workspaceId, name: assignment.name, repositoryDirectories: assignment.repositoryDirectories }, configDirectory).cwd;
+      const cwd = conversationDirectory(assignment, configDirectory);
       invalidateGlobalConfigCache();
       const plan = createManagerConversationPlan(cwd, { ...agentOverrides,
         ...(assignment.kind === 'workspace' ? { repositoryDirectories: assignment.repositoryDirectories } : {}),

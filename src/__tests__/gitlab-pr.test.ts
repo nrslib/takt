@@ -82,12 +82,9 @@ describe('findExistingMr', () => {
     findExistingMr('feat/my-feature', '/project');
 
     // Then
-    const call = mockExecFileSync.mock.calls[0];
+    const call = mockExecFileSync.mock.calls[0]!;
     expect(call[0]).toBe('glab');
-    expect(call[1]).toContain('mr');
-    expect(call[1]).toContain('list');
-    expect(call[1]).toContain('--source-branch');
-    expect(call[1]).toContain('feat/my-feature');
+    expect(call[1]).toEqual(['mr', 'list', '--source-branch', 'feat/my-feature', '--output', 'json']);
   });
 
   it('MR がない場合は undefined を返す', () => {
@@ -112,7 +109,7 @@ describe('findExistingMr', () => {
     expect(result).toBeUndefined();
   });
 
-  it('checkGlabCli に cwd を渡す', () => {
+  it('MR の検索と事前確認に同じ Trace2 停止設定を渡す', () => {
     // Given
     mockCheckGlabCli.mockReturnValue({ available: true });
     mockExecFileSync.mockReturnValue(JSON.stringify([]));
@@ -121,7 +118,12 @@ describe('findExistingMr', () => {
     findExistingMr('feat/branch', '/my/project');
 
     // Then
-    expect(mockCheckGlabCli).toHaveBeenCalledWith('/my/project');
+    const [cwd, authenticationEnv] = mockCheckGlabCli.mock.calls[0]!;
+    const { env: lookupEnv } = mockExecFileSync.mock.calls[0]![2] as { env: NodeJS.ProcessEnv };
+    expect(cwd).toBe('/my/project');
+    for (const env of [authenticationEnv as NodeJS.ProcessEnv, lookupEnv]) {
+      expect([env?.GIT_TRACE2, env?.GIT_TRACE2_PERF, env?.GIT_TRACE2_EVENT]).toEqual(['0', '0', '0']);
+    }
   });
 });
 
@@ -382,8 +384,8 @@ describe('createMergeRequest', () => {
 
     // Then
     const call = mockExecFileSync.mock.calls.find((args) => (args[1] as string[])[0] === 'mr' && (args[1] as string[])[1] === 'create');
-    expect(call[1]).toContain('--source-branch');
-    expect(call[1]).not.toContain('--head');
+    expect(call![1]).toContain('--source-branch');
+    expect(call![1]).not.toContain('--head');
   });
 
   it('--description オプションで body を渡す（--body ではない）', () => {
@@ -397,8 +399,8 @@ describe('createMergeRequest', () => {
 
     // Then
     const call = mockExecFileSync.mock.calls.find((args) => (args[1] as string[])[0] === 'mr' && (args[1] as string[])[1] === 'create');
-    expect(call[1]).toContain('--description');
-    expect(call[1]).not.toContain('--body');
+    expect(call![1]).toContain('--description');
+    expect(call![1]).not.toContain('--body');
   });
 
   it('draft: true の場合、args に --draft が含まれる', () => {
@@ -413,7 +415,7 @@ describe('createMergeRequest', () => {
 
     // Then
     const call = mockExecFileSync.mock.calls.find((args) => (args[1] as string[])[0] === 'mr' && (args[1] as string[])[1] === 'create');
-    expect(call[1]).toContain('--draft');
+    expect(call![1]).toContain('--draft');
   });
 
   it('draft: false の場合、args に --draft が含まれない', () => {
@@ -428,7 +430,7 @@ describe('createMergeRequest', () => {
 
     // Then
     const call = mockExecFileSync.mock.calls.find((args) => (args[1] as string[])[0] === 'mr' && (args[1] as string[])[1] === 'create');
-    expect(call[1]).not.toContain('--draft');
+    expect(call![1]).not.toContain('--draft');
   });
 
   it('base が指定された場合、--target-branch で渡す', () => {
@@ -443,8 +445,8 @@ describe('createMergeRequest', () => {
 
     // Then
     const call = mockExecFileSync.mock.calls.find((args) => (args[1] as string[])[0] === 'mr' && (args[1] as string[])[1] === 'create');
-    expect(call[1]).toContain('--target-branch');
-    expect(call[1]).toContain('develop');
+    expect(call![1]).toContain('--target-branch');
+    expect(call![1]).toContain('develop');
   });
 
   it('labels が指定された場合だけ --label をそのまま渡す', () => {
@@ -551,7 +553,7 @@ describe('commentOnMr', () => {
     commentOnMr(42, 'Comment body', '/project');
 
     // Then
-    const call = mockExecFileSync.mock.calls[0];
+    const call = mockExecFileSync.mock.calls[0]!;
     expect(call[0]).toBe('glab');
     expect(call[1]).toContain('mr');
     expect(call[1]).toContain('note');
@@ -597,7 +599,7 @@ describe('mergeMr', () => {
 
     mergeMr(42, '/project');
 
-    const call = mockExecFileSync.mock.calls[0];
+    const call = mockExecFileSync.mock.calls[0]!;
     expect(call[0]).toBe('glab');
     expect(call[1]).toEqual(['mr', 'merge', '42', '--remove-source-branch', '--yes']);
     expect(call[2]).toEqual(expect.objectContaining({ cwd: '/project', encoding: 'utf-8' }));
@@ -900,18 +902,18 @@ describe('fetchMrReviewComments', () => {
     fetchMrReviewComments(200, '/project');
 
     // Then: verify diffs API call has per_page (call index 1, after mr view)
-    const diffsCall = mockExecFileSync.mock.calls[1];
+    const diffsCall = mockExecFileSync.mock.calls[1]!;
     const diffsApiPath = getApiPath(diffsCall);
     expect(diffsApiPath).toContain('per_page=100');
     expect(diffsApiPath).toContain('diffs');
 
     // Then: verify notes API call has per_page (call index 2)
-    const notesCall = mockExecFileSync.mock.calls[2];
+    const notesCall = mockExecFileSync.mock.calls[2]!;
     const notesApiPath = getApiPath(notesCall);
     expect(notesApiPath).toContain('per_page=100');
 
     // Then: verify discussions API call has per_page (call index 3)
-    const discussionsCall = mockExecFileSync.mock.calls[3];
+    const discussionsCall = mockExecFileSync.mock.calls[3]!;
     const discussionsApiPath = getApiPath(discussionsCall);
     expect(discussionsApiPath).toContain('per_page=100');
   });
@@ -970,13 +972,13 @@ describe('fetchMrReviewComments', () => {
     fetchMrReviewComments(301, '/project');
 
     // Then: verify page=1 for notes (call index 2, after mr view + diffs API)
-    const notesCall1 = mockExecFileSync.mock.calls[2];
+    const notesCall1 = mockExecFileSync.mock.calls[2]!;
     const apiPath1 = getApiPath(notesCall1);
     expect(apiPath1).toContain('page=1');
     expect(apiPath1).toContain('notes');
 
     // Then: verify page=2 for notes
-    const notesCall2 = mockExecFileSync.mock.calls[3];
+    const notesCall2 = mockExecFileSync.mock.calls[3]!;
     const apiPath2 = getApiPath(notesCall2);
     expect(apiPath2).toContain('page=2');
     expect(apiPath2).toContain('notes');
@@ -1057,13 +1059,13 @@ describe('fetchMrReviewComments', () => {
     fetchMrReviewComments(303, '/project');
 
     // Then: discussions page=1 (call index 3, after mr view + diffs API + notes)
-    const discCall1 = mockExecFileSync.mock.calls[3];
+    const discCall1 = mockExecFileSync.mock.calls[3]!;
     const discPath1 = getApiPath(discCall1);
     expect(discPath1).toContain('page=1');
     expect(discPath1).toContain('discussions');
 
     // Then: discussions page=2
-    const discCall2 = mockExecFileSync.mock.calls[4];
+    const discCall2 = mockExecFileSync.mock.calls[4]!;
     const discPath2 = getApiPath(discCall2);
     expect(discPath2).toContain('page=2');
     expect(discPath2).toContain('discussions');
@@ -1138,7 +1140,7 @@ describe('fetchMrReviewComments', () => {
 
     // Then
     expect(result.files).toEqual(['src/a.ts', 'src/b.ts']);
-    const diffsCall = mockExecFileSync.mock.calls[1];
+    const diffsCall = mockExecFileSync.mock.calls[1]!;
     expect(diffsCall[0]).toBe('glab');
     expect(diffsCall[1][0]).toBe('api');
     const diffsApiPath = getApiPath(diffsCall);
@@ -1195,7 +1197,7 @@ describe('fetchMrReviewComments', () => {
     fetchMrReviewComments(600, '/worktree/clone');
 
     // Then: glab mr view に cwd が渡される
-    const mrViewCall = mockExecFileSync.mock.calls[0];
+    const mrViewCall = mockExecFileSync.mock.calls[0]!;
     expect(mrViewCall[2]).toHaveProperty('cwd', '/worktree/clone');
   });
 

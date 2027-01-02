@@ -15,6 +15,7 @@ import {
   assertAllowedPersonaPath,
 } from './workflowPersonaPathPolicy.js';
 import { expandFacetIncludes } from '#faceted-prompting/cli/facet-includes';
+import { expandPromptIncludes, resolveTemplatePath } from '../../../shared/prompts/index.js';
 import { hasMachineCheckDirectives, resolveMachineCheckDirectives } from '../../../core/workflow/machine-checks/directives.js';
 import {
   buildCandidateDirsWithPackage,
@@ -23,6 +24,7 @@ import {
   getWorkflowBaseDir,
   type FacetResolutionContext,
 } from './workflowPackageScope.js';
+import { expandPoolFacetIncludes, getPoolLocalFacetPath } from './facetPoolLocalFacet.js';
 
 export interface WorkflowSections {
   personas?: Record<string, string>;
@@ -200,17 +202,20 @@ export function resolveResourceContentWithSource(
     assertSelectorInstructionResourcePathExtension(spec);
   }
   if (spec.endsWith('.md') && (!selectorInstruction || !/\s/.test(spec))) {
-    const resolved = resolveResourcePath(spec, workflowDir);
+    const resolved = isAbsolute(spec) ? spec : resolveResourcePath(spec, workflowDir);
     if (existsSync(resolved)) {
       if (selectorInstruction) {
         assertSelectorInstructionFileIsSafe(resolved, context);
       }
       if (trustedRoot !== undefined) {
-        assertPathSegmentsAreSafe(
+        const stats = assertPathSegmentsAreSafe(
           trustedRoot,
           resolved,
           (_violation, segmentPath) => new Error(`External facet pool resource must stay inside the pool source layer root: ${segmentPath}`),
         );
+        if (!stats?.isFile()) {
+          throw new Error(`External facet pool resource must be a regular file: ${resolved}`);
+        }
       }
       return {
         content: readResourceFile(resolved, facetType, workflowDir, context),
@@ -254,7 +259,7 @@ export function resolveSectionMapWithSource(
       requireFile,
       selectorInstruction,
     );
-    if (content?.content) {
+    if (content && (content.content || trustedRoot !== undefined)) {
       resolved[name] = content;
     }
   }
@@ -271,7 +276,7 @@ function isBareFacetName(name: string): boolean {
     && !isScopeRef(name);
 }
 
-function parseExtendsDirective(content: string, sourceLabel: string): ExtendsDirective | undefined {
+export function parseExtendsDirective(content: string, sourceLabel: string): ExtendsDirective | undefined {
   const likeMatches = [...content.matchAll(EXTENDS_LIKE_PATTERN)];
   if (content.includes('{extends:') && likeMatches.length === 0) {
     throw new Error(`Malformed facet extends directive in ${sourceLabel}`);
@@ -536,6 +541,7 @@ function expandFacetInheritance(
   context: FacetResolutionContext | undefined,
   frames: FacetInheritanceFrame[] = [],
   selectorInstruction = false,
+  resolveDefault?: (parentName: string) => ResolvedFacetContent | undefined,
 ): ResolvedFacetContent {
   if (!facetType) {
     return resolved;
@@ -561,7 +567,7 @@ function expandFacetInheritance(
     context,
     resolved.sourcePath,
     selectorInstruction,
-  );
+  ) ?? resolveDefault?.(directive.parentName);
   if (!parent) {
     throw new Error(`Facet extends parent "${directive.parentName}" not found for ${sourceLabel}`);
   }
@@ -569,7 +575,7 @@ function expandFacetInheritance(
   const expandedParent = expandFacetInheritance(parent, facetType, context, [
     ...frames,
     { sourcePath: resolved.sourcePath, refName: resolved.refName },
-  ], selectorInstruction);
+  ], selectorInstruction, resolveDefault);
   return {
     ...resolved,
     content: `${resolved.content.slice(0, directive.start)}${expandedParent.content}${resolved.content.slice(directive.end)}`,
@@ -613,20 +619,43 @@ export function resolveFacetByNameWithSource(
   facetType: FacetType,
   context: FacetResolutionContext,
 ): ResolvedFacetContent | undefined {
-  const filePath = resolveFacetPath(name, facetType, context);
-  if (filePath) {
-    return expandFacetInheritance(
-      {
-        content: readFacetFile(filePath, facetType, context),
-        sourcePath: filePath,
-        facetType,
-        refName: name,
-      },
-      facetType,
-      context,
-    );
-  }
-  return undefined;
+  const source = readNamedFacet(name, facetType, context);
+  return source === undefined ? undefined : expandFacetInheritance(source, facetType, context);
+}
+
+function readNamedFacet(name: string, facetType: FacetType, context: FacetResolutionContext): ResolvedFacetContent | undefined {
+  const sourcePath = resolveFacetPath(name, facetType, context);
+  return sourcePath === undefined ? undefined : {
+    content: readFacetFile(sourcePath, facetType, context), sourcePath, facetType, refName: name,
+  };
+}
+
+interface InternalFacetOptions {
+  default?: { name: string; template: string };
+  expandIncludes?: boolean;
+  source?: ResolvedFacetContent;
+}
+
+/** Resolve an internal caller's facet without adding its default to workflow lookup. */
+export function resolveInternalFacet(
+  name: string,
+  facetType: FacetType,
+  context: FacetResolutionContext,
+  options: InternalFacetOptions,
+): string | undefined {
+  const resolveDefault = (refName: string): ResolvedFacetContent | undefined => {
+    if (options.default?.name !== refName) return undefined;
+    const sourcePath = resolveTemplatePath(options.default.template, context.lang);
+    return { content: readFileSync(sourcePath, 'utf8'), sourcePath, facetType, refName };
+  };
+  const custom = options.source ?? readNamedFacet(name, facetType, context);
+  const source = custom ?? resolveDefault(name);
+  if (source === undefined) return undefined;
+  const resolved = expandFacetInheritance(source, facetType, context, [], false, resolveDefault);
+  if (!options.expandIncludes) return resolved.content;
+
+  return applyFacetDirectives(resolved, context, context, undefined, (body, roots) =>
+    expandPromptIncludes(body, context.lang, custom === undefined ? roots.slice(-1) : roots)).content;
 }
 
 export function resolveRefToContent(
@@ -643,19 +672,29 @@ function applyFacetDirectives(
   resolved: ResolvedFacetContent,
   context: FacetResolutionContext | undefined,
   machineCheckContext: MachineCheckDirectiveContext | undefined,
+  poolRoot: string | undefined,
+  expandIncludes?: (body: string, includeRoots: readonly string[]) => string,
 ): ResolvedFacetContent {
   if (!resolved.sourcePath) return resolved;
   let body = resolved.content;
-  if (context !== undefined) {
+  if (poolRoot !== undefined) {
+    body = expandPoolFacetIncludes(body, resolved.sourcePath, poolRoot).body;
+  } else if (context !== undefined) {
     const facetsRoots = buildFacetsRoots(context);
     const sourceLayerIndex = findSourceLayerIndex(resolved.sourcePath, facetsRoots);
     const includeRoots = facetsRoots.slice(sourceLayerIndex ?? 0);
-    body = expandFacetIncludes({
-      body,
-      facetsRoots: includeRoots,
-      repertoireDirs: [],
-      allowedRoots: includeRoots,
-    }).body;
+    if (expandIncludes !== undefined) {
+      body = expandIncludes(body, includeRoots);
+    } else if (context.resourceRoot !== undefined) {
+      body = expandFacetIncludes({
+        body,
+        facetsRoots: includeRoots,
+        repertoireDirs: [],
+        allowedRoots: includeRoots,
+      }).body;
+    } else {
+      body = expandPromptIncludes(body, context.lang, includeRoots);
+    }
   }
   if (machineCheckContext === undefined || resolved.facetType !== 'policies' || !hasMachineCheckDirectives(body)) {
     return body !== resolved.content ? { ...resolved, content: body } : resolved;
@@ -675,16 +714,6 @@ function applyFacetDirectives(
 }
 
 export interface ResolveRefToContentWithSourceOptions {
-  /**
-   * 当該呼出が facet pool の自己完結解決（context === undefined）のように
-   * bare facet name への最終フォールバックを許可しない境界で実行されている場合 true。
-   * true のとき、context === undefined かつ bare ref（`isResourcePath(ref)` false・
-   * `isScopeRef(ref)` false）が section map・candidate dirs のいずれでも解決できなかった
-   * 場合は、ref 名を content とする最終フォールバックを skip し undefined を返す。
-   * 呼出元は undefined を fail-fast として扱う。既存の汎用呼出元は未指定で従来通り
-   * 最終フォールバックを維持する。
-   */
-  readonly strictBareName?: boolean;
   /**
    * external facet pool 境界など、facet ファイル解決後に resolved パスが
    * 指定 root に留まることを検証する必要がある呼出元で指定する。
@@ -733,13 +762,19 @@ export function resolveRefToContentWithSource(
   options?: ResolveRefToContentWithSourceOptions,
 ): ResolvedFacetContent | undefined {
   const expand = (resolved: ResolvedFacetContent): ResolvedFacetContent => applyFacetDirectives(
-    expandFacetInheritance(resolved, facetType, context, [], options?.selectorInstruction === true),
+    expandFacetInheritance(
+      resolved, facetType, options?.trustedRoot === undefined ? context : undefined, [], options?.selectorInstruction === true,
+    ),
     context,
     options?.machineCheckContext ?? context,
+    options?.trustedRoot,
   );
-  const mapped = resolvedMap?.[ref];
+  const mapped = resolvedMap !== undefined && Object.hasOwn(resolvedMap, ref) ? resolvedMap[ref] : undefined;
   if (mapped !== undefined) {
     const resolved = toResolvedContent(mapped, facetType, ref);
+    if (options?.trustedRoot !== undefined && resolved.content === '' && resolved.sourcePath === undefined) {
+      return undefined;
+    }
     if (options?.selectorInstruction && resolved.sourcePath !== undefined) {
       assertSelectorInstructionResourcePathExtension(resolved.sourcePath);
       assertSelectorInstructionFileIsSafe(resolved.sourcePath, context);
@@ -807,6 +842,17 @@ export function resolveRefToContentWithSource(
     return resource ? expand(resource) : undefined;
   }
 
+  if (options?.trustedRoot !== undefined && !isScopeRef(ref)) {
+    const localFacetPath = facetType === 'policies' || facetType === 'knowledge'
+      ? getPoolLocalFacetPath(options.trustedRoot, facetType, ref)
+      : undefined;
+    if (localFacetPath === undefined || !existsSync(localFacetPath)) return undefined;
+    const resource = resolveResourceContentWithSource(
+      localFacetPath, workflowDir, facetType, ref, context, options.trustedRoot, true,
+    );
+    return resource === undefined ? undefined : expand(resource);
+  }
+
   const candidateDirs = facetType && context
     ? buildCandidateDirsWithPackage(facetType, context)
     : undefined;
@@ -825,14 +871,7 @@ export function resolveRefToContentWithSource(
     }
   }
 
-  // Facet pool self-contained resolution (context === undefined) must not fall back to
-  // using a bare ref name as content for a bare facet name that missed every resolution
-  // layer. The compileExternalPool boundary opts into fail-fast via strictBareName so
-  // pool-external bare names throw at the caller instead of being silently captured.
   const isBareName = !isResourcePath(ref) && !isScopeRef(ref);
-  if (options?.strictBareName === true && context === undefined && isBareName) {
-    return undefined;
-  }
 
   // Selector guidance treats a whitespace-free bare value as a named facet
   // reference. Do not silently turn a missing name into the instruction text;

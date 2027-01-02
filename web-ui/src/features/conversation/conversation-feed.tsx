@@ -1,13 +1,15 @@
 import { AttachmentLabel } from './conversation-attachment.js';
 import { Component, createRef, type ReactNode, type RefObject } from 'react';
-import type { HistoryEntry } from '../../../../src/features/web-ui/director-api.js';
+import type { ConversationPage, HistoryEntry } from '../../../../src/features/web-ui/director-api.js';
 import { MarkdownView } from '../../shared/markdown-view.js';
+import { t } from '../../../public/i18n.js';
 
 export type FeedPosition = { top: number; following: boolean; clearedThrough: number };
 type FeedProps = {
   name: string;
   messages: readonly HistoryEntry[];
   loaded: boolean;
+  historyStatus?: ConversationPage['historyStatus'];
   board: boolean;
   feed: RefObject<HTMLDivElement | null>;
   position?: FeedPosition;
@@ -120,7 +122,7 @@ export class ConversationFeed extends Component<FeedProps, { following: boolean 
   };
 
   render() {
-    const { messages, loaded, name, board, feed, children, loadingOlder, olderFailed, canRetryOlder } = this.props;
+    const { messages, loaded, name, board, feed, children, historyStatus, loadingOlder, olderFailed, canRetryOlder } = this.props;
     const showLatest = (!this.state.following || this.props.latestDisconnected) && messages.length > 0;
     const latest = showLatest && <button type="button" className="jump-to-latest" aria-label={LATEST_LABEL} title={LATEST_LABEL}
       onClick={(event) => {
@@ -129,13 +131,22 @@ export class ConversationFeed extends Component<FeedProps, { following: boolean 
       }}><span aria-hidden="true">↓</span></button>;
     const log = <div id="messages" className={board ? 'messages' : 'messages conversation-scrollport'} role="log" aria-label="会話ログ" tabIndex={board ? undefined : 0}
       ref={this.log} onScroll={board ? undefined : this.onScroll}>
-      {loaded && messages.length === 0 && <p className="small">発言はありません。</p>}
-      {messages.map(({ id, role, text, speech, operationNotice, attachment }) => <article key={`${id}:${role}`} className="message" data-message-key={`${id}:${role}`}
-        data-user={role === 'user' ? '' : undefined} data-speech={speech === true ? '' : undefined}
+      {historyStatus === 'preparing' && <p className="small" role="status">履歴を読み込み中</p>}
+      {historyStatus === 'unavailable' && <p className="small" role="status">履歴を取得できません。</p>}
+      {loaded && historyStatus === undefined && messages.length === 0 && <p className="small">発言はありません。</p>}
+      {messages.map(({ id, role, text, speech, operationNotice, attachment, goalProposalRequest, proposalImages }) => <article key={`${id}:${role}`} className="message" data-message-key={`${id}:${role}`}
+        data-user={role === 'user' && goalProposalRequest === undefined ? '' : undefined}
+        data-goal-proposal={goalProposalRequest === undefined ? undefined : ''} data-speech={speech === true ? '' : undefined}
         data-operation-notice={operationNotice === true ? '' : undefined}>
-        <header>{role === 'user' ? 'あなた' : name}</header>
-        {attachment !== undefined && <div className="message-attachment"><AttachmentLabel attachment={attachment} /></div>}
-        <MarkdownView text={text} />
+        {goalProposalRequest === undefined ? <>
+          <header>{role === 'user' ? 'あなた' : name}</header>
+          {attachment !== undefined && <div className="message-attachment"><AttachmentLabel attachment={attachment} /></div>}
+          <MarkdownView text={text} />
+        </> : <>
+          <header>{t(`director.proposal.operation.${goalProposalRequest.mode}`)}</header>
+          {goalProposalRequest.comment !== undefined && <p className="goal-proposal-comment">{goalProposalRequest.comment}</p>}
+          {proposalImages !== undefined && <p className="goal-proposal-comment">{proposalImages.join(' ')}</p>}
+        </>}
       </article>)}
     </div>;
     return <>

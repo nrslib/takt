@@ -235,6 +235,8 @@ The list view shows all tasks organized by status (pending, running, completed, 
 | **Merge & cleanup** | Squash merge and delete the branch |
 | **Delete** | Remove the task and its worktree and delete the branch; uncommitted changes in a removed worktree or clone are discarded. Tasks with `worktree: false`, and tasks with `worktree` set to `true` or a path string but no recorded `worktree_path`, keep their branch |
 
+**Merge from root** uses the existing task clone. If a merge is in progress or TAKT cannot verify the merge state, it reports the reason and stops before fetching from the root repository. The conflict resolution agent edits files in the same worktree. If conflict resolution fails or TAKT detects a replacement merge, it reports the reason and leaves the merge state and in-progress edits in the clone. Check the merge state in the task clone before syncing again.
+
 ### Actions for Failed Tasks
 
 | Action | Description |

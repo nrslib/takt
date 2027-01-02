@@ -4,12 +4,13 @@ import type { ProviderType } from '../../infra/providers/index.js';
 import { toDisplayText } from '../tui/displayText.js';
 import { toManagerOutputSchema, toStrictManagerOutputSchema } from './outputSchema.js';
 import type { AgentResponse } from '../../core/models/response.js';
+import { ProposalActionSchema } from './proposalAction.js';
 
 const repositoryDirectory = z.string().min(1).optional();
 const storedSummary = GoalSummarySchema.extend({ repositoryDirectory });
 function hasSafeSummaryDisplay(summary: z.infer<typeof storedSummary>): boolean {
   return [
-    summary.objective, ...summary.outOfScope, ...summary.acceptanceCriteria, ...summary.constraints,
+    summary.objective, summary.compatibility, ...summary.outOfScope, ...summary.acceptanceCriteria, ...summary.constraints,
     summary.specifications?.gherkin, summary.specifications?.quint, summary.specifications?.alloy,
     summary.title, summary.repositoryDirectory, summary.startBranch, summary.integrationBranch,
   ].every((value) => value === undefined || toDisplayText(value) === value);
@@ -17,7 +18,10 @@ function hasSafeSummaryDisplay(summary: z.infer<typeof storedSummary>): boolean 
 const summarySchema = storedSummary.refine(hasSafeSummaryDisplay, 'Summary contains unsafe display characters');
 const inputSummarySchema = GoalSummaryInputSchema.extend({ repositoryDirectory })
   .refine(hasSafeSummaryDisplay, 'Summary contains unsafe display characters');
-const responseSchema = z.object({ message: z.string().min(1), summary: inputSummarySchema.nullable() }).strict();
+const generatedSummary: z.ZodType<z.infer<typeof inputSummarySchema>> = inputSummarySchema.safeExtend({
+  compatibility: GoalSummaryInputSchema.shape.compatibility.unwrap(),
+});
+const responseSchema = z.object({ message: z.string().min(1), summary: generatedSummary.nullable() }).strict();
 
 export function validateManagerSummary(value: unknown) {
   return summarySchema.parse(value);
@@ -34,6 +38,7 @@ const codexOutputSchema = toStrictManagerOutputSchema(z.object({
     objective: z.string(),
     outOfScope: z.array(z.string()),
     acceptanceCriteria: z.array(z.string()),
+    compatibility: z.string(),
     constraints: z.array(z.string()),
     specifications: z.object({
       gherkin: z.string().nullable(), quint: z.string().nullable(), alloy: z.string().nullable(),
@@ -55,21 +60,57 @@ const codexResponseSchema = responseSchema.extend({
     if (summary.startBranch === null) delete summary.startBranch;
     if (summary.integrationBranch === null) delete summary.integrationBranch;
     return summary;
-  }, inputSummarySchema.nullable()),
+  }, generatedSummary.nullable()),
 });
 
-export function getManagerOutputSchema(providerType: ProviderType): Record<string, unknown> {
-  return providerType === 'codex' ? codexOutputSchema : managerOutputSchema;
+const batchAction = z.object({ kind: z.literal('create_batch') }).strict();
+const batchEnvelope = z.object({ message: z.string().min(1), summary: z.array(z.unknown()).nonempty().nullable(),
+  proposalAction: batchAction.nullable() }).strict()
+  .refine(({ summary, proposalAction }) => (summary === null) === (proposalAction === null));
+
+export function getManagerOutputSchema(providerType: ProviderType, proposalActions?: true, proposalBatch?: true): Record<string, unknown> {
+  const schema = providerType === 'codex' ? codexOutputSchema : managerOutputSchema;
+  if (proposalBatch) {
+    const result = structuredClone(schema) as {
+      properties: { summary: { anyOf: Array<{ type: string; items?: unknown }> }; proposalAction?: unknown }; required: string[];
+    };
+    const summary = result.properties.summary.anyOf.find((option) => option.type === 'object');
+    if (summary === undefined) throw new Error('Missing Manager proposal output schema');
+    result.properties.summary.anyOf = [{ type: 'array', items: summary }, { type: 'null' }];
+    result.properties.proposalAction = toManagerOutputSchema(batchAction.nullable());
+    result.required.push('proposalAction');
+    return result;
+  }
+  if (!proposalActions) return schema;
+  const result = structuredClone(schema) as { properties: Record<string, unknown>; required: string[] };
+  const actions = ProposalActionSchema.options.map((action) => providerType === 'codex' && action.shape.kind.value === 'revise'
+    ? action.extend({ proposalId: z.string(), revision: z.number() }) : action);
+  result.properties.proposalAction = toManagerOutputSchema(z.union([...actions, z.null()]));
+  result.required.push('proposalAction');
+  return result;
 }
 
-function normalizeResponseContent(content: string): unknown {
+function normalizeResponseContent(content: string, proposalActions: true | undefined): unknown {
   const trimmed = content.trimStart();
   const looksLikeArray = /^\[\s*(?:\]|\{|\[|"|-|\d|true\b|false\b|null\b|$)/u.test(trimmed);
   if (trimmed.startsWith('{') || looksLikeArray) return JSON.parse(content);
-  return { message: content, summary: null };
+  return { message: content, summary: null, ...(proposalActions ? { proposalAction: null } : {}) };
 }
 
-export function parseManagerResponse(response: AgentResponse, provider: ProviderType) {
-  const raw: unknown = response.structuredOutput ?? normalizeResponseContent(response.content);
-  return (provider === 'codex' ? codexResponseSchema : responseSchema).parse(raw);
+export function parseManagerResponse(response: AgentResponse, provider: ProviderType, proposalActions?: true, proposalBatch?: true) {
+  const raw: unknown = response.structuredOutput ?? normalizeResponseContent(response.content, proposalActions || proposalBatch);
+  const schema = provider === 'codex' ? codexResponseSchema : responseSchema;
+  if (proposalBatch) {
+    const { message, summary } = batchEnvelope.parse(raw);
+    const summaries = summary?.map((value) => {
+      const proposal = schema.shape.summary.parse(value);
+      if (proposal === null) throw new Error('Missing Manager proposal in batch');
+      return proposal;
+    });
+    return { message, summary: null, proposalAction: summaries === undefined ? null
+      : { kind: 'create_batch' as const, summaries } };
+  }
+  if (!proposalActions) return schema.parse(raw);
+  return schema.extend({ proposalAction: ProposalActionSchema.nullable() }).refine((value) =>
+    (value.summary !== null) === (value.proposalAction?.kind === 'create' || value.proposalAction?.kind === 'revise')).parse(raw);
 }

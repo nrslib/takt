@@ -15,6 +15,7 @@ edit: false
 persona: coding-reviewer
 policy:
   - contract-change
+  - empty-catch-review
   - $param: review_policy
 knowledge:
   $param: review_knowledge

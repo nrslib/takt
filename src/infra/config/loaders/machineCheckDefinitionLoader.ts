@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync, realpathSync, statSync, type Stats } from 'node:fs';
 import { dirname, extname, join, relative, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { DEFAULT_EDIT_CHECK } from '../../../core/models/machine-check-types.js';
 import type {
   MachineCheckDefinition,
   MachineCheckGuidance,
@@ -265,7 +266,12 @@ function addDefinitions(
       throw new Error(`Machine check name "${definition.name}" does not match its definition path: ${sourcePath}`);
     }
     const existing = definitions.get(definition.name);
-    if (existing !== undefined) {
+    // Explicit bindings may select one same-name custom definition. The implicit
+    // edit check still resolves from the separate builtin registry.
+    const replacesBuiltinEditCheck = definition.name === DEFAULT_EDIT_CHECK
+      && existing?.source === 'builtin'
+      && source !== 'builtin';
+    if (existing !== undefined && !replacesBuiltinEditCheck) {
       throw new Error(`Duplicate machine check name "${definition.name}" in ${existing.sourcePath} and ${sourcePath}`);
     }
     definitions.set(definition.name, definition);
@@ -321,12 +327,24 @@ export class MachineCheckRegistry {
     const definition = this.getBuiltins().definitions.get(uses) ?? this.getDefinitions().get(uses);
     if (definition === undefined) throw new Error(`Unknown machine check "${uses}"`);
     this.assertDefinitionAllowed(definition);
-    return definition.guidance;
+    // The default edit check can share its ID with a different explicit definition.
+    return uses === DEFAULT_EDIT_CHECK ? undefined : definition.guidance;
   }
 
   resolve(reference: MachineCheckReference): ResolvedMachineCheck {
     const definition = this.getDefinitions().get(reference.uses);
     if (definition === undefined) throw new Error(`Unknown machine check "${reference.uses}"`);
+    return this.resolveReference(reference, definition);
+  }
+
+  resolveDefaultEditCheck(): ResolvedMachineCheck | undefined {
+    // Historical execution bundles must use the definitions shipped with their source.
+    const definition = this.getBuiltins().definitions.get(DEFAULT_EDIT_CHECK);
+    if (definition === undefined) return undefined;
+    return this.resolveReference({ uses: DEFAULT_EDIT_CHECK }, definition);
+  }
+
+  private resolveReference(reference: MachineCheckReference, definition: MachineCheckDefinition): ResolvedMachineCheck {
     const enforcement = reference.enforcement ?? definition.defaults.enforcement;
     if (enforcement === 'advisory'
       && (reference.maxAttempts !== undefined || reference.onExhausted !== undefined)) {

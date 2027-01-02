@@ -6,12 +6,15 @@ import type {
   StreamCallback,
 } from '../../shared/types/provider.js';
 
+import type { SessionDispatchGuard } from '../../shared/types/session-dispatch.js';
+
 export interface ClaudeHeadlessCallOptions {
   cwd: string;
   callerManagedSession?: true;
   callerManagedMcp?: true;
   abortSignal?: AbortSignal;
   sessionId?: string;
+  sessionDispatchGuard?: SessionDispatchGuard;
   internalAgentIsolation?: InternalAgentIsolation;
   allowReadonlyFileRead?: boolean;
   readonlyFileReadPaths?: readonly string[];

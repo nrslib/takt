@@ -146,11 +146,12 @@ describe('Web UI chat tell capability', () => {
   it.each(['assistant', 'grill-me', 'persona'] as const)(
     'treats /tell as a regular message without changing /go in %s mode',
     async (mode) => {
+      const instruction = mode === 'grill-me' ? '[TASK]\ngenerated instruction' : 'generated instruction';
       let callCount = 0;
       const providerCall = vi.fn<ProviderAgentCall>(async (_prompt) => ({
         persona: 'web-chat-test',
         status: 'done',
-        content: ++callCount === 1 ? 'assistant response' : 'generated instruction',
+        content: ++callCount === 1 ? 'assistant response' : instruction,
         timestamp: new Date(),
       }));
       const { provider } = createProvider(providerCall);
@@ -174,6 +175,23 @@ describe('Web UI chat tell capability', () => {
       expect(providerCall).toHaveBeenCalledTimes(2);
     },
   );
+
+  it('keeps an unresolved Grill Me decision in chat until the user answers', async () => {
+    const providerCall = vi.fn<ProviderAgentCall>()
+      .mockResolvedValueOnce({ persona: 'web-chat-test', status: 'done', content: 'Keep the old flag?', timestamp: new Date() })
+      .mockResolvedValueOnce({ persona: 'web-chat-test', status: 'done', content: '[TASK]\nRetire the old flag', timestamp: new Date() });
+    mockGetProvider.mockReturnValue(createProvider(providerCall).provider);
+    const service = createWebChatService();
+    const created = service.create(projectDirectory, { workflow: 'default', mode: 'grill-me' });
+
+    await expect(service.send(created.id, '/go rename the flag')).resolves.toEqual({
+      kind: 'assistant_response', content: 'Keep the old flag?',
+    });
+    await expect(service.send(created.id, '/go drop it')).resolves.toEqual({
+      kind: 'task_instruction', task: 'Retire the old flag',
+    });
+    expect(providerCall.mock.calls[1]?.[0]).toContain('Keep the old flag?');
+  });
 
   it('uses the assistant plan when persona has no first step', async () => {
     mockGetWorkflowDescription.mockImplementation(() => workflowDescription(false));
