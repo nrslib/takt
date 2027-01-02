@@ -34,8 +34,10 @@ function proposalNoticeId(operationId: string): string { return `proposal-${oper
 
 async function webTurnItems(turn: ConversationTurn, includeResult: boolean, hasReport: (operationId: string) => Promise<boolean>): Promise<SnapshotItem[]> {
   const items: SnapshotItem[] = [];
-  const { operationId, acceptedSequence, message, pending, outcome } = turn;
-  if (message !== undefined) items.push({ kind: 'user_message', operationId, acceptedSequence, message, pending });
+  const { operationId, acceptedSequence, message, pending, outcome, goalProposalRequest, proposalImages } = turn;
+  if (message !== undefined || goalProposalRequest !== undefined) {
+    items.push({ kind: 'user_message', operationId, acceptedSequence, message: message ?? '', pending, goalProposalRequest, proposalImages });
+  }
   if (includeResult && outcome !== undefined && outcome.kind !== 'deferred') {
     const result = transcriptResultOf(outcome);
     if (transcriptResultText(result) !== '' || await hasReport(operationId)) {
@@ -43,6 +45,11 @@ async function webTurnItems(turn: ConversationTurn, includeResult: boolean, hasR
     }
   }
   return items;
+}
+
+function hasVisibleHumanMessage(event: TurnEvent): boolean {
+  return conversationMessage(event) !== undefined || event.kind === 'human_command'
+    && event.command.kind === 'message' && event.command.goalProposalRequest !== undefined;
 }
 
 function runningTurnState(turn: TurnIdentity, event: TurnEvent): RunningTurn['state'] {
@@ -158,7 +165,7 @@ export class DaemonConversations implements ConversationOwner {
 
   begin(turn: TurnIdentity, event: TurnEvent): Promise<void> {
     return this.ordered(turn.conversationId, async () => {
-      this.running.set(turn.conversationId, { state: runningTurnState(turn, event), hasMessage: conversationMessage(event) !== undefined });
+      this.running.set(turn.conversationId, { state: runningTurnState(turn, event), hasMessage: hasVisibleHumanMessage(event) });
     });
   }
 
@@ -166,11 +173,16 @@ export class DaemonConversations implements ConversationOwner {
     await this.ordered(input.turn.conversationId, async () => {
       const { event, turn, state } = input;
       const running = runningTurnState(turn, event.event);
-      this.running.set(turn.conversationId, { state: running, hasMessage: conversationMessage(event.event) !== undefined });
+      this.running.set(turn.conversationId, { state: running, hasMessage: hasVisibleHumanMessage(event.event) });
       this.interrupted.delete(turn.conversationId);
-      if (event.event.kind === 'human_command' && event.event.command.kind === 'message' && event.event.command.display !== false) {
-        void this.send(turn.conversationId, { kind: 'user_message', operationId: turn.operationId, message: event.event.command.text },
+      if (event.event.kind === 'human_command' && event.event.command.kind === 'message') {
+        const { text, display, goalProposalRequest } = event.event.command;
+        const { proposalImages } = event;
+        if (display !== false || goalProposalRequest !== undefined) {
+          void this.send(turn.conversationId, { kind: 'user_message', operationId: turn.operationId, message: display === false ? '' : text,
+            ...(goalProposalRequest === undefined ? {} : { goalProposalRequest, ...(proposalImages === undefined ? {} : { proposalImages }) }) },
           this.version(turn.conversationId, state.revision, turn.operationId));
+        }
       }
       void this.send(turn.conversationId, { kind: 'running', state: { conversationId: turn.conversationId, assignment: state.assignment,
         revision: state.revision, proposals: state.proposals, approvals: state.approvals, interrupted: false, running } },
@@ -269,12 +281,11 @@ export class DaemonConversations implements ConversationOwner {
 
   private sendResult(result: TurnResult, revision: number, trackSlackPost?: TrackSlackPost): Promise<void> | undefined {
     if (result.outcome.kind === 'deferred') return undefined;
-    const proposal = result.outcome.kind === 'completed' && result.outcome.proposalEvent?.redisplay === true
-      ? result.outcome.proposalEvent.proposals[0] : undefined;
+    const reopenProposal = result.outcome.kind === 'completed' ? result.outcome.proposalEvent?.reopenProposal : undefined;
     const options: [signal?: AbortSignal, trackSlackPost?: TrackSlackPost] = trackSlackPost === undefined ? [] : [undefined, trackSlackPost];
     return this.send(result.conversationId, { kind: 'result', operationId: result.operationId,
       result: transcriptResultOf(result.outcome),
-      ...(proposal === undefined ? {} : { reopenProposal: { proposalId: proposal.proposalId, revision: proposal.revision } }),
+      ...(reopenProposal === undefined ? {} : { reopenProposal }),
     }, this.version(result.conversationId, revision, result.operationId), ...options);
   }
 
@@ -532,7 +543,9 @@ export class DaemonConversations implements ConversationOwner {
         }
         // 切断時に受け取れなかった削除結果は、会話の本文を消した後も操作 ID で復元する。
         if (cleared !== undefined && saved.acceptedSequence < cleared.acceptedSequence && !retainResultAfterClear) continue;
-        if (saved.message !== undefined) items.push({ kind: 'user_message', ...saved, message: saved.message });
+        if (saved.message !== undefined || saved.goalProposalRequest !== undefined) {
+          items.push({ kind: 'user_message', ...saved, message: saved.message ?? '' });
+        }
         if (outcome !== undefined && outcome.kind !== 'deferred') {
           items.push({ kind: 'turn_result', operationId: saved.operationId, acceptedSequence: saved.acceptedSequence, result: transcriptResultOf(outcome) });
         }

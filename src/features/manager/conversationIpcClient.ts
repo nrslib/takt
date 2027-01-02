@@ -15,6 +15,9 @@ import { resolveDaemonConfigDirectory } from '../../infra/daemon/ipcEndpoint.js'
 import type { ConversationAssignment } from '../../infra/conversations/schema.js';
 import { ConversationFrameDecoder, encodeConversationFrame, MAX_CONVERSATION_FRAME_BYTES } from '../daemon/conversationFrames.js';
 import { conversationFeatures } from '../daemon/conversationReadiness.js';
+import { globalDaemonConfiguration } from '../daemon/configuration.js';
+import { getLabel } from '../../shared/i18n/index.js';
+import { UNSUPPORTED_GOAL_PROPOSAL_REQUEST } from '../../shared/conversations/goal-proposal-error.js';
 import { ensureDaemon } from '../daemon/lifecycle.js';
 import { createTuiConversationPort } from './tuiConversationPort.js';
 import type { ConversationCommand, ConversationOpen, ConversationPort, ConversationState, PortOutput, Submission } from './conversationPort.js';
@@ -206,6 +209,8 @@ export class ConversationIpcClient {
     if (this.view.connection !== 'connected' || attachmentId === undefined || resolved === undefined) {
       return { kind: 'error', code: 'unavailable_attachment', message: 'Conversation is disconnected' };
     }
+    const unsupported = this.unsupportedGoalProposal(command);
+    if (unsupported !== undefined) return unsupported;
     const preparing = this.imagePreparations;
     const submittingImage = this.imageSubmission;
     if (command.kind !== 'abort_turn' && (preparing !== undefined || submittingImage !== undefined)) {
@@ -226,6 +231,15 @@ export class ConversationIpcClient {
     }
     if (result.kind === 'error' && result.code === 'invalid_assignment') await this.reopen();
     return result;
+  }
+
+  unsupportedGoalProposal(command: ConversationCommand): Promise<Extract<Submission, { kind: 'error' }>> | undefined {
+    if (command.kind !== 'message' || command.goalProposalRequest === undefined || this.configDirectory === undefined) return undefined;
+    if (this.features?.goalProposalRequest === true
+      && (command.goalRevisionTarget === undefined || this.features.goalRevisionTarget === true)) return undefined;
+    return globalDaemonConfiguration(this.configDirectory).then(({ language = 'en' }) => ({
+      kind: 'error', code: UNSUPPORTED_GOAL_PROPOSAL_REQUEST, message: getLabel('director.unsupportedGoalProposalRequest', language),
+    }));
   }
 
   async inspectWorkers(): Promise<WorkerPoolInspection> {
@@ -365,11 +379,13 @@ export class ConversationIpcClient {
     socket.on('error', (error) => { if (this.socket === socket) this.disconnect(error); });
     socket.once('close', () => { if (this.socket === socket) this.disconnect(new Error('Daemon disconnected')); });
     socket.resume();
+    const features = this.features;
     await this.requestRead('open', { ...resolved,
       ...(this.agentOverrides === undefined ? {} : { agentOverrides: this.agentOverrides }),
-      ...(this.features?.conversationModel === true ? { conversationModel: true } : {}),
-      ...(this.features?.webHistoryPages === true && this.options?.webHistory !== undefined ? { webHistory: this.options.webHistory } : {}),
-      ...(this.features?.goalAgreementVersions === true && resolved.assignment.kind === 'daemon' ? { goalAgreementVersions: true } : {}),
+      ...(features?.goalAgreementVersions === true && resolved.assignment.kind === 'daemon' ? { goalAgreementVersions: true } : {}),
+      ...(features?.structuredGoalProposalEvents === true ? { structuredGoalProposalEvents: true } : {}),
+      ...(features?.conversationModel === true ? { conversationModel: true } : {}),
+      ...(features?.webHistoryPages === true && this.options?.webHistory !== undefined ? { webHistory: this.options.webHistory } : {}),
     }, (value) => {
       const result = z.object({ attachmentId: z.uuid(), read: ConversationReadMetadataSchema }).strict().parse(value);
       this.attachmentId = result.attachmentId;

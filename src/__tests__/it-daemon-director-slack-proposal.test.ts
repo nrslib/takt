@@ -32,6 +32,7 @@ import type { SlackClient, SlackEvent } from '../infra/slack/client.js';
 import { directorConversationRecord } from './helpers/conversation-fixtures.js';
 import { humanTurnText } from './helpers/daemon-turn.js';
 import { registerDirectorGoal } from '../features/manager/directorGoalRegistration.js';
+import { conversationLog, conversationPage } from '../features/web-ui/director-view-data.js';
 import { goalRecord } from './helpers/goal-fixtures.js';
 import { GitHubProvider } from '../infra/github/GitHubProvider.js';
 
@@ -204,7 +205,8 @@ it('saves a batch requested from a Slack message and posts a separate approval f
   const f = await fixture();
   const previous = await propose(f, '既存の登録案');
   const postedBefore = new Set(f.posts.keys());
-  const request = 'make-goal おすすめを1 Issueにつき1案';
+  const comment = 'おすすめを1 Issueにつき1案';
+  const request = `make-goals ${comment}`;
   const summaries = [1, 2].map((number) => ({
     ...summary, objective: `Issue #${number}: https://github.com/example/blog/issues/${number}`,
     managerId: f.managerId, repositoryDirectory: f.repository,
@@ -212,7 +214,7 @@ it('saves a batch requested from a Slack message and posts a separate approval f
   f.execute.mockClear();
   f.execute.mockImplementationOnce(async (input) => {
     expect(input.directorProposalBatch).toBe(true);
-    expect(humanTurnText(input.prompt)).toBe(request);
+    expect(humanTurnText(input.prompt)).toContain(comment);
     return { message: '登録案を確認してください', summary: null, proposalAction: { kind: 'create_batch', summaries },
       sessionId: undefined, assignment: undefined };
   });
@@ -230,6 +232,35 @@ it('saves a batch requested from a Slack message and posts a separate approval f
     .map((button) => JSON.parse(button.value!)));
   expect(approvals).toEqual(created.map(({ proposalId, revision }) => [{ conversationId: id, proposalId, revision }]));
   expect(await f.goals()).toEqual({ goals: [], errors: [] });
+});
+
+it('renders saved Slack proposal operations in Web history and redacts credentials in comments', async () => {
+  const f = await fixture();
+  f.execute.mockResolvedValue({ message: '作成内容を確認しました', summary: null, proposalAction: null,
+    sessionId: undefined, assignment: undefined });
+  const comment = '音声入力の件 token=fixture-value';
+  await f.receive(messageEvent('make-goal'));
+  await f.receive(messageEvent(`make-goals ${comment}`));
+
+  const turns = await new FileEventStore(f.directory).readTurns(id);
+  expect(turns.map(({ goalProposalRequest }) => goalProposalRequest)).toEqual([{ mode: 'single' }, { mode: 'batch', comment }]);
+  await f.restart();
+  const items = await f.snapshot();
+  const state = items.find((item) => item.kind === 'state');
+  if (state === undefined) throw new Error('Director snapshot is missing conversation state');
+  const snapshot = { connection: 'connected', readStatus: 'complete', state: state.state,
+    items: items.filter((item) => item.kind !== 'state' && item.kind !== 'remove'), error: null } as const;
+  const redacted = '音声入力の件 token=[REDACTED]';
+  const history = conversationPage(snapshot, undefined, [], undefined);
+  expect(history.messages.filter(({ role }) => role === 'user')).toEqual([
+    expect.objectContaining({ id: turns[0]!.operationId, text: '', goalProposalRequest: { mode: 'single' } }),
+    expect.objectContaining({ id: turns[1]!.operationId, text: '', goalProposalRequest: { mode: 'batch', comment: redacted } }),
+  ]);
+  expect(conversationLog(snapshot).events.filter(({ type }) => type === '操作')).toEqual([
+    { type: '操作', message: '', goalProposalMode: 'single' },
+    { type: '操作', message: redacted, goalProposalMode: 'batch' },
+  ]);
+  expect(f.execute).toHaveBeenCalledTimes(2);
 });
 
 it.each(['uncertain', 'deferred'] as const)(
@@ -719,7 +750,9 @@ it('settles a restored proposal turn after restart without repeating an accepted
   await f.drain();
 
   expect(deliverTurnBatch).toHaveBeenCalledWith(operationId, saved, expect.any(Function));
-  expect(await store.readTurns(id)).toEqual([{ operationId, acceptedSequence, pending: false, outcome: record.result.outcome }]);
+  expect(await store.readTurns(id)).toEqual([{
+    operationId, acceptedSequence, pending: false, goalProposalRequest: { mode: 'single' }, outcome: record.result.outcome,
+  }]);
   expect(f.execute).toHaveBeenCalledOnce();
   expect(await proposals(f)).toEqual(pendingProposals);
   expect(await f.notices()).toEqual(saved);

@@ -452,6 +452,38 @@ it.each([false, true])('attaches the displayed proposal to one Director message,
   ]));
 });
 
+it.each([
+  { text: '/make-goals', request: { mode: 'batch' } },
+  { text: '/make-goals 1 Issue に1案', request: { mode: 'batch', comment: '1 Issue に1案' } },
+  { text: '/make-goal Revise the columns', request: { mode: 'single', comment: 'Revise the columns' } },
+] as const)('sends $text with a saved Director proposal attached', async ({ text, request }) => {
+  const context = fixture();
+  await inspectSecond(context);
+  context.app.stdin.write(DOWN);
+  context.app.stdin.write(UP);
+  context.app.stdin.write(ENTER);
+  const { proposalId, revision } = context.b;
+  await vi.waitFor(() => expect(context.frame()).toContain(`${proposalId.slice(0, 8)} v${revision}`));
+
+  context.app.stdin.write(`\x1b[200~${text}\x1b[201~`);
+  context.app.stdin.write(ENTER);
+  await vi.waitFor(() => expect(context.client.commands()).toHaveLength(1));
+  const [command] = context.client.commands();
+  expect(command).toMatchObject({ kind: 'message', requestProposal: true });
+  if (command?.kind !== 'message') throw new Error('Expected a Director message');
+  expect(command.goalProposalRequest).toStrictEqual(request);
+  expect(command.requestProposalBatch).toBe(request.mode === 'batch' ? true : undefined);
+  expect(command.proposalReference).toEqual(request.mode === 'batch' ? undefined : { proposalId, revision });
+  if (request.mode === 'batch') {
+    context.app.stdin.write('表示項目を確認したい');
+    context.app.stdin.write(ENTER);
+    await vi.waitFor(() => expect(context.client.commands()).toStrictEqual([
+      command,
+      { kind: 'message', text: '表示項目を確認したい' },
+    ]));
+  }
+});
+
 it('verifies the inspected proposal without approving it and interrupts Quint from its detail', async () => {
   const context = fixture();
   await inspectSecond(context);
