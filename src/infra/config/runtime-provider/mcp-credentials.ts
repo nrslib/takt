@@ -1,7 +1,7 @@
 import type { McpServerConfig } from '../../../core/models/workflow-provider-options.js';
-import { addSensitiveValue, maskKnownSensitiveValues } from '../../../shared/utils/sensitive-text.js';
+import { addSensitiveValue, maskKnownSensitiveValues, userPasswordComponent } from '../../../shared/utils/sensitive-text.js';
 import { warnLegacyCredentials } from '../credentials.js';
-import { isMcpCredentialKey, mcpCredentialArguments, mcpUrlCredentials } from './mcp-credential-fields.js';
+import { isMcpCredentialKey, mcpCredentialArguments, mcpUrlCredentials, type McpCredentialArgument } from './mcp-credential-fields.js';
 
 const executionCredentials = new WeakMap<McpServerConfig, {
   nativeEnv: Record<string, string>;
@@ -57,12 +57,17 @@ export function hasMcpCredentialLiteral(value: string, header?: string): boolean
   return containsLiteral(value, header !== undefined && AUTHORIZATION_HEADER.test(header));
 }
 
-export function mcpCredentialArgumentLiteral(value: string, isHeader: boolean): { value: string; key?: string } | undefined {
-  const header = isHeader ? /^([!#$%&'*+.^_`|~A-Za-z0-9-]+):/u.exec(value) : null;
-  if (header === null) return containsLiteral(value) ? { value } : undefined;
+export function mcpCredentialArgumentLiterals({ value, kind }: McpCredentialArgument): { value: string; key?: string }[] {
+  const header = kind === 'header' ? /^([!#$%&'*+.^_`|~A-Za-z0-9-]+):/u.exec(value) : null;
+  if (header === null) {
+    if (!containsLiteral(value)) return [];
+    if (kind === 'cookie') return [{ value, key: 'Cookie' }];
+    const password = kind === 'user-password' ? userPasswordComponent(value) : undefined;
+    return password !== undefined && containsLiteral(password) ? [{ value }, { value: password }] : [{ value }];
+  }
   const key = header[1]!;
   const literal = value.slice(header[0].length).trimStart();
-  return isMcpCredentialKey(key) && hasMcpCredentialLiteral(literal, key) ? { value: literal, key } : undefined;
+  return isMcpCredentialKey(key) && hasMcpCredentialLiteral(literal, key) ? [{ value: literal, key }] : [];
 }
 
 export function warnLegacyRuntimeCredentials(path: string, servers: Record<string, McpServerConfig>): void {
@@ -78,9 +83,11 @@ export function warnLegacyRuntimeCredentials(path: string, servers: Record<strin
       for (const [key, value] of Object.entries(server.env ?? {})) {
         if (isMcpCredentialKey(key) && containsLiteral(value)) record(`${prefix}.env.${key}`, value);
       }
-      for (const [index, { value, isHeader }] of mcpCredentialArguments(server.args ?? [])) {
-        const literal = mcpCredentialArgumentLiteral(value, isHeader);
-        if (literal !== undefined) record(`${prefix}.args[${index}]`, literal.value);
+      for (const [index, argument] of mcpCredentialArguments(server.args ?? [])) {
+        const literals = mcpCredentialArgumentLiterals(argument);
+        if (literals.length === 0) continue;
+        keys.push(`${prefix}.args[${index}]`);
+        for (const { value, key } of literals) addSensitiveValue(values, value, key);
       }
       continue;
     }

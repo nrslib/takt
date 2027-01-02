@@ -5,7 +5,7 @@ import { RemoteCredentialsConfigSchema } from '../../core/models/daemon-config-s
 import { isConfigProviderOptionsPath, isSettingsLocalPathValue, listSettingsLocalPaths, settingsLocalPathPart, type SettingsPath, type SettingsYamlFile } from '../../core/models/settings-yaml.js';
 import { PROVIDER_CREDENTIAL_FIELDS } from '../../infra/config/credentials.js';
 import { isMcpCredentialKey, mcpCredentialArguments, mcpUrlCredentials } from '../../infra/config/runtime-provider/mcp-credential-fields.js';
-import { hasMcpCredentialLiteral, mcpCredentialArgumentLiteral } from '../../infra/config/runtime-provider/mcp-credentials.js';
+import { hasMcpCredentialLiteral, mcpCredentialArgumentLiterals } from '../../infra/config/runtime-provider/mcp-credentials.js';
 import { MAX_SETTINGS_YAML_BYTES, parseSettingsYaml, SettingsYamlInputError, SettingsYamlSyntaxError } from '../../infra/config/settingsYaml.js';
 import { addSensitiveValue, knownValueRanges, maskKnownSensitiveValues, maskSensitiveRanges, REDACTED_VALUE, substringSensitiveRanges } from '../../shared/utils/sensitive-text.js';
 import { LOCAL_PATH_MASK } from '../../shared/utils/redaction-markers.js';
@@ -310,13 +310,13 @@ function findCredentialNodes(doc: SettingsDocument, file: SettingsYamlFile, reso
           if (item.value !== REDACTED_VALUE) return item.value;
           return savedArgument?.(item) ?? item.value;
         });
-        for (const [index, { value, isHeader }] of mcpCredentialArguments(args)) {
-          const literal = mcpCredentialArgumentLiteral(value, isHeader);
+        for (const [index, argument] of mcpCredentialArguments(args)) {
+          const literals = mcpCredentialArgumentLiterals(argument);
           const item = items[index];
-          if (literal === undefined || item === undefined) continue;
+          if (literals.length === 0 || item === undefined) continue;
           mark(item, [...path, index]);
           argumentsByNode.set(item, args[index]!);
-          registerCredentialLiteral(literal);
+          literals.forEach(registerCredentialLiteral);
         }
       }
       resolved.items.forEach((item, index) => {

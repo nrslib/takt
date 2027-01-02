@@ -27,7 +27,8 @@ export function settingsErrorMessage(cause: unknown, defaultKey: string, include
     const { key } = cause.detail;
     const variables = 'variables' in cause.detail && cause.detail.variables !== null && typeof cause.detail.variables === 'object'
       ? cause.detail.variables as Record<string, unknown> : undefined;
-    return t(key, variables);
+    const message = t(key, variables);
+    return typeof variables?.project === 'string' ? t('settings.projectValidationError', { project: variables.project, message }) : message;
   }
   return includeMessage ? cause.message : t(defaultKey);
 }

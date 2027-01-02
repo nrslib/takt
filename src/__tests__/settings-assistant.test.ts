@@ -235,6 +235,32 @@ describe('settings privacy', () => {
       .toBe(source.replace('enabled: true', 'enabled: false'));
   });
 
+  it('protects copied Cookie values and passwords from non-header MCP arguments', () => {
+    const args = [
+      '--cookie', 'sid=fixture-cookie-split', '--cookie=other="fixture-cookie-inline"',
+      '--user', 'fixture-account:fixture-password-account', '--proxy-user=proxy:fixture-password-proxy',
+      '-u', 'short:fixture-password-short', '-Ucompact:fixture-password-compact',
+      '--token=opaque:ordinary-token-tail', '--mode', 'plain:ordinary-mode-tail',
+    ];
+    const source = [
+      'version: 1', 'mcp:', '  servers:', '    demo:', '      command: demo', `      args: ${JSON.stringify(args)}`,
+      'provider:', '  profiles:',
+      ...['cookie-split', 'cookie-inline', 'password-account', 'password-proxy', 'password-short', 'password-compact']
+        .map((suffix) => `    ${suffix}: {provider: mock, model: prefix-fixture-${suffix}}`),
+      '    ordinary: {provider: mock, model: ordinary-token-tail}', '',
+    ].join('\n');
+    const { content } = protectSettingsYaml(source, 'runtime.yaml');
+    expect(content).not.toMatch(/fixture-(?:cookie|password)-/u);
+    expect(settingsModelValues(source, 'runtime.yaml', new Set())).toMatchObject({
+      mcp: { servers: { demo: { args: [
+        '--cookie', '[REDACTED]', '[REDACTED]', '--user', '[REDACTED]', '[REDACTED]',
+        '-u', '[REDACTED]', '[REDACTED]', '[REDACTED]', '--mode', 'plain:ordinary-mode-tail',
+      ] } } },
+      provider: { profiles: { ordinary: { model: 'ordinary-token-tail' } } },
+    });
+    expect(restoreSettingsYaml(source, content + '# unrelated edit\n', 'runtime.yaml')).toBe(source + '# unrelated edit\n');
+  });
+
   it('preserves remote worker credential references when editing a comment', () => {
     const source = '# worker\ndaemon: {remote_worker: {credentials: {git: "${FIXTURE_GIT_TOKEN}"}}}\n';
     const edited = source.replace('# worker', '# remote worker');

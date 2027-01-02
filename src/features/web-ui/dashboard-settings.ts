@@ -3,6 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod/v4';
 import { resolveNonWorkflowProviderModelFromConfig } from '../../core/config/provider-resolution.js';
+import type { GlobalConfigSchema, ProjectConfigSchema } from '../../core/models/config-schemas.js';
 import type { RoutingTier } from '../../core/models/config-types.js';
 import type { SettingsYamlEditorSnapshot } from '../../core/models/settings-yaml.js';
 import { validateProviderModelRequirements } from '../../core/workflow/provider-model-requirements.js';
@@ -213,6 +214,7 @@ async function validateSettingsCombination(directory: string, target: SettingsYa
   restoredCredentials: SettingsCredentials): Promise<void> {
   const projectDirectory = target.scope === 'project' ? target.directory : undefined;
   const runtimeEdit = target.file === 'runtime.yaml';
+  const providerInputsChanged = changesProviderValidationInputs(target.file, original, source);
   async function readLayer(scope: SettingsYamlTarget['scope'], root: string | undefined) {
     async function read(file: SettingsYamlTarget['file']): Promise<string> {
       if (scope === target.scope && file === target.file) return source;
@@ -307,7 +309,7 @@ async function validateSettingsCombination(directory: string, target: SettingsYa
         }
       }
       if (config === undefined) {
-        if (capabilitiesNeedConfig && changesProviderValidationInputs('runtime.yaml', original, source)) {
+        if (capabilitiesNeedConfig && providerInputsChanged) {
           throwRelatedSyntaxError('config.yaml');
         }
         return;
@@ -367,14 +369,12 @@ async function validateSettingsCombination(directory: string, target: SettingsYa
         // Only changes independent of those inputs can be confirmed without it.
         const dependsOnRuntime = runtimeEdit
           ? hasActiveProviderContent(candidate?.provider) || hasDirectoryAssignments || candidate?.companion !== undefined
-          : changesProviderValidationInputs('config.yaml', original, source);
+          : providerInputsChanged;
         if (dependsOnRuntime) throwRelatedSyntaxError('runtime.yaml');
       }
 
       // Check runtime references first so a definite error is not hidden by an unavailable config input.
-      if (configUnavailable && (runtimeEdit
-        ? hasActiveProviderContent(candidate?.provider) && changesProviderValidationInputs('runtime.yaml', original, source)
-        : changesProviderValidationInputs('config.yaml', original, source))) {
+      if (configUnavailable && providerInputsChanged && (!runtimeEdit || hasActiveProviderContent(candidate?.provider))) {
         throwRelatedSyntaxError('config.yaml');
       }
     } catch (error) {
@@ -383,12 +383,20 @@ async function validateSettingsCombination(directory: string, target: SettingsYa
   }
 
   validateLayer(projectDirectory, projectSource);
-  if (target.scope === 'global') {
+  if (target.scope === 'global' && providerInputsChanged) {
     const { projects } = await readProjectRegistry(directory);
-    for (const { available, canonicalDirectory } of projects) {
+    for (const { available, canonicalDirectory, displayName } of projects) {
       if (!available) continue;
       const project = await readLayer('project', canonicalDirectory);
-      validateLayer(canonicalDirectory, project);
+      try {
+        validateLayer(canonicalDirectory, project);
+      } catch (error) {
+        if (!(error instanceof DashboardSettingsError) || error.detail === undefined || !('key' in error.detail)) throw error;
+        const name = diagnosticName(displayName, project);
+        throw new DashboardSettingsError(error.status, error.message, { cause: error }, {
+          key: error.detail.key, variables: { ...error.detail.variables, project: name },
+        });
+      }
     }
   }
 }
@@ -399,14 +407,28 @@ function throwRelatedSyntaxError(file: SettingsYamlTarget['file']): never {
 }
 
 function changesProviderValidationInputs(file: SettingsYamlTarget['file'], original: string | undefined, candidate: string): boolean {
-  // These fields are checked by the selected file's schema and are not inputs to provider resolution.
-  const independent = file === 'config.yaml'
-    ? new Set(['concurrency', 'task_poll_interval_ms', 'interactive_preview_steps', 'minimal_output',
-      'notification_sound', 'notification_sound_events', 'worktree_dir'])
-    : new Set(['version', 'loop_analysis']);
-  const providerInputs = (source: string) => Object.fromEntries(Object.entries(parseSettingsYaml(source, { file }).toJS() ?? {})
-    .filter(([key]) => !independent.has(key)));
-  return !isDeepStrictEqual(original === undefined ? {} : providerInputs(original), providerInputs(candidate));
+  const providerInputs = (source: string | undefined) => {
+    const value = source === undefined ? undefined : parseSettingsYaml(source, { file }).toJS();
+    if (file === 'runtime.yaml') {
+      const runtime: RuntimeProviderFile | null | undefined = value;
+      return { provider: runtime?.provider, companionEnabled: runtime?.companion?.enabled };
+    }
+    // Legacy signal collection distinguishes explicitly configured fields from defaults.
+    const config: z.input<typeof GlobalConfigSchema | typeof ProjectConfigSchema> | null | undefined = value;
+    return {
+      provider: config?.provider,
+      model: config?.model,
+      options: config?.provider_options,
+      personaProviders: config?.persona_providers,
+      routing: config?.provider_routing,
+      autoRouting: config?.auto_routing,
+      selector: config?.takt_providers?.selector?.provider,
+      assistant: config?.takt_providers?.assistant?.provider,
+      language: config?.language,
+      finalReviewEnabled: config?.manager?.final_review?.enabled,
+    };
+  };
+  return !isDeepStrictEqual(providerInputs(original), providerInputs(candidate));
 }
 
 function resolveManagerFinalReviewRuntimeProvider(section: RuntimeProviderSection, displayName: (name: string) => string) {

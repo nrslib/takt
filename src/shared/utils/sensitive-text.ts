@@ -284,11 +284,15 @@ function addCredentialComponents(values: Set<string>, rawValue: string): void {
   if (authorizationValue?.[1]) {
     values.add(authorizationValue[1]);
   }
-  const separator = value.indexOf(':');
-  if (separator >= 0 && separator + 1 < value.length) {
-    values.add(value.slice(separator + 1));
-  }
+  const password = userPasswordComponent(rawValue);
+  if (password !== undefined) values.add(password);
   addCookieValues(values, value);
+}
+
+export function userPasswordComponent(rawValue: string): string | undefined {
+  const value = stripMatchingQuotes(rawValue.trim());
+  const separator = value.indexOf(':');
+  return separator >= 0 && separator + 1 < value.length ? value.slice(separator + 1) : undefined;
 }
 
 function addCookieValues(values: Set<string>, value: string): void {

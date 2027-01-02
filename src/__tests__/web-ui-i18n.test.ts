@@ -93,6 +93,22 @@ describe('Web UI i18n', () => {
     expect(english).not.toMatch(/\p{Script=Hiragana}/u);
   });
 
+  it('displays the registered project and keeps the localized underlying validation error', () => {
+    const cause = Object.assign(new Error('internal details'), {
+      detail: { key: 'settings.unknownProfile', variables: { name: 'base-profile', project: 'registered-project' } },
+    });
+    const japanese = settingsErrorMessage(cause, 'settings.saveFailed');
+    setLocale('en');
+    const english = settingsErrorMessage(cause, 'settings.saveFailed');
+    for (const message of [japanese, english]) {
+      expect(message).toContain('registered-project');
+      expect(message).toContain('base-profile');
+      expect(message).not.toContain('internal details');
+    }
+    expect(japanese).toMatch(/プロジェクト/u);
+    expect(english).toMatch(/project/u);
+  });
+
   it('switches the translated label to English and persists the choice', () => {
     let stored = '';
     const storage = {

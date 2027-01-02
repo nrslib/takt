@@ -193,9 +193,17 @@ export function mcpUrlCredentials(url: string, purpose: McpUrlCredentialPurpose)
   return credentials;
 }
 
-interface McpCredentialArgument {
+export interface McpCredentialArgument {
   readonly value: string;
-  readonly isHeader: boolean;
+  readonly kind: 'header' | 'cookie' | 'user-password' | 'literal';
+}
+
+function credentialArgumentKind(name: string): McpCredentialArgument['kind'] {
+  const normalized = normalizeMcpFlagName(name);
+  if (name === '-H' || /(?:^|-)headers?$/u.test(normalized)) return 'header';
+  if (/(?:^|-)cookies?$/u.test(normalized)) return 'cookie';
+  if (name === '-u' || name === '-U' || normalized === 'user' || normalized === 'proxy-user') return 'user-password';
+  return 'literal';
 }
 
 export function mcpCredentialArguments(args: readonly string[]): Map<number, McpCredentialArgument> {
@@ -203,13 +211,13 @@ export function mcpCredentialArguments(args: readonly string[]): Map<number, Mcp
   for (let index = 0; index < args.length; index++) {
     const flag = parseMcpFlag(args[index]!);
     if (flag === undefined || !isMcpCredentialFlag(flag.name)) continue;
-    const isHeader = flag.name === '-H' || /(?:^|-)headers?$/u.test(normalizeMcpFlagName(flag.name));
+    const kind = credentialArgumentKind(flag.name);
     if (flag.inlineValue !== undefined) {
-      credentials.set(index, { value: flag.inlineValue, isHeader });
+      credentials.set(index, { value: flag.inlineValue, kind });
       continue;
     }
     const next = args[index + 1];
-    if (next !== undefined && !isMcpCredentialArgument(next)) credentials.set(++index, { value: next, isHeader });
+    if (next !== undefined && !isMcpCredentialArgument(next)) credentials.set(++index, { value: next, kind });
   }
   return credentials;
 }

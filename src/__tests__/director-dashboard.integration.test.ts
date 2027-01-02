@@ -2573,7 +2573,9 @@ it.each(['project', 'global'] as const)('resolves inherited capabilities at thei
   const original = scope === 'project' ? projectRuntime : globalRuntime;
   const settings = settingsClient('runtime.yaml', scope === 'project' ? project.id : undefined);
   const snapshot = await settings.read();
-  const content = original + 'loop_analysis: {enabled: true}\n';
+  const updatedGlobal = parseDocument(globalRuntime);
+  updatedGlobal.setIn(['provider', 'profiles', 'base', 'model'], 'updated-model');
+  const content = scope === 'project' ? original + 'loop_analysis: {enabled: true}\n' : updatedGlobal.toString();
   const rejected = await settings.save({ ...snapshot, content });
   expect(rejected.status).toBe(422);
   await expect(rejected.json()).resolves.toMatchObject({
@@ -2819,7 +2821,9 @@ it('checks the selected assignments of registered projects before saving global 
   const projectPath = join(projectDirectory, 'runtime.yaml');
   const defaults = { profile: 'base' };
   const valid = stringify({ version: 1, provider: { defaults, profiles: runtimeRoutingProfiles, auto_routing: runtimeRoutingPool } });
-  const original = '# before edit\n' + valid;
+  const original = stringify({ version: 1, provider: {
+    defaults, profiles: { ...runtimeRoutingProfiles, alt: { provider: 'mock', model: 'previous-model' } }, auto_routing: runtimeRoutingPool,
+  } });
   const project = stringify({ version: 1, provider: { defaults, assignments: {
     audit: { targets: { internal_agents: { selector: { pool: 'p' } } } },
   } } });
@@ -2948,11 +2952,13 @@ describe('Manager final review settings validation', () => {
     const projectConfigPath = join(projectDirectory, 'config.yaml');
     const projectRuntimePath = join(projectDirectory, 'runtime.yaml');
     const globalRuntime = runtime('codex', 'codex');
+    const previousRuntime = parseDocument(globalRuntime);
+    previousRuntime.setIn(['provider', 'profiles', 'codex', 'model'], 'previous-model');
     const projectRuntime = stringify({ version: 1, provider: {
       defaults: { profile: 'codex' }, profiles, targets: finalReviewTarget('pi'),
     } });
     await writeFile(configPath, enabled);
-    await writeFile(runtimePath, '# before edit\n' + globalRuntime);
+    await writeFile(runtimePath, previousRuntime.toString());
     await mkdir(projectDirectory, { recursive: true });
     await writeFile(projectConfigPath, disabled);
     await writeFile(projectRuntimePath, projectRuntime);
@@ -2962,7 +2968,7 @@ describe('Manager final review settings validation', () => {
     await expect(readFile(runtimePath, 'utf8')).resolves.toBe(globalRuntime);
 
     await writeFile(projectConfigPath, enabled);
-    await expectUnsupportedProvider(await settings.save({ ...await settings.read(), content: '# updated\n' + globalRuntime }));
+    await expectUnsupportedProvider(await settings.save({ ...await settings.read(), content: previousRuntime.toString() }));
     await expect(readFile(runtimePath, 'utf8')).resolves.toBe(globalRuntime);
     await expect(readFile(projectRuntimePath, 'utf8')).resolves.toBe(projectRuntime);
   });
@@ -3053,7 +3059,8 @@ it.each(['project', 'global'] as const)('validates effective project routing on 
   const validGlobal = runtime({ defaults, profiles: runtimeRoutingProfiles, auto_routing: runtimeRoutingPool });
   const validProject = runtime({ defaults, auto_routing: runtimeRoutingPool });
   const invalidProject = runtime({ defaults, auto_routing: { pools: runtimeRoutingPool.pools } });
-  const originalGlobal = '# before edit\n' + validGlobal;
+  const originalGlobal = runtime({ defaults, auto_routing: runtimeRoutingPool,
+    profiles: { ...runtimeRoutingProfiles, alt: { provider: 'mock', model: 'previous-model' } } });
   const originalProject = scope === 'project' ? '# before edit\n' + validProject : invalidProject;
   await mkdir(local, { recursive: true });
   await writeFile(globalPath, originalGlobal);
@@ -3101,8 +3108,10 @@ it.each(['global', 'project', 'registered project'] as const)('checks profile ti
   const beforeGlobal = await readFile(globalPath, 'utf8');
   const beforeProject = scope === 'global' ? undefined : await readFile(projectPath, 'utf8');
   const current = await settings.read();
+  const updatedGlobal = parseDocument(globalRuntime);
+  updatedGlobal.setIn(['provider', 'profiles', 'alt', 'model'], 'updated-model');
   const invalid = scope === 'project' ? invalidProject
-    : scope === 'global' ? runtime('low', 'high', runtimeRoutingProfiles) : '# after edit\n' + globalRuntime;
+    : scope === 'global' ? runtime('low', 'high', runtimeRoutingProfiles) : updatedGlobal.toString();
   const rejected = await settings.save({ ...current, content: invalid });
   expect(rejected.status).toBe(422);
   await expect(rejected.json()).resolves.toMatchObject({ detail: { key: 'settings.conflictingRoutingTiers' } });
@@ -3155,7 +3164,7 @@ it.each(['normal', 'audit', 'extends'] as const)('protects project settings in t
   const configPath = join(directory, 'config.yaml');
   const projectRuntimePath = join(local, 'runtime.yaml');
   const original = 'concurrency: 2\n';
-  const content = 'concurrency: 3\n';
+  const content = 'concurrency: 3\nmanager: {final_review: {enabled: false}}\n';
   const targets = (profile: string) => ({ internal_agents: { 'manager-final-review': { profile } } });
   const projectRuntime = (reference: string) => stringify({
     version: 1,
@@ -3199,7 +3208,7 @@ it.each(['config.yaml', 'runtime.yaml'] as const)('accepts a registered project 
   const local = join(repository, '.takt');
   const globalPath = join(directory, 'config.yaml');
   const original = 'concurrency: 2\n';
-  const content = 'concurrency: 3\n';
+  const content = 'concurrency: 3\nprovider: mock\n';
   await mkdir(local);
   await writeFile(globalPath, original);
   await writeFile(join(local, 'config.yaml'), file === 'config.yaml' ? 'null\n' : '{}\n');
