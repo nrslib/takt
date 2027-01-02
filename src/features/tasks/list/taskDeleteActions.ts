@@ -16,6 +16,11 @@ function getProjectDir(task: TaskListItem): string {
   return dirname(dirname(task.filePath));
 }
 
+export function cleanupPrMergeClone(projectDir: string, path: string): void {
+  assertReusableWorktreePath(projectDir, path);
+  rmSync(path, { recursive: true, force: true });
+}
+
 function cleanupBranchIfPresent(task: TaskListItem, projectDir: string, options?: DeleteBranchOptions): boolean {
   if (task.data?.merge_task === true) {
     if (task.worktreePath !== undefined) {
@@ -27,8 +32,7 @@ function cleanupBranchIfPresent(task: TaskListItem, projectDir: string, options?
         exists = false;
       }
       if (exists) {
-        assertReusableWorktreePath(projectDir, task.worktreePath);
-        rmSync(task.worktreePath, { recursive: true, force: true });
+        cleanupPrMergeClone(projectDir, task.worktreePath);
       }
     }
     return true;

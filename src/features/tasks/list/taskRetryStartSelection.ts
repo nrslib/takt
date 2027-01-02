@@ -3,6 +3,7 @@ import {
   type WorkflowRestartPoint,
   type WorkflowResumePoint,
 } from '../../../core/models/index.js';
+import { getWorkflowReference } from '../../../core/workflow/workflow-reference.js';
 import type { SelectOptionItem } from '../../../shared/prompt/index.js';
 import { warn } from '../../../shared/ui/index.js';
 import { sanitizeTerminalText } from '../../../shared/utils/text.js';
@@ -101,6 +102,19 @@ interface ResumeOption {
   selection: Extract<TaskRetryStartSelection, { kind: 'resume' }>;
 }
 
+// The built-in merge workflows end a failed Caccia attempt with a comment and ABORT.
+// Resume the recorded attempt without making arbitrary effect steps restart targets.
+function resolveRetryStack(workflow: WorkflowConfig, point: WorkflowResumePoint): WorkflowResumePoint['stack'] {
+  const [frame] = point.stack;
+  if (point.stack.length !== 1 || frame?.kind !== 'system' || frame.step !== 'caccia_failed'
+    || !frame.workflow_ref.startsWith('builtin:') || frame.workflow_ref !== getWorkflowReference(workflow)
+    || !workflow.name.startsWith('merge-')) return point.stack;
+  const occurrence = frame.step_iterations?.caccia;
+  const step = workflow.steps.find((candidate) => candidate.name === 'caccia');
+  if (occurrence === undefined || step?.effects?.length !== 1 || step.effects[0]?.type !== 'caccia') return point.stack;
+  return [{ ...frame, step: step.name, occurrence }];
+}
+
 function createResumeOption(
   rootWorkflow: WorkflowConfig,
   options: SelectTaskRetryStartOptions,
@@ -108,7 +122,7 @@ function createResumeOption(
   if (options.resumePoint === undefined) {
     return undefined;
   }
-  const stack = options.resumePoint.stack;
+  const stack = resolveRetryStack(rootWorkflow, options.resumePoint);
   const resolve = (): ReturnType<typeof resolveTaskRetryStackPath> => {
     try {
       return resolveTaskRetryStackPath(rootWorkflow, stack, options);

@@ -4,10 +4,11 @@ import { requeueTaktGoalTask,retryTaktGoalTask } from '../features/mcp/goalTaskR
 import type { Goal } from '../infra/goals/schema.js';
 import type { TaskState } from '../infra/task/types.js';
 import { goalRecord } from './helpers/goal-fixtures.js';
-const doubles = vi.hoisted(() => ({ get: vi.fn(), update: vi.fn(), states: vi.fn(), tasks: vi.fn(), exceeded: vi.fn(), ensure: vi.fn(), remove: vi.fn(), included: vi.fn(), sha: vi.fn(), unpublished: vi.fn(), lstat: vi.fn(), assertWorktree: vi.fn() }));
+const doubles = vi.hoisted(() => ({ get: vi.fn(), update: vi.fn(), states: vi.fn(), tasks: vi.fn(), exceeded: vi.fn(), ensure: vi.fn(), remove: vi.fn(), reserve: vi.fn(), cleanup: vi.fn(), included: vi.fn(), sha: vi.fn(), unpublished: vi.fn(), lstat: vi.fn(), assertWorktree: vi.fn() }));
 vi.mock('../infra/goals/store.js', () => ({ GoalStore: class { get = doubles.get; update = doubles.update; } }));
 vi.mock('../infra/task/runner.js', () => ({ TaskRunner: class { listTaskStateItems = doubles.states; listAllTaskItems = doubles.tasks; listFailedTasks = doubles.tasks; requeueExceededTask = doubles.exceeded; } }));
-vi.mock('../features/tasks/list/taskDeleteActions.js', () => ({ deleteTaskResources: doubles.remove }));
+vi.mock('../features/tasks/list/taskDeleteActions.js', () => ({ deleteTaskResources: doubles.remove, cleanupPrMergeClone: doubles.cleanup }));
+vi.mock('../infra/task/taskDeletionService.js', () => ({ TaskDeletionService: class { deleteLocalTaskWithInspection = doubles.reserve; } }));
 vi.mock('../infra/goals/git-command.js', () => ({ resolveGoalBranchSha: doubles.sha, isGoalCommitIncluded: doubles.included, hasUnpublishedPrWork: doubles.unpublished }));
 vi.mock('../shared/utils/pathBoundary.js', async (original) => ({ ...await original<typeof import('../shared/utils/pathBoundary.js')>(), lstatIfExists: doubles.lstat }));
 vi.mock('../features/tasks/execute/reusedWorktree.js', () => ({ assertReusableWorktreePath: doubles.assertWorktree }));
@@ -27,6 +28,7 @@ beforeEach(() => {
   doubles.states.mockImplementation(() => [state]);
   doubles.tasks.mockImplementation(() => [{ ...state, content: '元の指示', data: { task: '元の指示', start_step: 'implement', retry_note: '以前の注意' } }]);
   doubles.exceeded.mockImplementation(() => { state = { ...state, kind: 'pending', status: 'pending' }; });
+  doubles.reserve.mockImplementation(async (_target, inspect) => inspect());
   doubles.remove.mockReturnValue(true); doubles.included.mockResolvedValue(true); doubles.sha.mockResolvedValue('b'.repeat(40));
 });
 it('resumes exceeded work using its saved stop and does nothing on a repeated request', async () => {
@@ -149,7 +151,7 @@ it.each(['pending', 'completed'] as const)('removes a %s PR merge task without t
   expect((await removeTaktGoalTask({ ...input, reason: '仕上げタスクの片付け' }, {}, signal)).isError).toBeUndefined();
   expect(doubles.sha).not.toHaveBeenCalled();
   expect(doubles.included).not.toHaveBeenCalled();
-  expect(doubles.remove).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: input.taskName, kind: status }), { quiet: true, requireCleanupSuccess: true });
+  expect(doubles.reserve).toHaveBeenCalledExactlyOnceWith(state, expect.any(Function));
 });
 
 it.each(['pending', 'completed', 'failed', 'exceeded', 'pr_failed'] as const)(
@@ -162,11 +164,11 @@ it.each(['pending', 'completed', 'failed', 'exceeded', 'pr_failed'] as const)(
       expect((await removeTaktGoalTask({ ...input, reason: '片付け', discardUnmerged }, {}, signal)).isError).toBe(true);
     }
     expect(doubles.assertWorktree).toHaveBeenCalledWith(input.cwd, '/clone');
-    expect(doubles.unpublished).toHaveBeenCalledWith('/clone', goal.branch, undefined, signal);
-    expect(doubles.remove).not.toHaveBeenCalled();
+    expect(doubles.unpublished).toHaveBeenCalledWith('/clone', goal.branch, undefined, signal, 'removal');
+    expect(doubles.cleanup).not.toHaveBeenCalled();
     expect(doubles.update).not.toHaveBeenCalled();
     expect((await removeTaktGoalTask({ ...input, reason: '破棄', discardUnmerged: true }, {}, signal)).isError).toBeUndefined();
-    expect(doubles.remove).toHaveBeenCalledOnce();
+    expect(doubles.cleanup).toHaveBeenCalledExactlyOnceWith(input.cwd, '/clone');
     expect(goal.workLog.at(-1)!.summary).toContain('discardUnmerged: true');
   },
 );
@@ -180,8 +182,41 @@ it.each(['published', 'missing', 'inspection failure', 'invalid path'] as const)
     if (condition === 'invalid path') doubles.assertWorktree.mockImplementation(() => { throw new Error('Invalid path'); });
     const rejected = condition === 'inspection failure' || condition === 'invalid path';
     expect((await removeTaktGoalTask({ ...input, reason: '片付け' }, {}, signal)).isError).toBe(rejected ? true : undefined);
-    expect(doubles.remove).toHaveBeenCalledTimes(rejected ? 0 : 1);
+    expect(doubles.cleanup).toHaveBeenCalledTimes(condition === 'published' ? 1 : 0);
+    if (condition === 'published') {
+      expect(doubles.reserve).toHaveBeenCalledBefore(doubles.unpublished);
+      expect(doubles.unpublished).toHaveBeenCalledBefore(doubles.cleanup);
+    }
     expect(doubles.update).toHaveBeenCalledTimes(rejected ? 0 : 1);
     if (condition === 'missing' || condition === 'invalid path') expect(doubles.unpublished).not.toHaveBeenCalled();
   },
 );
+
+it('reports both sanitized causes when clone inspection and reservation release fail', async () => {
+  state = { ...state, mergeTask: true, worktreePath: '/clone' };
+  doubles.reserve.mockRejectedValue(new AggregateError([
+    new Error('Git unavailable at /private/project'), new Error('EACCES /private/tasks.yaml'),
+  ], 'Task cleanup and reservation release failed'));
+  const result = await removeTaktGoalTask({ ...input, reason: '片付け' }, {}, signal);
+  expect(result.isError).toBe(true);
+  const message = JSON.stringify(result.content);
+  expect(message).toContain('Git unavailable');
+  expect(message).toContain('permission denied');
+  expect(message).not.toContain('/private/');
+});
+
+it('sanitizes nested file errors without looping on cyclic aggregate causes', async () => {
+  state = { ...state, mergeTask: true };
+  const nested = new AggregateError([
+    new Error('ENOSPC /private/write'), new Error('EACCES /private/temporary'),
+  ], 'Private file operation and cleanup failed');
+  const failure = new AggregateError([new Error('Git unavailable'), nested], 'Task cleanup failed');
+  nested.errors.push(failure);
+  doubles.reserve.mockRejectedValue(failure);
+  const result = await removeTaktGoalTask({ ...input, reason: '片付け' }, {}, signal);
+  expect(result.isError).toBe(true);
+  const message = JSON.stringify(result.content);
+  expect(message).toContain('Git unavailable / Private file operation and cleanup failed / ENOSPC');
+  expect(message).toContain('permission denied');
+  expect(message).not.toContain('/private/');
+});

@@ -1,5 +1,5 @@
 import { savePublishedPrSummary, type WorkflowPrSummary } from '../../infra/pr-summary/service.js';
-import { mkdtempSync, readFileSync, rmSync, writeSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { resolveConfigValue } from '../../infra/config/index.js';
@@ -30,6 +30,7 @@ import { createCacciaCloneGitOperations, type CacciaGitOperations } from '../../
 import { createCacciaOutput, type CacciaDisplayOptions, type CacciaOutput } from './output.js';
 import type { WorkflowExecutionEventSink } from '../tasks/execute/types.js';
 import type { GoalPrClonePushIdentity } from '../../infra/goals/repository-push.js';
+import { removeCloneDirectory } from './temporary-clone.js';
 
 import {
   CACCIA_REPORT_FILE_NAME, CacciaWorkflowError, assertCacciaWorkflowComplete, parseCacciaWorkflowReport,
@@ -49,7 +50,7 @@ function cleanupOwnedTemporaryClonesOnExit(): void {
   for (const [cwd, releaseGitOperations] of [...ownedTemporaryClones]) {
     releaseGitOperations();
     try {
-      rmSync(cwd, { recursive: true, force: true });
+      removeCloneDirectory(cwd, true);
       ownedTemporaryClones.delete(cwd);
     } catch (error) {
       failures.push({ cwd, error });
@@ -84,7 +85,7 @@ function registerOwnedTemporaryClone(cwd: string, releaseGitOperations: () => vo
 
 function removeOwnedTemporaryClone(cwd: string, force: boolean): void {
   ownedTemporaryClones.get(cwd)?.();
-  rmSync(cwd, { recursive: true, force });
+  removeCloneDirectory(cwd, force);
   ownedTemporaryClones.delete(cwd);
   if (ownedTemporaryClones.size === 0 && temporaryCloneExitListenerInstalled) {
     process.removeListener('exit', cleanupOwnedTemporaryClonesOnExit);
