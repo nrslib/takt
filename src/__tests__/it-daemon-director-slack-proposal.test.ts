@@ -750,7 +750,9 @@ it('settles a restored proposal turn after restart without repeating an accepted
   await f.drain();
 
   expect(deliverTurnBatch).toHaveBeenCalledWith(operationId, saved, expect.any(Function));
-  expect(await store.readTurns(id)).toEqual([{ operationId, acceptedSequence, pending: false, outcome: record.result.outcome }]);
+  expect(await store.readTurns(id)).toEqual([{
+    operationId, acceptedSequence, pending: false, goalProposalRequest: { mode: 'single' }, outcome: record.result.outcome,
+  }]);
   expect(f.execute).toHaveBeenCalledOnce();
   expect(await proposals(f)).toEqual(pendingProposals);
   expect(await f.notices()).toEqual(saved);
