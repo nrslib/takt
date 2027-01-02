@@ -368,8 +368,10 @@ describe.each(['manager', 'director'] as const)('%s のスキル入力', (screen
     const view = await mount();
     await submit(view, command);
     const expected = command !== '/make-goal' ? { kind: 'message', text: command }
-      : screen === 'manager' ? { kind: 'message', text: getLabel('manager.goSummaryRequest', 'en'), display: false, requestProposal: true }
-        : { kind: 'message', text: getLabel('director.goalProposalRequest', 'en'), display: false, requestProposal: true };
+      : screen === 'manager' ? { kind: 'message', text: getLabel('manager.goSummaryRequest', 'en'), display: false, requestProposal: true,
+          goalProposalRequest: { mode: 'single' } }
+        : { kind: 'message', text: getLabel('director.goalProposalRequest', 'en'), display: false, requestProposal: true,
+            goalProposalRequest: { mode: 'single' } };
     await waitFor(() => expect(client.commands()).toEqual([expected]));
   });
 
@@ -377,7 +379,9 @@ describe.each(['manager', 'director'] as const)('%s のスキル入力', (screen
     const view = await mount();
     if (screen === 'manager') {
       await type(view, '/');
-      await waitFor(() => expect(stripAnsi(view.lastFrame() ?? '')).toMatch(/^❯ \/make-goal/mu));
+      await waitFor(() => expect(stripAnsi(view.lastFrame() ?? '')).toMatch(/^❯ \/make-goal /mu));
+      view.stdin.write(DOWN);
+      await waitFor(() => expect(stripAnsi(view.lastFrame() ?? '')).toMatch(/^❯ \/make-goals /mu));
       view.stdin.write(DOWN);
       await waitFor(() => expect(stripAnsi(view.lastFrame() ?? '')).toMatch(/^❯ \/verify/mu));
       view.stdin.write('\t');

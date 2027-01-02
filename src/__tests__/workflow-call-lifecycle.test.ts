@@ -8,7 +8,8 @@ import type {
   WorkflowState,
 } from '../core/models/index.js';
 import { createInitialState } from '../core/workflow/engine/state-manager.js';
-import { WorkflowCallExecutor } from '../core/workflow/engine/WorkflowCallExecutor.js';
+import { getWorkflowCallChildExecutionState, WorkflowCallExecutor } from '../core/workflow/engine/WorkflowCallExecutor.js';
+import type { SessionDiscard } from '../core/workflow/engine/session-invalidation.js';
 import { WorkflowCallRunner } from '../core/workflow/engine/WorkflowCallRunner.js';
 import { WorkflowEngine } from '../core/workflow/engine/WorkflowEngine.js';
 import { MAX_WORKFLOW_CALL_DEPTH } from '../core/workflow/workflow-call-depth.js';
@@ -17,6 +18,7 @@ import type {
   RuntimeStepResolution,
   WorkflowCallCompleteLifecycle,
   WorkflowEngineOptions,
+  WorkflowRunResult,
   WorkflowSharedRuntimeState,
   WorkflowStepFailureSummary,
 } from '../core/workflow/types.js';
@@ -73,6 +75,7 @@ interface HarnessOptions {
   setActiveResumePointError?: Error;
   terminalListenerError?: Error;
   rules?: WorkflowConfig['steps'][number]['rules'];
+  sessionDiscard?: SessionDiscard;
 }
 
 interface LifecycleHarness {
@@ -170,7 +173,9 @@ function createLifecycleHarness(options: HarnessOptions = {}): LifecycleHarness 
     options.childStatus ?? 'completed',
   );
   let childOptions: WorkflowEngineOptions | undefined;
-  const createEngine = vi.fn((_config, _cwd, _task, childEngineOptions: WorkflowEngineOptions) => {
+  const createEngine = vi.fn<ConstructorParameters<typeof WorkflowCallRunner>[0]['createEngine']>((
+    _config, _cwd, _task, childEngineOptions, onSessionDiscard,
+  ) => {
     childOptions = childEngineOptions;
     if (options.createEngineError !== undefined) {
       throw options.createEngineError;
@@ -178,25 +183,28 @@ function createLifecycleHarness(options: HarnessOptions = {}): LifecycleHarness 
     return {
       on: vi.fn(),
       runWithResult: options.runError === undefined
-        ? vi.fn().mockResolvedValue({
+        ? vi.fn(async (): Promise<WorkflowRunResult> => {
+          if (options.sessionDiscard !== undefined) {
+            onSessionDiscard?.(options.sessionDiscard.sessionKey, options.sessionDiscard.sessionId);
+          }
+          return {
             state: childState,
             ...(childState.status === 'completed'
               ? { returnValue: options.returnValue ?? 'approved' }
               : options.returnValue === undefined
                 ? {}
                 : { returnValue: options.returnValue }),
-            ...(childState.status === 'aborted'
+            ...(childState.status === 'aborted' && options.abortFailure !== undefined
               ? {
                   abort: {
                     kind: options.abortKind ?? 'iteration_limit',
                     reason: options.abortReason ?? 'Maximum steps reached',
-                    ...(options.abortFailure === undefined
-                      ? {}
-                      : { failure: options.abortFailure }),
+                    failure: options.abortFailure,
                   },
                 }
               : {}),
-          })
+          };
+        })
         : vi.fn().mockRejectedValue(options.runError),
     };
   });
@@ -640,12 +648,18 @@ describe('WorkflowCallRunner lifecycle events', () => {
     { name: 'normal', isolated: false },
     { name: 'isolated', isolated: true },
   ])('records failed when $name response rule resolution fails', async ({ isolated }) => {
+    const discard = { sessionKey: 'reviewer', sessionId: 'rejected-session' };
     const harness = createLifecycleHarness({
       rules: [normalizeRule({ condition: 'rejected', next: 'ABORT' })],
+      ...(isolated ? { sessionDiscard: discard } : {}),
     });
 
     const execution = isolated ? harness.executeIsolated() : harness.execute();
     await expect(execution).rejects.toThrow('no rule matched');
+    if (isolated) {
+      const error = await execution.catch((cause: unknown) => cause);
+      expect(getWorkflowCallChildExecutionState(error)?.sessionDiscards).toEqual([discard]);
+    }
 
     expectFailedLifecycle(harness.emit, 'no rule matched');
   });

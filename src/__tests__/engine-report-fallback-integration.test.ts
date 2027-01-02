@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { StructuredCaller } from '../agents/structured-caller.js';
 import type { RunAgentOptions } from '../agents/runner.js';
-import type { AgentResponse, WorkflowConfig } from '../core/models/index.js';
+import type { AgentResponse, NormalAgentWorkflowStep, WorkflowConfig } from '../core/models/index.js';
 import { WorkflowEngine } from '../core/workflow/index.js';
 import { formatMissingReportReference } from '../core/workflow/instruction/report-reference.js';
 import { reportPhaseEventTools } from '../core/workflow/report-phase-tools.js';
@@ -594,6 +594,76 @@ describe('WorkflowEngine report fallback integration', () => {
       providerModel: 'gpt-5-report',
     }]));
   });
+
+  it.each(['work-17', undefined])(
+    'records a DeepSeek fallback report separately and continues Phase 1 with %s',
+    async (workSessionId) => {
+      const model = 'deepseek-v4-flash';
+      const config = workflowConfig();
+      const reportStep: NormalAgentWorkflowStep = {
+        name: 'implement',
+        persona: 'coder',
+        personaDisplayName: 'Coder',
+        instruction: 'Prepare the report',
+        passPreviousResponse: false,
+        outputContracts: [{ name: 'review.md', format: '' }],
+        sessionKey: 'shared-review',
+        rules: [normalizeRule({ condition: 'approved', next: 'continue-work' })],
+      };
+      const workStep = {
+        ...reportStep,
+        name: 'continue-work',
+        instruction: 'Continue the work session',
+        session: 'continue' as const,
+        outputContracts: undefined,
+        rules: [normalizeRule({ condition: 'when(true)', next: 'COMPLETE' })],
+      };
+      const workKey = buildSessionKey(workStep, { provider: 'deepseek-harness', model });
+      const reportBody = '# Report\nGenerated in a separate DeepSeek session';
+      queueAttempt(response({ content: 'OpenCode work complete', sessionId: 'opencode-work' }));
+      for (const id of ['first', 'retry']) {
+        queueAttempt(response({ content: 'Rejected report' }), [
+          { type: 'tool_use', data: { id, tool: 'write', input: {} } },
+        ]);
+      }
+      queueAttempt(response({ content: reportBody, sessionId: 'report-42' }));
+      queueAttempt(response({ content: 'DeepSeek work complete' }));
+
+      const engine = new WorkflowEngine({ ...config, steps: [reportStep, workStep] }, tmpRoot, 'Review', {
+        projectCwd: tmpRoot,
+        provider: 'opencode',
+        model: 'opencode/qwen3-coder-next',
+        providerRouting: { steps: { 'continue-work': { provider: 'deepseek-harness', model } } },
+        reportFallbackProvider: { provider: 'deepseek-harness', model },
+        reportDirName: 'report-fallback-it',
+        initialSessions: workSessionId === undefined ? {} : { [workKey]: workSessionId },
+        structuredCaller: {
+          judgeStatus: vi.fn().mockResolvedValue({ candidateIndex: 0, method: 'structured_output' }),
+          evaluateCondition: vi.fn(), decomposeTask: vi.fn(), requestMoreParts: vi.fn(),
+        },
+      });
+
+      const state = await engine.run();
+
+      expect(state.status).toBe('completed');
+      expect(readFileSync(join(tmpRoot, '.takt', 'runs', 'report-fallback-it', 'reports', 'review.md'), 'utf8'))
+        .toBe(reportBody);
+      expect(state.personaSessions.get(workKey)).toBe(workSessionId);
+      expect([...state.personaSessions].filter(([, id]) => id === 'report-42')).toEqual([
+        [JSON.stringify([{ reportSessionFor: workKey }]), 'report-42'],
+      ]);
+      const calls = vi.mocked(runAgent).mock.calls;
+      expect(calls).toHaveLength(5);
+      expect(calls[3]?.[2]).toMatchObject({
+        executionPhase: 2, resolvedProvider: 'deepseek-harness', resolvedModel: model, mcpServerIdentity: undefined,
+      });
+      expect(calls[4]?.[2]).toMatchObject({
+        executionPhase: 1, resolvedProvider: 'deepseek-harness', resolvedModel: model, mcpServerIdentity: undefined,
+        sessionId: workSessionId,
+      });
+      expect(state.stepOutputs.get('continue-work')?.content).toBe('DeepSeek work complete');
+    },
+  );
 
   it.each([true, false])('passes actual work attempts to Phase 2 with provider logging disabled (session=%s)', async (withSession) => {
     queueAttempt(response({ status: 'error', content: '', error: 'provider failed' }), [

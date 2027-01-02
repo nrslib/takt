@@ -89,6 +89,7 @@ import { withWorkflowTargetContext } from '../provider-target-resolution.js';
 import { readResumeReportSnapshotManifest } from '../run/resume-report-snapshot.js';
 import { ResumeArtifactOccurrenceIndex } from '../run/resume-artifact-occurrence-index.js';
 import { readRunMetaBySlug } from '../run/run-meta.js';
+import type { SessionDiscardCallback, SessionDiscardPredicate } from './session-invalidation.js';
 import { resumeWorkflowMatches, validateWorkflowResumeRoot } from '../run/resume-point.js';
 const log = createLogger('workflow-engine');
 
@@ -166,8 +167,15 @@ export class WorkflowEngine extends EventEmitter {
   private readonly stepAbortSignalContext: WorkflowEngineServices['stepAbortSignalContext'];
   private readonly stepCoordinator: WorkflowEngineStepCoordinator;
   private readonly structuredCaller: StructuredCaller;
+  #onSessionDiscard?: SessionDiscardCallback;
+  #isSessionDiscarded?: SessionDiscardPredicate;
 
-  constructor(config: WorkflowConfig, cwd: string, task: string, options: WorkflowEngineOptions) {
+  constructor(
+    config: WorkflowConfig,
+    cwd: string,
+    task: string,
+    options: WorkflowEngineOptions,
+  ) {
     super();
     const publicResumeInvocationSource = options.sharedRuntime?.resumeInvocationSource;
     let resumePoint = options.resumePoint === undefined ? undefined : parseWorkflowResumePoint(options.resumePoint);
@@ -453,11 +461,17 @@ export class WorkflowEngine extends EventEmitter {
       commitDynamicParallelSelection: this.commitDynamicParallelSelection.bind(this),
       commitDynamicFacetSelection: this.commitDynamicFacetSelection.bind(this),
       updatePersonaSession: this.updatePersonaSession.bind(this),
+      onSessionDiscard: (sessionKey, sessionId) => this.#onSessionDiscard?.(sessionKey, sessionId),
+      isSessionDiscarded: (sessionKey, sessionId) => this.#isSessionDiscarded?.(sessionKey, sessionId) === true,
       resolveNextStepFromDone: this.resolveNextStepFromDone.bind(this),
       resetCycleDetector: () => this.cycleDetector.reset(),
       emitEvent: (event, ...args) => this.emitEvent(event, ...args),
-      createEngine: (nestedConfig, nestedCwd, nestedTask, nestedOptions): WorkflowCallChildEngine => {
+      createEngine: (
+        nestedConfig, nestedCwd, nestedTask, nestedOptions, onChildSessionDiscard, isChildSessionDiscarded,
+      ): WorkflowCallChildEngine => {
         const nestedEngine = new WorkflowEngine(nestedConfig, nestedCwd, nestedTask, nestedOptions);
+        nestedEngine.#onSessionDiscard = onChildSessionDiscard;
+        nestedEngine.#isSessionDiscarded = isChildSessionDiscarded;
         return {
           on: nestedEngine.on.bind(nestedEngine),
           runWithResult: () => getWorkflowRunExecutor(nestedEngine)(),

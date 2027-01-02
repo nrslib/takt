@@ -61,11 +61,13 @@ export function runHeadlessCli(
 ): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
     const executable = options.claudeCliPath ?? CLAUDE_COMMAND;
+    options.sessionDispatchGuard?.validate(options.sessionId);
     const child = crossSpawn(executable, args, {
       cwd: options.cwd,
       env: buildHeadlessEnv(options),
       stdio: ['ignore', 'pipe', 'pipe'],
     });
+    options.sessionDispatchGuard?.markDispatched();
 
     let stdout = '';
     let stderr = '';

@@ -21,6 +21,10 @@ import { ManagerServiceClient } from './helpers/manager-service-client.js';
 import { connectTestManagerMcp } from './helpers/manager-mcp.js';
 import { startManagerMcpConnection } from '../features/manager/managerMcpConnection.js';
 import { ManagerView } from '../features/manager/ManagerView.js';
+import { resolveDaemonConfigDirectory } from '../infra/daemon/ipcEndpoint.js';
+import { getGlobalConfigDir } from '../infra/config/paths.js';
+import { ConversationStateStore } from '../infra/daemon/conversationStateStore.js';
+import { conversationId } from '../infra/conversations/identity.js';
 import { createTaktMcpServer,TAKT_MCP_MANAGER_TOOL_NAMES } from '../features/mcp/server.js';
 import { invalidateGlobalConfigCache } from '../infra/config/global/globalConfig.js';
 import { invalidateResolvedConfigCache } from '../infra/config/resolveConfigValue.js';
@@ -1419,6 +1423,41 @@ describe('default stdio manager runtime assignment candidates', () => {
       invalidateResolvedConfigCache(cwd);
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  it('lists pending Manager proposals and reads the selected revision through the stdio entrypoint', async () => {
+    process.chdir(cwd);
+    process.argv = originalArgv.slice(0, 2);
+    const assignment = { kind: 'repository' as const, repositoryDirectory: cwd };
+    const target = conversationId(assignment);
+    const proposals = ['Export search results', 'Keep criteria for archived reports'].map((objective, index) => ({
+      proposalId: crypto.randomUUID(), revision: index + 1, repositoryDirectory: cwd,
+      summary: { objective, acceptanceCriteria: ['The agreed change is observable'], outOfScope: [], constraints: [] },
+    }));
+    const store = new ConversationStateStore(await resolveDaemonConfigDirectory(getGlobalConfigDir()));
+    await store.create({
+      schemaVersion: 2, id: target, assignment, agent: 'manager', counterpart: { namespace: 'local', id: 'operator' },
+      lastSpeaker: null, provider: 'mock', model: null, sessionId: null, bindings: [],
+      revision: 2, proposals, approvals: [], running: null,
+    });
+    const reader = await connectThroughDefaultStdio();
+    const listTool = (await reader.listTools()).tools.find(({ name }) => name === 'takt_list_goal_proposals');
+    expect(listTool?.description).toContain('restart listing at offset 0 before continuing');
+
+    const result = await reader.callTool({ name: 'takt_list_goal_proposals', arguments: { cwd } });
+    expect(result.isError, firstTextContent(result.content)).toBeUndefined();
+    const listResult = z.object({ proposals: z.array(z.object({ conversationId: z.string(), revision: z.number() })), retrieval: z.string() })
+      .parse(JSON.parse(firstTextContent(result.content)));
+    expect(listResult.retrieval).toContain('restart listing at offset 0 before continuing');
+    const listed = listResult.proposals;
+    expect(listed).toEqual([{ conversationId: target, revision: 1 }, { conversationId: target, revision: 2 }]);
+
+    const selected = await reader.callTool({ name: 'takt_get_goal_proposal',
+      arguments: { cwd, ...listed[1], path: 'summary.objective' } });
+    expect(selected.isError, firstTextContent(selected.content)).toBeUndefined();
+    expect(JSON.parse(firstTextContent(selected.content))).toMatchObject({
+      conversationId: target, revision: 2, content: proposals[1]?.summary.objective,
+    });
   });
 
   it('lists the intersection of manager and runtime assignments through the default stdio launch', async () => {

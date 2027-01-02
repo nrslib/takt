@@ -235,6 +235,22 @@ describe('TmuxTerminalBackend', () => {
     ]);
   });
 
+  it('cleans up the buffer without submitting when the resume is discarded during paste', async () => {
+    const backend = new TmuxTerminalBackend();
+    const discarded = new Error('discarded before input confirmation');
+    const validate = vi.fn().mockImplementationOnce(() => undefined).mockImplementationOnce(() => { throw discarded; });
+    const markDispatched = vi.fn();
+    mockSpawn.mockImplementation(() => createSpawnChild([], 0, ''));
+    await expect(backend.pasteText({ id: 'tmux-session', name: 'takt-session' }, 'prompt', {
+      validate, markDispatched,
+    })).rejects.toBe(discarded);
+    expect(getNonCaptureTmuxArgs()).toEqual([
+      ['paste-buffer', '-p', '-b', 'takt-session-prompt', '-t', 'takt-session'],
+      ['delete-buffer', '-b', 'takt-session-prompt'],
+    ]);
+    expect(markDispatched).not.toHaveBeenCalled();
+  });
+
   it('Given central execution, When the tmux buffer child starts, Then ownership environment is stripped', async () => {
     const backend = new TmuxTerminalBackend();
     const previousConfig = process.env.TAKT_CONFIG_DIR;

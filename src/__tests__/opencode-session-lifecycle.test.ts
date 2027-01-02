@@ -75,6 +75,28 @@ describe('OpenCode session lifecycle', () => {
     expect(invalidateServer).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    { sessionID: 'active-session', acceptMissingSession: true, stopped: true },
+    { sessionID: 'other-session', acceptMissingSession: true, stopped: false },
+    { sessionID: 'active-session', acceptMissingSession: undefined, stopped: false },
+  ] as const)('handles a missing $sessionID during cleanup (accept missing=$acceptMissingSession)', async ({
+    sessionID, acceptMissingSession, stopped,
+  }) => {
+    const invalidateServer = vi.fn();
+    const lifecycle = createOpenCodeSessionLifecycle({
+      client: { session: { abort: vi.fn().mockRejectedValue({ _tag: 'SessionNotFoundError', sessionID, message: 'missing session' }) } },
+      sessionId: 'active-session',
+      directory: '/workspace',
+      abortTimeoutMs: 50,
+      acceptMissingSession,
+      invalidateServer,
+    });
+    lifecycle.markPromptSent();
+
+    await expect(lifecycle.stopServerSessionOnce()).resolves.toMatchObject({ ok: stopped });
+    expect(invalidateServer).toHaveBeenCalledTimes(stopped ? 0 : 1);
+  });
+
   it('fails closed when abort rejects without exposing provider URL, session, directory, or authorization', async () => {
     const invalidateServer = vi.fn();
     const secret = `Authorization: Bearer ${'x'.repeat(240)}`;

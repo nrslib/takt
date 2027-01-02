@@ -83,19 +83,18 @@ function errorMessage(error: unknown): string | undefined {
 
 async function collectExistingSummaryIds(
   client: OpencodeClient,
-  sessionId: string,
-  directory: string,
+  request: Parameters<OpencodeClient['session']['messages']>[0],
   deadline: CompactionDeadline,
 ): Promise<ReadonlySet<string>> {
-  const result = await deadline.run((signal) => client.session.messages({ sessionID: sessionId, directory }, { signal }));
+  const result = await deadline.run((signal) => client.session.messages(request, { signal }));
   if (result.data === undefined) {
-    throw new Error(`OpenCode session messages not readable before summarize: ${sessionId}`);
+    throw new Error(`OpenCode session messages not readable before summarize: ${request.sessionID}`);
   }
   const ids = new Set<string>();
   for (const message of result.data) {
     const info = message.info as { id?: string; summary?: boolean } | undefined;
     if (info?.summary !== true) continue;
-    if (typeof info.id !== 'string') throw new Error(`OpenCode summary message has no id: ${sessionId}`);
+    if (typeof info.id !== 'string') throw new Error(`OpenCode summary message has no id: ${request.sessionID}`);
     ids.add(info.id);
   }
   return ids;
@@ -103,20 +102,19 @@ async function collectExistingSummaryIds(
 
 async function waitForSummary(
   client: OpencodeClient,
-  sessionId: string,
-  directory: string,
+  request: Parameters<OpencodeClient['session']['messages']>[0],
   existingIds: ReadonlySet<string>,
   deadline: CompactionDeadline,
 ): Promise<void> {
   while (true) {
-    const result = await deadline.run((signal) => client.session.messages({ sessionID: sessionId, directory }, { signal }));
+    const result = await deadline.run((signal) => client.session.messages(request, { signal }));
     if (result.data === undefined) {
-      throw new Error(`OpenCode session messages not readable while waiting for summary: ${sessionId}`);
+      throw new Error(`OpenCode session messages not readable while waiting for summary: ${request.sessionID}`);
     }
     const summary = [...result.data].reverse().find((message) => {
       const info = message.info as { id?: string; summary?: boolean } | undefined;
       if (info?.summary !== true) return false;
-      if (typeof info.id !== 'string') throw new Error(`OpenCode summary message has no id: ${sessionId}`);
+      if (typeof info.id !== 'string') throw new Error(`OpenCode summary message has no id: ${request.sessionID}`);
       return !existingIds.has(info.id);
     });
     if (summary === undefined) {
@@ -163,20 +161,22 @@ export async function compactOpenCodeSessionWithCoordinator(options: OpenCodeCom
     if (options.model === undefined && resolveModel === undefined) {
       throw new Error('OpenCode transport cannot resolve a runtime default model for session compaction');
     }
-    const modelRef = options.model === undefined
-      ? await deadline.run((signal) => resolveModel!.call(client.client, {
-        directory: options.cwd,
-        sessionID: options.sessionId,
-      }, { signal }))
-      : parseProviderModel(options.model, 'OpenCode model');
-    const existingIds = await collectExistingSummaryIds(client.client, options.sessionId, options.cwd, deadline);
-    await deadline.run((signal) => client.client.session.summarize({
+    const validate = options.validateSessionForDispatch;
+    const request = {
       sessionID: options.sessionId,
       directory: options.cwd,
+      ...(validate === undefined ? {} : { validateSession: () => validate(options.sessionId) }),
+    };
+    const modelRef = options.model === undefined
+      ? await deadline.run((signal) => resolveModel!.call(client.client, request, { signal }))
+      : parseProviderModel(options.model, 'OpenCode model');
+    const existingIds = await collectExistingSummaryIds(client.client, request, deadline);
+    await deadline.run((signal) => client.client.session.summarize({
+      ...request,
       providerID: modelRef.providerID,
       modelID: modelRef.modelID,
     }, { signal }));
-    await waitForSummary(client.client, options.sessionId, options.cwd, existingIds, deadline);
+    await waitForSummary(client.client, request, existingIds, deadline);
     throwIfSharedServerInvalidated(client.invalidationSignal);
   } finally {
     removeInvalidationListener?.();

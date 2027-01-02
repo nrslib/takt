@@ -7,6 +7,7 @@ import { getGlobalConfigDir } from '../config/paths.js';
 import { runPrivateFileExclusiveAsync } from '../../shared/utils/private-file-lock.js';
 import { spawnManagedProcess } from '../../shared/utils/spawn.js';
 import { resolveManagedNpmCommand } from '../deepseek-harness/npm-command.js';
+import { registerPiTransportDispatchHooks } from '../pi/transport-dispatch-hook.js';
 import { MANAGED_MODULES, type ManagedProvider } from './definitions.js';
 import { publishManagedGeneration, recoverManagedPublication, resolveManagedGeneration } from './generation.js';
 
@@ -98,6 +99,20 @@ export function claudeNativeExecutable(platform: NodeJS.Platform, arch: string, 
 export async function importManagedModules(provider: SdkProvider, entries: string[]): Promise<Record<string, unknown>[]> {
   const modules: Record<string, unknown>[] = [];
   const definitions = MANAGED_MODULES[provider];
+  if (provider === 'pi' && entries[0] !== undefined && entries[1] !== undefined) {
+    // The verified pi-ai entry lives under node_modules/@earendil-works/pi-ai/dist.
+    const directory = resolve(dirname(entries[1]), '../../../..');
+    const manifest = JSON.parse(await readFile(join(dirname(entries[1]), '..', 'package.json'), 'utf8')) as { version: string };
+    const googleEntry = await managedModulePath(directory, '@google/genai', '.');
+    const requireFromPi = createRequire(entries[1]);
+    const requireFromBedrock = createRequire(requireFromPi.resolve('@aws-sdk/client-bedrock-runtime'));
+    const handlers = new Set([
+      requireFromPi.resolve('@smithy/node-http-handler'),
+      requireFromBedrock.resolve('@smithy/node-http-handler'),
+    ]);
+    const bedrockHttpHandlers = await Promise.all([...handlers].map((entry) => ownedPath(directory, entry)));
+    registerPiTransportDispatchHooks(entries[0], entries[1], googleEntry, bedrockHttpHandlers, manifest.version);
+  }
   for (let i = 0; i < entries.length; i += 1) {
     const sdk = await import(pathToFileURL(entries[i]!).href) as Record<string, unknown>;
     const definition = definitions[i];

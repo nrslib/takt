@@ -813,6 +813,198 @@ it.each(['ja', 'en'] as const)('shows a short summary status without displaying 
   } finally { await fixture.cleanup(); }
 });
 
+it('saves two new Manager proposals from an indented TUI batch request with a comment', async () => {
+  const fixture = managerDaemonFixture('en');
+  const existing = conversationRecord(fixture.repository);
+  const comment = 'Create one proposal for each report action';
+  const summaries = ['Export each report', 'Search archived reports'].map((objective) => ({
+    ...fixture.summary, objective,
+  }));
+  fixture.setResponses([{ message: 'The two proposals are ready.', summary: summaries }]);
+  await new ConversationStateStore(fixture.directory).create(existing);
+  fixture.release();
+
+  try {
+    const tui = await fixture.start(fixture.repository, undefined);
+    await waitForManager(tui, existing.proposals[0]!.summary.objective);
+    await submitManagerText(tui, `    /make-goals ${comment}`);
+    const completedTurns = () => fixture.readObservations().filter(({ event, agent }) => event === 'provider_complete' && agent === 'manager');
+    await vi.waitFor(() => expect(completedTurns()).toHaveLength(1), { timeout: 30000 });
+    expect(completedTurns()).toEqual([
+      expect.objectContaining({ goalProposalRequest: { mode: 'batch', comment }, requestProposalBatch: true }),
+    ]);
+    for (const { objective } of summaries) await waitForManager(tui, objective);
+
+    await vi.waitFor(async () => {
+      const saved = await fixture.state();
+      expect(saved).toMatchObject({ id: existing.id, running: null, approvals: [], turn: null });
+      expect(saved?.proposals).toEqual([
+        ...existing.proposals,
+        ...summaries.map((summary) => expect.objectContaining({ repositoryDirectory: fixture.repository, summary })),
+      ]);
+      expect(new Set(saved?.proposals.map(({ proposalId }) => proposalId)).size).toBe(3);
+    }, { timeout: 30000 });
+    expect(await new GoalStore(fixture.repository).list()).toEqual({ goals: [], errors: [] });
+    await tui.exit();
+  } finally { await fixture.cleanup(); }
+});
+
+async function pendingProposalDialog(tui: ManagerTuiProcess): Promise<string> {
+  const frame = stripVTControlCharacters(await tui.frame());
+  const end = frame.indexOf(getLabel('manager.summary.confirmation', 'en'));
+  return end === -1 ? '' : frame.slice(frame.lastIndexOf('╭', end), end);
+}
+
+it.each([
+  { index: 1, decision: 'registered' }, { index: 0, decision: 'registered' },
+  { index: 1, decision: 'dismissed' }, { index: 0, decision: 'dismissed' },
+] as const)('redisplays proposal $index through the daemon and records it as $decision', async ({ index, decision }) => {
+  const fixture = managerDaemonFixture('en');
+  const existing = conversationRecord(fixture.repository);
+  const [first] = existing.proposals;
+  const second = { ...first!, proposalId: randomUUID(), revision: existing.revision + 1,
+    summary: { ...first!.summary, objective: 'Search archived reports' } };
+  const proposals = [first!, second];
+  const target = proposals[index]!;
+  const remaining = proposals[1 - index]!;
+  const message = 'The saved proposal is ready to review.';
+  fixture.setResponses([{ message, summary: null, proposalAction: { kind: 'redisplay' } }]);
+  await new ConversationStateStore(fixture.directory).create({ ...existing, revision: second.revision, proposals });
+
+  try {
+    const tui = await fixture.start(fixture.repository, undefined);
+    const dialog = () => pendingProposalDialog(tui);
+    await vi.waitFor(async () => expect(await dialog()).toContain(first!.summary.objective), { timeout: 30000 });
+    tui.key('\x1b');
+    await vi.waitFor(async () => expect(await dialog()).toBe(''), { timeout: 30000 });
+    tui.key('\x10');
+    await vi.waitFor(async () => expect(await dialog()).toContain(first!.summary.objective), { timeout: 30000 });
+    if (index === 1) {
+      tui.key('\x10');
+    }
+    await vi.waitFor(async () => expect(await dialog()).toContain(target.summary.objective), { timeout: 30000 });
+    for (let step = 0; step < 3; step++) tui.key('\x1b[A');
+    tui.key('\r');
+    await waitForManager(tui, `Proposal ${target.proposalId.slice(0, 8)} v${target.revision}`);
+    await submitManagerText(tui, '/make-goal Show the saved proposal');
+    await vi.waitFor(() => expect(fixture.readObservations()).toContainEqual(expect.objectContaining({
+      event: 'provider_start', agent: 'manager', summaryRequest: true,
+    })), { timeout: 30000 });
+    tui.key('\x10');
+    await vi.waitFor(async () => expect(await dialog()).toContain(remaining.summary.objective), { timeout: 30000 });
+    fixture.release();
+
+    await waitForManager(tui, message);
+    await vi.waitFor(async () => {
+      const opened = await dialog();
+      expect(opened).toContain(target.summary.objective);
+      expect(opened).not.toContain(remaining.summary.objective);
+    }, { timeout: 30000 });
+    const events = new FileEventStore(fixture.directory);
+    await vi.waitFor(async () => expect(await events.readTurns(existing.id)).toContainEqual(expect.objectContaining({
+      outcome: expect.objectContaining({ kind: 'completed', result: { kind: 'reply', message },
+        proposalEvent: expect.objectContaining({ proposals, reopenProposal: { proposalId: target.proposalId, revision: target.revision } }) }),
+    })), { timeout: 30000 });
+    expect(await fixture.state()).toMatchObject({ proposals, approvals: [] });
+    const goals = new GoalStore(fixture.repository);
+    expect(await goals.list()).toEqual({ goals: [], errors: [] });
+
+    await tui.ready(null);
+    if (decision === 'registered') {
+      tui.key('\x1b[A');
+      tui.key('\r');
+      await waitForManager(tui, getLabel('manager.summary.issueQuestion', 'en'));
+    }
+    tui.key('\r');
+    await vi.waitFor(async () => expect(await fixture.state()).toMatchObject({ running: null, proposals: [remaining],
+      approvals: [{ state: decision, proposalId: target.proposalId, revision: target.revision }] }), { timeout: 30000 });
+    expect((await goals.list()).goals.map(({ objective }) => objective)).toEqual(decision === 'registered' ? [target.summary.objective] : []);
+    await tui.exit();
+  } finally { await fixture.cleanup(); }
+});
+
+it.each(['same proposal', 'unselected', 'different proposal'] as const)(
+  'applies the current workspace selection to /verify after redisplay (%s)', async (selection) => {
+    const fixture = managerDaemonFixture('en');
+    const otherRepository = fixture.createRepository(join(fixture.directory, 'other-repository'));
+    mkdirSync(join(otherRepository, '.takt'));
+    writeFileSync(join(otherRepository, '.takt', 'config.yaml'), 'assistant:\n  formal_spec: true\n');
+    const workspace = await createWorkspace({ globalConfigDirectory: fixture.directory, name: 'Verification workspace',
+      repositoryDirectories: [fixture.repository, otherRepository] });
+    const assignment = { kind: 'workspace' as const, workspaceId: workspace.id };
+    const id = conversationId(assignment);
+    const existing = conversationRecord(fixture.repository);
+    const first = { ...existing.proposals[0]!, revision: 3 };
+    const second = { ...first, proposalId: randomUUID(), revision: 4, repositoryDirectory: otherRepository,
+      summary: { ...first.summary, objective: 'Search archived reports' } };
+    const reference = { proposalId: second.proposalId, revision: second.revision };
+    const message = 'The saved proposal is ready to verify.';
+    // A parse error retains the verifier's files and avoids requiring a model checker.
+    const specification = 'module verification { val incomplete = }';
+    const verificationRuns = join(otherRepository, '.takt', 'runs');
+    fixture.setResponses([
+      { message, summary: null, proposalAction: { kind: 'redisplay' } },
+      { message: 'Verification generation completed.', summary: null, content: `\`\`\`quint\n${specification}\n\`\`\`` },
+      { message: 'Verification reached the parser.', summary: null },
+    ]);
+    await new ConversationStateStore(fixture.directory).create({ ...existing, id, assignment, proposals: [first, second], bindings: [] });
+    const timeout = { timeout: 30000 };
+
+    try {
+      const tui = await fixture.start(fixture.repository, undefined);
+      const observer = selection === 'unselected' ? await fixture.start(fixture.repository, undefined) : undefined;
+      await observer?.ready(null);
+      await vi.waitFor(async () => expect(await pendingProposalDialog(tui)).toContain(first.summary.objective), timeout);
+      tui.key('\x1b');
+      await vi.waitFor(async () => expect(await pendingProposalDialog(tui)).toBe(''), timeout);
+      tui.key('\x10');
+      await vi.waitFor(async () => expect(await pendingProposalDialog(tui)).toContain(first.summary.objective), timeout);
+      tui.key('\x10');
+      await vi.waitFor(async () => expect(await pendingProposalDialog(tui)).toContain(second.summary.objective), timeout);
+      for (let step = 0; step < 3; step++) tui.key('\x1b[A');
+      tui.key('\r');
+      await waitForManager(tui, `Proposal ${second.proposalId.slice(0, 8)} v${second.revision}`);
+      await submitManagerText(tui, '/make-goal Show the saved proposal');
+      await vi.waitFor(() => expect(fixture.readObservations()).toContainEqual(expect.objectContaining({
+        event: 'provider_start', agent: 'manager', summaryRequest: true,
+      })), timeout);
+      if (selection === 'different proposal') {
+        tui.key('\x10');
+        await vi.waitFor(async () => expect(await pendingProposalDialog(tui)).toContain(first.summary.objective), timeout);
+      }
+      fixture.release();
+
+      const verificationTui = observer ?? tui;
+      await waitForManager(verificationTui, message);
+      await vi.waitFor(async () => expect(await pendingProposalDialog(verificationTui)).toContain(second.summary.objective), timeout);
+      await submitManagerText(verificationTui, '/verify');
+      const events = new FileEventStore(fixture.directory);
+      const readVerification = async () => (await events.readTurns(id)).find((turn) => turn.message === '/verify')?.outcome;
+      await vi.waitFor(async () => expect(await readVerification()).toMatchObject({ kind: 'completed', result: { kind: 'reply' } }), timeout);
+      const observations = fixture.readObservations();
+      const submitted = observations.filter(({ event, pid, command, method }) =>
+        event === 'request' && pid === verificationTui.child.pid && method === 'submit' && command === 'message').at(-1);
+      const providerStarts = observations.filter(({ event }) => event === 'provider_start');
+      expect(submitted).toBeDefined();
+      if (selection === 'same proposal') {
+        expect(submitted?.proposalReference).toEqual(reference);
+        const runs = readdirSync(verificationRuns).filter((name) => name.startsWith('verify-'));
+        expect(runs).toHaveLength(1);
+        expect(readFileSync(join(verificationRuns, runs[0]!, 'specs', 'spec.qnt'), 'utf8').trim()).toBe(specification);
+      } else {
+        expect(submitted?.proposalReference).toBeUndefined();
+        expect(providerStarts).toHaveLength(1);
+        expect(existsSync(verificationRuns)).toBe(false);
+        expect(await readVerification()).toMatchObject({ result: {
+          message: getLabel('manager.verifyProposalSelectionRequired', 'en'),
+        } });
+        await waitForManager(verificationTui, 'Open the Manager for this workspace');
+      }
+      await observer?.exit();
+      await tui.exit();
+    } finally { await fixture.cleanup(); }
+  });
+
 it('accepts a busy TUI message and executes it after the active turn completes', async () => {
   const fixture = managerDaemonFixture('en');
   try {

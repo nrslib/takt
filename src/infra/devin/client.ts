@@ -1,4 +1,5 @@
 import { mkdtemp, rm } from 'node:fs/promises';
+import { SessionDiscardedBeforeDispatch } from '../../shared/types/session-dispatch.js';
 import { join } from 'node:path';
 import { USAGE_MISSING_REASONS } from '../../core/logging/contracts.js';
 import type { AgentResponse, ProviderUsageSnapshot } from '../../core/models/index.js';
@@ -246,6 +247,7 @@ export class DevinClient {
         providerUsage,
       };
     } catch (rawError) {
+      if (rawError instanceof SessionDiscardedBeforeDispatch) throw rawError;
       const error = rawError as DevinExecError;
       // `runDevinAcpPrompt` attaches the session resolved mid-call (from
       // session/new) to the thrown error, so a failed turn can still be
