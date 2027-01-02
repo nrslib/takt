@@ -47,6 +47,7 @@ import {
   getPackageFromWorkflowDir,
   type FacetResolutionContext,
 } from '../../infra/config/loaders/workflowPackageScope.js';
+import { getBundledPromptIncludeFallback } from '../../shared/prompts/index.js';
 import {
   assertPathSegmentsAreSafe,
   isPathInside,
@@ -1406,6 +1407,7 @@ class DependencyPlanner {
         content,
         resource.path,
         includeRoots,
+        trustedRoot === undefined ? getBundledPromptIncludeFallback(context.lang) : undefined,
         trustedRoot === undefined ? undefined : new Set(),
       );
       this.#files.set(destination, content);
@@ -1419,6 +1421,7 @@ class DependencyPlanner {
     content: string,
     sourcePath: string,
     roots: readonly string[],
+    fallback: ReturnType<typeof getBundledPromptIncludeFallback> | undefined,
     checkedPaths?: Set<string>,
   ): void {
     for (const match of content.matchAll(INCLUDE_PATTERN)) {
@@ -1429,10 +1432,12 @@ class DependencyPlanner {
         throw new Error(`Invalid Workflow Maker facet include in ${sourcePath}`);
       }
       const relativePartial = join('partials', facetType, `${includeName}.md`);
-      const include = readFirstResource(
-        roots.map((root) => ({ root, path: join(root, relativePartial) })),
-        'facet include',
-      );
+      const candidates = roots.map((root) => ({ root, path: join(root, relativePartial) }));
+      const fallbackPath = fallback?.paths.get(`${facetType}/${includeName}`);
+      if (fallback !== undefined && fallbackPath !== undefined) {
+        candidates.push({ root: fallback.root, path: fallbackPath });
+      }
+      const include = readFirstResource(candidates, 'facet include');
       if (include === undefined) {
         throw new Error(`Workflow Maker could not resolve facet include "${facetType}/${includeName}"`);
       }
@@ -1452,6 +1457,7 @@ class DependencyPlanner {
           include.content,
           include.path,
           roots,
+          fallback,
           checkedPaths,
         );
       }

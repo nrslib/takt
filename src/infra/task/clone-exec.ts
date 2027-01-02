@@ -13,6 +13,7 @@ import { isTaskAbortError, TASK_EXECUTION_ABORTED_MESSAGE } from './clone-errors
 import { buildChildProcessEnv } from '../../shared/utils/child-process-env.js';
 import { executionEnvironment } from '../../shared/utils/execution-env.js';
 import { GITHUB_ACCOUNT_GIT_CONFIG } from '../../shared/utils/github-account-git.js';
+import { GIT_TRACE2_DISABLED } from './git-environment-settings.js';
 
 const log = createLogger('clone');
 const CLONE_FAILED_MESSAGE = 'Git clone failed';
@@ -136,8 +137,11 @@ function runIsolatedGitCommandAbortable(
   gitCwd: string,
   args: string[],
   abortSignal?: AbortSignal,
+  options?: { disableTrace2?: true },
 ): Promise<{ stdout: string; stderr: string }> {
-  return runGitCommandAbortable(gitCwd, args, abortSignal, isolatedGitEnv());
+  const env = isolatedGitEnv();
+  if (options?.disableTrace2 === true) Object.assign(env, GIT_TRACE2_DISABLED);
+  return runGitCommandAbortable(gitCwd, args, abortSignal, env);
 }
 
 // A destination that already holds files was not created by this clone attempt, so a failed attempt
@@ -249,14 +253,16 @@ export async function fetchCommitIntoIsolatedCloneAbortable(
   clonePath: string,
   commit: string,
   abortSignal?: AbortSignal,
+  options?: { disableTrace2?: true; recurseSubmodules?: false },
 ): Promise<void> {
   try {
     await runIsolatedGitCommandAbortable(clonePath, [
       'fetch',
       '--no-write-fetch-head',
+      ...(options?.recurseSubmodules === false ? ['--no-recurse-submodules'] : []),
       projectDir,
       commit,
-    ], abortSignal);
+    ], abortSignal, options);
   } catch (err) {
     if (isTaskAbortError(err)) {
       throw err;

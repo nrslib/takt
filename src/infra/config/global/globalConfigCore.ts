@@ -244,6 +244,7 @@ export class GlobalConfigManager {
         parsed.pipeline as { default_branch_prefix?: string; commit_message_template?: string; pr_body_template?: string } | undefined,
       ),
       caccia: parsed.caccia,
+      prSummary: parsed.pr_summary,
       daemon: parsed.daemon === undefined ? undefined : {
         managerGithubAccounts: parsed.daemon.manager_github_accounts,
         remoteWorker: parsed.daemon.remote_worker === undefined ? undefined : {

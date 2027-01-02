@@ -1,4 +1,4 @@
-import { open, unlink } from 'node:fs/promises';
+import { open, stat, unlink } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { observeProcess, readProcessOwner } from '../infra/daemon/process.js';
@@ -179,6 +179,201 @@ describe('daemon storage deadlines', () => {
 });
 
 describe('FileAsyncLock acquisition-only deadline', () => {
+  const publicationPurpose = 'summary-publication';
+
+  it.each(['local', 'foreign'] as const)('pauses the deadline for the current %s publication owner', async (kind) => {
+    const owner = { pid: kind === 'local' ? process.pid : 123456, startTime: 'publication-start' };
+    vi.mocked(readProcessOwner).mockResolvedValue({ pid: process.pid, startTime: 'publication-start' });
+    vi.mocked(observeProcess).mockResolvedValue({ kind: 'alive', owner });
+    const lock = new FileAsyncLock();
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    let holding: Promise<void> | undefined;
+    if (kind === 'local') {
+      const ownership = { ...options(), ownerPurpose: publicationPurpose };
+      holding = lock.exclusiveWithAcquisitionTimeout(path, async () => {
+        entered.resolve();
+        await release.promise;
+      }, ownership);
+      await entered.promise;
+    } else {
+      files.set(path, Buffer.from(JSON.stringify({ ...owner, purpose: publicationPurpose, token: 'published-acquisition' })));
+    }
+    const waiting = vi.fn(async () => 42);
+    const cancelled = vi.fn(async () => 0);
+    const cancellation = new AbortController();
+    const acquisitionOptions = { ...options(), pauseAcquisitionTimeoutFor: publicationPurpose };
+    const first = lock.exclusiveWithAcquisitionTimeout(path, cancelled, { ...acquisitionOptions, signal: cancellation.signal });
+    const firstResult = expect(first).rejects.toMatchObject({ name: 'AbortError' });
+    const second = lock.exclusiveWithAcquisitionTimeout(path, waiting, acquisitionOptions);
+    const secondResult = expect(second).resolves.toBe(42);
+    await vi.advanceTimersByTimeAsync(4_000);
+    cancellation.abort();
+    await firstResult;
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(cancelled).not.toHaveBeenCalled();
+    expect(waiting).not.toHaveBeenCalled();
+    if (kind === 'local') {
+      release.resolve();
+      await holding;
+    } else {
+      files.delete(path);
+      await vi.advanceTimersByTimeAsync(25);
+    }
+    await secondResult;
+    expect(files.size).toBe(0);
+  });
+
+  it('keeps the acquisition retry budget while a summary owns the same lock', async () => {
+    const lock = new FileAsyncLock();
+    const owner = { pid: 123456, startTime: 'publication-start' };
+    files.set(path, Buffer.from(JSON.stringify({ ...owner, purpose: publicationPurpose, token: 'summary' })));
+    vi.mocked(observeProcess).mockResolvedValue({ kind: 'alive', owner });
+    const diagnosticWriter = vi.fn();
+    const action = vi.fn(async () => 42);
+    const saving = lock.save([path], {
+      signal: options().signal, operation: 'goal-agreement', acquisitionOnly: true,
+      pauseAcquisitionTimeoutFor: publicationPurpose, diagnosticWriter,
+    }, action);
+    const result = expect(saving).resolves.toBe(42);
+    try {
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect(action).not.toHaveBeenCalled();
+      expect(diagnosticWriter).not.toHaveBeenCalled();
+    } finally {
+      files.delete(path);
+      await vi.advanceTimersByTimeAsync(25);
+      await result;
+    }
+    expect(action).toHaveBeenCalledOnce();
+  });
+
+  it('counts ordinary contention before and after a publication on the same path', async () => {
+    const lock = new FileAsyncLock();
+    const owner = { pid: 123456, startTime: 'publication-start' };
+    const ordinary = Buffer.from(JSON.stringify({ ...owner, token: 'ordinary-acquisition' }));
+    const publication = Buffer.from(JSON.stringify({ ...owner, token: 'published-acquisition', purpose: publicationPurpose }));
+    vi.mocked(observeProcess).mockResolvedValue({ kind: 'alive', owner });
+    files.set(path, ordinary);
+    const action = vi.fn();
+    const acquisition = { ...options(), pauseAcquisitionTimeoutFor: publicationPurpose };
+    const request = lock.exclusiveWithAcquisitionTimeout(path, action, acquisition);
+    const result = expect(request).rejects.toMatchObject({ name: 'TimeoutError' });
+    await vi.advanceTimersByTimeAsync(2_000);
+    files.set(path, publication);
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(action).not.toHaveBeenCalled();
+    files.set(path, ordinary);
+    await vi.advanceTimersByTimeAsync(3_050);
+    await result;
+    expect(action).not.toHaveBeenCalled();
+    expect(files.get(path)).toBe(ordinary);
+  });
+
+  it.each(['publication', 'ordinary'] as const)('checks the new %s owner at the acquisition deadline', async (purpose) => {
+    const lock = new FileAsyncLock();
+    const owner = { pid: 123456, startTime: 'fixture-start' };
+    const nextOwner = { ...owner, pid: 123457 };
+    files.set(path, Buffer.from(JSON.stringify({ ...owner, token: 'ordinary-acquisition' })));
+    vi.mocked(observeProcess).mockImplementation(async ({ pid }) =>
+      ({ kind: 'alive', owner: { ...owner, pid } }));
+    const action = vi.fn(async () => 42);
+    const result = vi.fn();
+    const request = lock.exclusiveWithAcquisitionTimeout(path, action, {
+      ...options(), pauseAcquisitionTimeoutFor: publicationPurpose,
+    }).then(value => result(value), (error: unknown) => result(error));
+    try {
+      await vi.advanceTimersByTimeAsync(4_990);
+      files.set(path, Buffer.from(JSON.stringify({
+        ...nextOwner, token: 'next-acquisition', purpose: purpose === 'publication' ? publicationPurpose : undefined,
+      })));
+      await vi.advanceTimersByTimeAsync(10);
+      expect(action).not.toHaveBeenCalled();
+      if (purpose === 'ordinary') {
+        expect(result).toHaveBeenCalledWith(expect.objectContaining({ name: 'TimeoutError' }));
+      } else {
+        await vi.advanceTimersByTimeAsync(6_000);
+        expect(result).not.toHaveBeenCalled();
+        files.delete(path);
+        await vi.advanceTimersByTimeAsync(25);
+        await request;
+        expect(action).toHaveBeenCalledOnce();
+        expect(result).toHaveBeenCalledWith(42);
+      }
+    } finally {
+      files.delete(path);
+      await vi.advanceTimersByTimeAsync(25);
+      await request;
+    }
+  });
+
+  it.each(['writing owner record', 'owner changed during verification'] as const)(
+    'rechecks ownership at the deadline while %s', async (phase) => {
+      const lock = new FileAsyncLock();
+      const ordinary = { pid: 123456, startTime: 'ordinary-start', token: 'ordinary-acquisition' };
+      const publisher = { pid: 123457, startTime: 'publication-start', token: 'published-acquisition', purpose: publicationPurpose };
+      const publishing = Buffer.from(JSON.stringify(publisher));
+      const writing = phase === 'writing owner record';
+      const verification = deferred<void>();
+      vi.mocked(stat).mockImplementation(async () => ({ mtimeMs: Date.now() }) as Awaited<ReturnType<typeof stat>>);
+      vi.mocked(observeProcess).mockImplementation(async (owner) => {
+        if (!writing && owner.pid === publisher.pid) await verification.promise;
+        return { kind: 'alive', owner };
+      });
+      files.set(path, Buffer.from(JSON.stringify(ordinary)));
+      const action = vi.fn(async () => 42);
+      const result = vi.fn();
+      const request = lock.exclusiveWithAcquisitionTimeout(path, action, {
+        ...options(), pauseAcquisitionTimeoutFor: publicationPurpose,
+      }).then(value => result(value), (error: unknown) => result(error));
+      try {
+        await vi.advanceTimersByTimeAsync(4_990);
+        files.set(path, writing ? Buffer.alloc(0) : publishing);
+        await vi.advanceTimersByTimeAsync(60);
+        expect(result).not.toHaveBeenCalled();
+        expect(action).not.toHaveBeenCalled();
+        if (!writing) expect(observeProcess).toHaveBeenCalledWith(
+          { pid: publisher.pid, startTime: publisher.startTime }, expect.anything());
+
+        const successor = Buffer.from(JSON.stringify({ ...ordinary, token: 'successor-acquisition' }));
+        files.set(path, writing ? publishing : successor);
+        verification.resolve();
+        await vi.advanceTimersByTimeAsync(25);
+        if (writing) {
+          await vi.advanceTimersByTimeAsync(6_000);
+          expect(result).not.toHaveBeenCalled();
+          files.set(path, successor);
+          await vi.advanceTimersByTimeAsync(75);
+        }
+        expect(result).toHaveBeenCalledWith(expect.objectContaining({ name: 'TimeoutError' }));
+        expect(action).not.toHaveBeenCalled();
+        expect(files.get(path)).toBe(successor);
+      } finally {
+        verification.resolve();
+        files.delete(path);
+        await vi.advanceTimersByTimeAsync(25);
+        await request;
+      }
+    },
+  );
+
+  it('applies the ordinary five-second deadline while a different path is publishing', async () => {
+    const lock = new FileAsyncLock();
+    const owner = { pid: 123456, startTime: 'publication-start' };
+    const otherPath = path + '.other';
+    files.set(path, Buffer.from(JSON.stringify({ ...owner, token: 'ordinary-acquisition' })));
+    files.set(otherPath, Buffer.from(JSON.stringify({ ...owner, token: 'published-acquisition', purpose: publicationPurpose })));
+    vi.mocked(observeProcess).mockResolvedValue({ kind: 'alive', owner });
+    const action = vi.fn();
+    const acquisition = { ...options(), pauseAcquisitionTimeoutFor: publicationPurpose };
+    const request = lock.exclusiveWithAcquisitionTimeout(path, action, acquisition);
+    const result = expect(request).rejects.toMatchObject({ name: 'TimeoutError' });
+    await vi.advanceTimersByTimeAsync(5_000);
+    await result;
+    expect(action).not.toHaveBeenCalled();
+    expect(files.has(otherPath)).toBe(true);
+  });
+
   it.each([[4_000, false], [3_000, true], [4_000, true]] as const)(
     'counts only measured writes after %i ms of lock wait (write: %s)', async (lockWaitMs, writes) => {
     const { installDaemonErrorLog } = await import('../infra/daemon/diagnostics.js');

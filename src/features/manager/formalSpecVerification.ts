@@ -46,7 +46,7 @@ export async function verifyManagerConversation(
   };
   const generator = ctx.provider.setup({ name: 'manager', systemPrompt: withProgressNotesGuidance([
     buildFormalSpecGenerationSystemPrompt(ctx.lang),
-    loadTemplate('manager_formal_spec_instructions', ctx.lang, {
+    loadTemplate('manager/instructions/formal_spec', ctx.lang, {
       formalSpecComments: configuration.comments, formalSpecVerifierConstraints: '', verificationRepository: JSON.stringify(configuration.repositoryDirectory),
     }),
   ].join('\n\n'), ctx.lang) });

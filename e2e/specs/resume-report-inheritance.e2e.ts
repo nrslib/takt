@@ -6,10 +6,11 @@ import {
   createIsolatedEnv,
   updateIsolatedConfig,
   type IsolatedEnv,
-} from '../helpers/isolated-env';
-import { runTakt } from '../helpers/takt-runner';
-import { createLocalRepo, type LocalRepo } from '../helpers/test-repo';
+} from '../helpers/isolated-env.js';
+import { runTakt } from '../helpers/takt-runner.js';
+import { createLocalRepo, type LocalRepo } from '../helpers/test-repo.js';
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { summaryKey } from '../../src/infra/pr-summary/store.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -41,7 +42,7 @@ function readMeta(repoPath: string, slug: string): RunMetaJson {
 // v3-r4 の resume 境界バグの再現条件そのものを固定する:
 // producer（first-review）がレポートを書いた後、consumer（arbitrate）で abort。
 // resume（新 run slug）で resume 位置が consumer 自身になるため、旧 run の
-// reports/ を継承しないと {report:first-review.md} が構造的に解決不能になる。
+// reports/ を継承しないと {report:summary.md} が構造的に解決不能になる。
 describe('E2E: Resume inherits the source run report snapshot (mock)', () => {
   let isolatedEnv: IsolatedEnv;
   let repo: LocalRepo;
@@ -90,9 +91,12 @@ describe('E2E: Resume inherits the source run report snapshot (mock)', () => {
     const sourceSlug = firstSlugs[0]!;
     const sourceMeta = readMeta(repo.path, sourceSlug);
     expect(['aborted', 'failed']).toContain(sourceMeta.status);
-    const sourceReport = join(repo.path, '.takt', 'runs', sourceSlug, 'reports', 'first-review.md');
+    const sourceReport = join(repo.path, '.takt', 'runs', sourceSlug, 'reports', 'summary.md');
     expect(existsSync(sourceReport)).toBe(true);
     const sourceReportContent = readFileSync(sourceReport, 'utf-8');
+    const summaryDirectory = join(repo.path, '.takt', 'summaries');
+    expect(existsSync(summaryDirectory)).toBe(false);
+    writeFileSync(join(repo.path, 'README.md'), '# test\nUnstaged change for the resumed run\n');
 
     // 2走目: takt resume（非TTYでは先頭アクション Requeue が自動選択される）。
     // resume 位置は abort したステップ（arbitrate = consumer 自身）。
@@ -113,7 +117,7 @@ describe('E2E: Resume inherits the source run report snapshot (mock)', () => {
     const resumedMeta = readMeta(repo.path, resumedSlug);
 
     // 新 run は旧 run の reports/ を継承したスナップショットを持つ。
-    const inheritedReport = join(repo.path, '.takt', 'runs', resumedSlug, 'reports', 'first-review.md');
+    const inheritedReport = join(repo.path, '.takt', 'runs', resumedSlug, 'reports', 'summary.md');
     expect(existsSync(inheritedReport)).toBe(true);
     expect(readFileSync(inheritedReport, 'utf-8')).toBe(sourceReportContent);
 
@@ -127,9 +131,37 @@ describe('E2E: Resume inherits the source run report snapshot (mock)', () => {
       'utf-8',
     )) as { sourceRunSlug: string; files: Array<{ path: string; sha256: string }> };
     expect(manifest.sourceRunSlug).toBe(sourceSlug);
-    expect(manifest.files.some((file) => file.path === 'first-review.md')).toBe(true);
+    expect(manifest.files.some((file) => file.path === 'summary.md')).toBe(true);
 
     // consumer 自身から resume して完走する（v3-r4 では構造的に不可能だった）。
     expect(resumedMeta.status).toBe('completed');
+    const summaryFile = `${summaryKey('run', resumedSlug)}.html`;
+    expect(readdirSync(summaryDirectory).filter((name) => name.endsWith('.html'))).toEqual([summaryFile]);
+    const html = readFileSync(join(summaryDirectory, summaryFile), 'utf-8');
+    expect(html).toContain('README.md');
+    expect(html).toContain('+Unstaged change for the resumed run');
+    expect(html).toContain('Review the inherited change');
+    expect(html).toContain('Evidence from the original run');
   }, 480_000);
+
+  it('should save a summary after a successful direct CLI task', () => {
+    const scenarioPath = join(isolatedEnv.taktDir, 'direct-summary.json');
+    writeFileSync(scenarioPath, JSON.stringify([{
+      status: 'done', content: '[EXECUTE:1]\n\nDone.',
+      file_writes: [{ path: 'README.md', content: '# test\nChange from direct CLI task\n' }],
+    }]));
+    const result = runTakt({
+      args: ['--task', 'Record a direct change', '--workflow', resolve(__dirname, '../fixtures/workflows/mock-single-step.yaml')],
+      cwd: repo.path,
+      env: { ...isolatedEnv.env, TAKT_MOCK_SCENARIO: scenarioPath },
+    });
+    expect(result.exitCode).toBe(0);
+    const [slug] = listRunSlugs(repo.path);
+    expect(slug).toBeDefined();
+    const path = join(repo.path, '.takt', 'summaries', `${summaryKey('run', slug!)}.html`);
+    const html = readFileSync(path, 'utf-8');
+    expect(html).toContain('Record a direct change');
+    expect(html).toContain('README.md');
+    expect(html).toContain('+Change from direct CLI task');
+  });
 });

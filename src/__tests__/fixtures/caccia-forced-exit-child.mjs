@@ -78,6 +78,7 @@ mock.module(githubModule, {
     ...actualGithub,
     fetchCacciaPullRequestDetails: () => ({
       number: 42,
+      prUrl: 'https://github.com/org/repo/pull/42',
       title: 'Apply review corrections',
       body: 'Preserve the purpose of this PR.',
       headBranch: branch,

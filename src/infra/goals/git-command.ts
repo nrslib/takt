@@ -1,6 +1,9 @@
 import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { spawnManagedProcess } from '../../shared/utils/spawn.js';
 import { buildSafeGitEnvironment } from '../task/git-environment.js';
+import { GIT_TRACE2_DISABLED } from '../task/git-environment-settings.js';
+import { goalRefGitCredentialHelper } from '../task/git-credential-helper.js';
 import { toLocalBranchRef, toRemoteTrackingBranchRef } from '../../shared/utils/gitBranchValidation.js';
 
 export interface GoalGitOutput {
@@ -15,9 +18,9 @@ function mergeTreeFailure(message: string, version: string | undefined): Error {
 }
 
 export async function buildGoalGitEnvironment(
-  cwd: string, signal: AbortSignal | undefined,
+  cwd: string, signal: AbortSignal | undefined, options?: { disableTrace2: true },
 ): Promise<NodeJS.ProcessEnv> {
-  return buildSafeGitEnvironment(cwd, { allowGitHooks: false, allowGitFilters: false }, signal);
+  return buildSafeGitEnvironment(cwd, { allowGitHooks: false, allowGitFilters: false, ...options }, signal);
 }
 
 export async function runGoalGit(
@@ -82,11 +85,15 @@ export async function resolveGoalBranchSha(
   return goalGitText(cwd, ['rev-parse', '--verify', `${toLocalBranchRef(branch)}^{commit}`], signal, env);
 }
 
-export async function hasGoalRemoteBranch(cwd: string, branch: string, signal: AbortSignal | undefined): Promise<boolean> {
+export async function hasGoalRemoteBranch(
+  cwd: string, branch: string, signal: AbortSignal | undefined, env?: NodeJS.ProcessEnv,
+  transport?: { remote: string; gitConfigArgs: readonly string[] },
+): Promise<boolean> {
   const ref = toLocalBranchRef(branch);
   const timeout = AbortSignal.timeout(30_000);
   const checkSignal = signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
-  const result = await runGoalGit(cwd, ['ls-remote', '--exit-code', '--heads', 'origin', ref], 4096, checkSignal, [0, 2]);
+  const result = await runGoalGit(cwd, [...(transport?.gitConfigArgs ?? []), 'ls-remote', '--exit-code', '--heads',
+    transport?.remote ?? 'origin', ref], 4096, checkSignal, [0, 2], env);
   checkSignal.throwIfAborted();
   if (result.truncated) throw new Error('Goal remote ref output exceeds the limit');
   const advertisedRefs = result.output.toString('utf8').split('\n').flatMap((line) => {
@@ -96,13 +103,93 @@ export async function hasGoalRemoteBranch(cwd: string, branch: string, signal: A
   return result.code === 0 && advertisedRefs.includes(ref);
 }
 
-export async function fetchGoalIntegrationBranchSha(cwd: string, branch: string, signal: AbortSignal | undefined): Promise<string> {
+export function pinGitRemote(url: string) {
+  // A fresh alias fixes the destination without applying existing URL rewrites a second time.
+  const remote = `takt-goal-pr-${randomUUID()}:`;
+  const gitConfigArgs = ['-c', `url.${url}.insteadOf=${remote}`, '-c', `url.${url}.pushInsteadOf=${remote}`];
+  return { remote, gitConfigArgs };
+}
+
+export function prepareGitRemote(url: string, env: NodeJS.ProcessEnv, pinDestination: boolean) {
+  const destination = /^https:\/\//iu.test(url) ? new URL(url) : undefined;
+  const httpsEnv = destination === undefined ? env : { ...env, ...GIT_TRACE2_DISABLED };
+  if (destination === undefined || (!destination.username && !destination.password)) {
+    return { ...(pinDestination ? pinGitRemote(url) : { remote: url, gitConfigArgs: [] }), env: httpsEnv };
+  }
+
+  const username = decodeURIComponent(destination.username);
+  const password = decodeURIComponent(destination.password);
+  const path = decodeURIComponent(destination.pathname).replace(/^\/+|\/+$/gu, '');
+  if ([username, password, path].some((value) => value.includes('\0') || /[\r\n]/u.test(value))
+    || destination.search || destination.hash) return;
+  destination.username = '';
+  destination.password = '';
+  const pinned = pinGitRemote(destination.href);
+  const observationEnv: NodeJS.ProcessEnv = {
+    ...httpsEnv,
+    GIT_TERMINAL_PROMPT: '0',
+    GIT_ASKPASS: '',
+    SSH_ASKPASS: '',
+    GIT_TRACE_CURL: '0',
+    GIT_TRACE_REDACT: '1',
+    TAKT_GOAL_REF_HOST: destination.host,
+    TAKT_GOAL_REF_PATH: path,
+    TAKT_GOAL_REF_USERNAME: username,
+    TAKT_GOAL_REF_PASSWORD: password,
+    TAKT_GOAL_REF_CONFIG_PARAMETERS: env.GIT_CONFIG_PARAMETERS,
+  };
+  delete observationEnv.GIT_CURL_VERBOSE;
+  // A proxy must keep its own helper list when the repository credentials are overridden.
+  const credentialScope = `credential.${destination.href}`;
+  const interactiveArgs = password === '' ? ['-c', 'credential.interactive=false'] : [];
+  const gitConfigArgs = [...pinned.gitConfigArgs, '-c', 'core.askPass=', '-c', 'http.followRedirects=false',
+    ...interactiveArgs, '-c', `${credentialScope}.useHttpPath=true`, '-c', `${credentialScope}.helper=`,
+    '-c', `${credentialScope}.helper=${goalRefGitCredentialHelper()}`];
+  return { remote: pinned.remote, gitConfigArgs, env: observationEnv };
+}
+
+export async function observeRemoteHeadBeforePush(
+  cwd: string, urls: readonly string[], ref: string, options: {
+    signal?: AbortSignal; env: NodeJS.ProcessEnv; gitConfigArgs?: readonly string[]; timeoutMs?: number; pinDestination?: true;
+  },
+): Promise<string | undefined> {
+  const timeout = AbortSignal.timeout(options.timeoutMs ?? 30_000);
+  const signal = options.signal === undefined ? timeout : AbortSignal.any([options.signal, timeout]);
+  try {
+    let head: string | undefined;
+    for (const url of urls) {
+      const observation = prepareGitRemote(url, options.env, options.pinDestination === true);
+      if (observation === undefined) return;
+      const result = await runGoalGit(cwd, [
+        ...(options.gitConfigArgs ?? []), ...observation.gitConfigArgs, 'ls-remote', '--exit-code', '--heads', '--', observation.remote, ref,
+      ], 4096, signal, [0, 2], observation.env);
+      signal.throwIfAborted();
+      if (result.code !== 0) return;
+      const row = completeOutput(result).split('\n').find((line) => line.split('\t')[1] === ref);
+      if (row === undefined) return;
+      const advertisedHead = parseObjectId(row.split('\t', 1)[0]!);
+      if (head !== undefined && head !== advertisedHead) return;
+      head = advertisedHead;
+    }
+    return head;
+  } catch {
+    options.signal?.throwIfAborted();
+    return undefined;
+  }
+}
+
+export async function fetchGoalIntegrationBranchSha(
+  cwd: string, branch: string, signal: AbortSignal | undefined, env?: NodeJS.ProcessEnv,
+  transport?: { remote: string; gitConfigArgs: readonly string[]; recurseSubmodules?: false },
+): Promise<string> {
   const localRef = toLocalBranchRef(branch);
   const remoteRef = toRemoteTrackingBranchRef(branch);
   const timeout = AbortSignal.timeout(30_000);
-  await goalGitText(cwd, ['fetch', '--no-tags', '--no-write-fetch-head', 'origin', `+${localRef}:${remoteRef}`],
-    signal === undefined ? timeout : AbortSignal.any([signal, timeout]));
-  return goalGitText(cwd, ['rev-parse', '--verify', `${remoteRef}^{commit}`], signal);
+  await goalGitText(cwd, [...(transport?.gitConfigArgs ?? []), 'fetch', '--no-tags', '--no-write-fetch-head',
+    ...(transport?.recurseSubmodules === false ? ['--no-recurse-submodules'] : []),
+    transport?.remote ?? 'origin', `+${localRef}:${remoteRef}`],
+    signal === undefined ? timeout : AbortSignal.any([signal, timeout]), env);
+  return goalGitText(cwd, ['rev-parse', '--verify', `${remoteRef}^{commit}`], signal, env);
 }
 
 export async function isGoalCommitIncluded(

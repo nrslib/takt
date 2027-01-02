@@ -1020,7 +1020,7 @@ describe('manager workspace storage and repository boundaries', () => {
       const commands = githubCommands();
       vi.stubEnv('GH_TOKEN', 'fixture-daemon-value');
       const target: PullRequestWatchTarget = { conversationId: managerId(repositoryB), targetId: 'pr-9', generation: '1',
-        repositoryDirectory: repositoryB, goalId: goalRecord().id, awaitingMerge: true, number: 9,
+        repositoryDirectory: repositoryB, goalId: goalRecord().id, awaitingMerge: true, paused: false, goalFinished: false, number: 9,
         url: 'https://github.com/owner/repo/pull/9', headBranch: 'goal', baseBranch: 'main' };
       const run = vi.fn<CommandPort['run']>(async () => ({ code: 0, signal: null, truncated: false, stderr: new Uint8Array(),
         stdout: Buffer.from(JSON.stringify({ number: 9, url: target.url, state: 'OPEN', headRefName: 'goal', baseRefName: 'main', mergeable: 'MERGEABLE' })) }));

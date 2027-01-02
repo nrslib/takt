@@ -93,7 +93,7 @@ it('awaits delivery of newly saved notifications without resending existing ones
   const previous = { ...goalRecord(), notifications: [notice] };
   const current = { ...previous, notifications: [notice, { ...notice, id: '650e8400-e29b-41d4-a716-446655440002' }] };
   await sendSavedGoalNotifications('/project', previous, current, 'https://example.test/secret');
-  expect(doubles.send).toHaveBeenCalledExactlyOnceWith('https://example.test/secret', expect.stringContaining('saved notice'));
+  expect(doubles.send).toHaveBeenCalledExactlyOnceWith('https://example.test/secret', expect.stringContaining('saved notice'), undefined);
   expect(doubles.config).not.toHaveBeenCalled();
   expect(doubles.webhook).not.toHaveBeenCalled();
 });
@@ -116,7 +116,7 @@ it.each([
 
   expect(doubles.send).toHaveBeenCalledExactlyOnceWith('https://example.test/secret', expect.stringContaining(
     '&lt;@U012AB3CD> &lt;!channel> <https://example.test|details> <https://example.test/docs|Docs>',
-  ));
+  ), undefined);
   expect(doubles.send.mock.calls[0]![1]).not.toMatch(/<[@!]/u);
   expect(current.notifications[0]!.body).toBe(body);
 });
@@ -134,7 +134,7 @@ it.each(['ja', 'en'] as const)('escapes only the %s turn failure webhook after a
   await sendSavedGoalNotifications('/project', previous, current, 'https://example.test/secret');
 
   expect(doubles.send).toHaveBeenCalledExactlyOnceWith('https://example.test/secret',
-    formatGoalNotification(current, failure, language, 'project').replace(/<(?=[@!])/gu, '&lt;'));
+    formatGoalNotification(current, failure, language, 'project').replace(/<(?=[@!])/gu, '&lt;'), undefined);
   expect(doubles.send.mock.calls[0]![1]).toContain('failed &lt;@U012AB3CD> &lt;!channel> <https://example.test|details>');
   expect(current).toEqual(before);
   expect(failure.body).toContain(reason);

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stringify } from 'yaml';
@@ -87,6 +87,10 @@ import { createDefaultSystemStepServices } from '../infra/workflow/system/Defaul
 import { TaskRunner } from '../infra/task/index.js';
 import { GitLabProvider } from '../infra/gitlab/GitLabProvider.js';
 import type { WorkflowState } from '../core/models/types.js';
+import * as gitCommand from '../infra/goals/git-command.js';
+import * as prCommand from '../infra/github/pr-command.js';
+import { savePublishedPrSummary } from '../infra/pr-summary/service.js';
+import * as summaryStore from '../infra/pr-summary/store.js';
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: 'pipe' }).trim();
@@ -126,7 +130,7 @@ describe('Caccia effect through PR workflow execution', () => {
 
   function configure(caccia: Record<string, unknown> | undefined, vcsProvider = 'github') {
     writeFileSync(join(project, '.takt', 'config.yaml'), stringify({
-      provider: 'mock', language: 'en', vcs_provider: vcsProvider,
+      provider: 'mock', language: 'en', vcs_provider: vcsProvider, pr_summary: { enabled: false },
       ...(caccia === undefined ? {} : { caccia }),
     }));
     invalidateResolvedConfigCache(project);
@@ -217,7 +221,7 @@ describe('Caccia effect through PR workflow execution', () => {
     unresolvedCount = 0;
     mkdirSync(join(project, '.takt'), { recursive: true });
     configure({ enabled: true, wait_timeout_ms: 17, max_iterations: 2, workflow: 'custom-caccia' });
-    const details = () => ({ number: 123, title: 'Preserve the PR purpose', body: 'Fix the changed code only.',
+    const details = () => ({ number: 123, prUrl: 'https://github.com/org/repo/pull/123', title: 'Preserve the PR purpose', body: 'Fix the changed code only.',
       headBranch: 'feature/pr', baseBranch: 'main',
       headSha: git(root, '--git-dir', remote, 'rev-parse', 'refs/heads/feature/pr'),
       headRepositoryUrl: remote, headRepositoryPushUrls: [remote], sameRepository });
@@ -268,11 +272,13 @@ describe('Caccia effect through PR workflow execution', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     rmSync(root, { recursive: true, force: true });
   });
 
-  async function run(entry: 'merge' | 'from_pr' | 'from_pr_local_origin' | 'from_pr_custom_base', expectedSuccess = true) {
-    writeWorkflow();
+  async function run(entry: 'merge' | 'from_pr' | 'from_pr_local_origin' | 'from_pr_custom_base',
+    expectedSuccess = true, prepareWorkflow = writeWorkflow) {
+    prepareWorkflow();
     if (entry === 'merge') {
       return executePrWorkflow({ projectCwd: project, prNumber: 123, workflow: workflowFile,
         settings: resolveMergeSettings(undefined), display: { outputMode: 'silent' } });
@@ -354,6 +360,115 @@ describe('Caccia effect through PR workflow execution', () => {
       }
     });
   }
+
+  it.each([
+    ['merge', 'with report'], ['merge', 'without report'], ['from_pr', 'with report'], ['from_pr', 'head changed'],
+    ['merge', 'base changed'], ['from_pr', 'storage failed'],
+  ] as const)('publishes the parent workflow summary for %s Caccia with %s', async (entry, scenario) => {
+    await useRealCaccia([remote]);
+    const configPath = join(project, '.takt', 'config.yaml');
+    writeFileSync(configPath, readFileSync(configPath, 'utf8').replace('enabled: false', 'enabled: true'));
+    invalidateResolvedConfigCache(project);
+    vi.stubEnv('GH_REPO', 'github.com/org/repo');
+    const url = mocks.review().url as string;
+    const key = summaryStore.summaryKey('pr', url);
+    const readPage = async () => (await summaryStore.readSummaryPage(project, key))?.toString('utf8');
+    const base = git(remote, 'rev-parse', 'main');
+    let body = 'Retain the original review note';
+    let headChanged = false;
+    let baseChanged = false;
+    let temporaryClone: string | undefined;
+    let afterPush: { html: string; body: string } | undefined;
+    const evidence = 'Confirmed the Caccia change in the parent workflow';
+    const command = vi.spyOn(prCommand, 'runPrCommand').mockImplementation(async (args) => {
+      expect(args[2]).toBe(url);
+      if (args[1] === 'edit') { body = args[4]!; return ''; }
+      if (args[4] === 'body') return JSON.stringify({ body });
+      return JSON.stringify({ url, headRefOid: headChanged ? base : git(remote, 'rev-parse', 'feature/pr'),
+        baseRefOid: baseChanged ? initialHead : base, headRefName: 'feature/pr', baseRefName: 'main' });
+    });
+    const oldRun = join(project, '.takt', 'runs', 'old-pr-review');
+    const oldReports = join(oldRun, 'reports');
+    mkdirSync(oldReports, { recursive: true });
+    writeFileSync(join(oldReports, 'summary.md'), '## 要件充足\n- Old check：未充足。Evidence from the previous workflow');
+    const agent = vi.mocked(runAgent).getMockImplementation()!;
+    vi.mocked(runAgent).mockImplementation(async (persona, prompt, options) => {
+      const reply = (content: string) => {
+        options?.onPromptResolved?.({ systemPrompt: String(persona), userInstruction: prompt });
+        return { persona: 'coder', status: 'done' as const, content, timestamp: new Date() };
+      };
+      if (options?.internalAgentName === 'pr-summary') {
+        return { ...reply(''), structuredOutput: { review: 'Review the changed code.' } };
+      }
+      if (!activeClone) activeClone = new TaskRunner(project).listAllTaskItems().find((task) => task.worktreePath)!.worktreePath!;
+      if (options?.cwd === activeClone) {
+        if (temporaryClone !== undefined) {
+          expect(existsSync(temporaryClone)).toBe(false);
+          afterPush ??= { html: (await readPage())!, body };
+          headChanged = scenario === 'head changed';
+          baseChanged = scenario === 'base changed';
+        }
+        return reply(`## 要件充足\n- Check the Caccia push：充足。${evidence}`);
+      }
+      temporaryClone ??= options?.cwd;
+      return agent(persona, prompt, options);
+    });
+    await savePublishedPrSummary({ cwd: project, executionDirectory: author, url, head: initialHead,
+      run: { task: 'Previous review objective', runDirectory: oldRun, reportDirectory: oldReports } });
+    const oldHtml = await readPage();
+    expect(oldHtml).toContain(initialHead);
+    const oldBody = body;
+    command.mockClear();
+    if (scenario === 'storage failed') {
+      vi.spyOn(summaryStore, 'withSummaryPublication').mockRejectedValue(new Error('Fixture storage failure'));
+    }
+
+    const hasReport = scenario === 'with report' || scenario === 'head changed' || scenario === 'base changed';
+    expect(await run(entry, true, () => writeFileSync(workflowFile, stringify({
+      name: 'caccia-parent-summary', initial_step: 'inspect', steps: [
+        { name: 'inspect', persona: 'coder', edit: false, instruction: 'Read the PR',
+          rules: [{ condition: 'when(true)', next: 'caccia' }] },
+        { name: 'caccia', kind: 'system', effects: [{ type: 'caccia', pr: 123 }],
+          rules: [{ condition: 'when(effect.caccia.caccia.success == true)', next: 'verify' },
+            { condition: 'when(true)', next: 'ABORT' }] },
+        { name: 'verify', persona: 'coder', edit: false, instruction: 'Verify the Caccia change',
+          ...(hasReport ? { output_contracts: { report: [{ name: 'summary.md', format: '## 要件充足' }] } } : {}),
+          rules: [{ condition: 'when(true)', next: 'COMPLETE' }] },
+      ],
+    })))).toMatchObject({ success: true });
+    expect(pushedHead).toBe(initialHead);
+    expect(effectHead).not.toBe(initialHead);
+    expect(mocks.resolveThread).toHaveBeenCalledOnce();
+    expect(git(remote, 'rev-parse', 'feature/pr')).toBe(effectHead);
+    const html = await readPage();
+    const edits = command.mock.calls.filter(([args]) => args[1] === 'edit');
+    if (scenario === 'storage failed') {
+      expect(html).toBe(oldHtml);
+      expect(body).toBe(oldBody);
+      expect(edits).toHaveLength(0);
+      return;
+    }
+    expect(afterPush?.html).toContain(effectHead);
+    expect(afterPush?.html).toContain(entry === 'merge' ? 'Evaluate pull request #123 using this workflow' : 'Review PR');
+    expect(afterPush?.html).not.toContain(evidence);
+    expect(html).toContain('Caccia change');
+    expect(html).not.toContain('Previous review objective');
+    expect(body).not.toContain('Evidence from the previous workflow');
+    expect(body).toContain('Retain the original review note');
+    if (scenario === 'with report' || scenario === 'base changed') {
+      expect(html).toContain(`充足 · ${evidence}`);
+      expect(body).toContain(`充足 · ${evidence}`);
+      expect(edits).toHaveLength(2);
+      if (scenario === 'base changed') {
+        expect(afterPush?.html).toContain('+PR change');
+        expect(html).not.toContain('+PR change');
+      }
+    } else {
+      expect(html).toBe(afterPush?.html);
+      expect(body).toBe(afterPush?.body);
+      expect(edits).toHaveLength(1);
+    }
+  });
 
   it('空スレッドならレビューを待たずskippedを返し同じworkflowのwait_ciでCI完了を待つ', async () => {
     const actual = await vi.importActual<typeof import('../features/caccia/index.js')>('../features/caccia/index.js');
@@ -691,6 +806,183 @@ describe('Caccia effect through PR workflow execution', () => {
     else expect(mocks.details).not.toHaveBeenCalled();
     expect(mocks.caccia).toHaveBeenCalledTimes(entry === 'from_pr' ? 1 : 0);
     expect(runAgent).toHaveBeenCalledTimes(entry === 'cli_review' ? 1 : 0);
+  });
+
+  it.each([
+    ['cli', 'immediate'], ['cli', 'delayed'], ['cli', 'third head'], ['cli', 'deadline'], ['cli', 'aborted'], ['cli', 'disabled'],
+    ['from_pr', 'delayed'], ['from_pr', 'wrong base'], ['from_pr', 'base changed after push'], ['from_pr', 'wrong destination'],
+    ['from_pr', 'push rejected'], ['from_pr', 'save failed'], ['from_pr', 'observation failed'],
+    ['effect', 'delayed'], ['effect', 'report passed'], ['effect', 'report failed'],
+    ['effect', 'unchanged'], ['effect', 'push rejected'], ['effect', 'observation failed'], ['effect', 'disabled'],
+  ] as const)('updates a PR review summary from %s with %s', async (entry, condition) => {
+    const url = mocks.review().url as string;
+    const key = summaryStore.summaryKey('pr', url);
+    const readPage = async () => (await summaryStore.readSummaryPage(project, key))?.toString('utf8');
+    const base = git(remote, 'rev-parse', 'main');
+    const publishedHead = (destination = remote) => git(destination, 'rev-parse', 'refs/heads/feature/pr');
+    vi.stubEnv('GH_REPO', 'github.com/org/repo');
+    function configureSummary(enabled: boolean) {
+      writeFileSync(join(project, '.takt', 'config.yaml'), stringify({
+        provider: 'mock', language: 'en', vcs_provider: 'github', allow_git_hooks: true,
+        pr_summary: { enabled },
+      }));
+      invalidateResolvedConfigCache(project);
+    }
+    configureSummary(true);
+    const note = 'Keep the reviewer note.';
+    const objective = 'Verify the current PR review change';
+    const verdict = condition === 'report passed' ? '充足' : condition === 'report failed' ? '未充足' : undefined;
+    const verify = entry === 'effect' && (condition === 'delayed' || verdict !== undefined);
+    const delayed = condition === 'delayed' || verdict !== undefined;
+    let body = note;
+    let staleReads = 0;
+    let observeDelay = false;
+    const deadline = new AbortController();
+    const abort = new AbortController();
+    const command = vi.spyOn(prCommand, 'runPrCommand').mockImplementation(async (args) => {
+      expect(args[2]).toBe(url);
+      if (args[1] === 'edit') { body = args[4]!; return ''; }
+      if (args[4] === 'body') return JSON.stringify({ body });
+      const head = publishedHead();
+      let headRefOid = head;
+      if (head !== initialHead && observeDelay) {
+        if (condition === 'third head') headRefOid = base;
+        if (condition === 'deadline' || condition === 'aborted' || (delayed && staleReads === 0)) {
+          headRefOid = initialHead;
+          staleReads += 1;
+          if (condition === 'deadline' && staleReads === 2) deadline.abort();
+          if (condition === 'aborted') abort.abort();
+        }
+      }
+      return JSON.stringify({ url, headRefOid, baseRefOid: base, headRefName: 'feature/pr',
+        baseRefName: head !== initialHead && condition === 'base changed after push' ? 'other' : 'main' });
+    });
+    await savePublishedPrSummary({ cwd: project, executionDirectory: author, url, head: initialHead,
+      run: { task: 'Initial PR summary' } });
+    const oldHtml = await readPage();
+    expect(oldHtml).toContain(initialHead);
+    body = body.replace('No acceptance results recorded.', 'Previous published results');
+    const oldBody = body;
+    expect(oldBody).toContain('Previous published results');
+    command.mockClear();
+    observeDelay = true;
+
+    const useEffect = entry === 'effect';
+    writeFileSync(workflowFile, stringify({ name: 'pr-review-summary', initial_step: 'fix',
+      steps: [
+        { name: 'fix', persona: 'coder', instruction: 'Apply review changes',
+          rules: [{ condition: 'when(true)', next: useEffect ? 'publish' : 'COMPLETE' }] },
+        ...(useEffect ? [{ name: 'publish', kind: 'system', effects: [{ type: 'commit_and_push', pr: 123 }],
+          rules: [{ condition: 'when(effect.publish.commit_and_push.success == true)', next: verify ? 'verify' : 'COMPLETE' },
+            { condition: 'when(true)', next: 'ABORT' }] }] : []),
+        ...(verify ? [{ name: 'verify', persona: 'reviewer', edit: false, instruction: 'Verify the pushed change',
+          ...(verdict === undefined ? {} : { output_contracts: { report: [{ name: 'summary.md', format: '## 要件充足' }] } }),
+          rules: [{ condition: 'when(true)', next: 'COMPLETE' }] }] : []),
+      ],
+    }));
+    if (entry === 'cli') {
+      const review = mocks.review();
+      mocks.review.mockReturnValue({ ...review, comments: [{ author: 'reviewer', body: 'Review PR', createdAt: '2026-10-14T00:00:00Z' }] });
+      await addTask(project, undefined, { prNumber: 123, workflow: workflowFile });
+    } else {
+      const services = createDefaultSystemStepServices({ cwd: project, projectCwd: project, task: 'enqueue PR' });
+      const enqueue = { type: 'enqueue_task', mode: 'from_pr', pr: 123, workflow: workflowFile, task: objective } as const;
+      expect(await services.executeEffect(enqueue, enqueue, {} as WorkflowState)).toMatchObject({ success: true });
+    }
+    if (condition === 'push rejected') {
+      mkdirSync(join(remote, 'hooks'), { recursive: true });
+      writeFileSync(join(remote, 'hooks', 'pre-receive'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    }
+    const otherRemote = join(root, 'other.git');
+    if (condition === 'wrong destination') {
+      git(root, 'clone', '--bare', remote, otherRemote);
+      git(project, 'remote', 'set-url', '--push', 'origin', otherRemote);
+    }
+    if (condition === 'disabled') configureSummary(false);
+    if (condition === 'wrong base') {
+      const readDetails = mocks.details.getMockImplementation()!;
+      mocks.details.mockImplementation(async () => ({ ...await readDetails(), baseBranch: 'other' }));
+    }
+    if (useEffect && condition === 'observation failed') {
+      vi.spyOn(gitCommand, 'observeRemoteHeadBeforePush').mockResolvedValueOnce(undefined);
+    }
+    if (condition === 'unchanged') {
+      vi.mocked(runAgent).mockImplementation(async (persona, prompt, options) => {
+        options?.onPromptResolved?.({ systemPrompt: String(persona), userInstruction: prompt });
+        return { persona: 'coder', status: 'done', content: 'No changes', timestamp: new Date() };
+      });
+    }
+    if (condition === 'save failed') vi.spyOn(summaryStore, 'withSummaryPublication').mockRejectedValue(new Error('Fixture storage failure'));
+    let duringVerification: { html: string; body: string } | undefined;
+    const evidence = 'Evidence from the final review step';
+    if (verify) {
+      const agent = vi.mocked(runAgent).getMockImplementation()!;
+      vi.mocked(runAgent).mockImplementationOnce(agent).mockImplementation(async (persona, prompt, options) => {
+        if (options?.internalAgentName === 'pr-summary') {
+          return { persona: 'pr-summary', status: 'done', content: '', timestamp: new Date(),
+            structuredOutput: { review: 'Inspect the review changes.' } };
+        }
+        options?.onPromptResolved?.({ systemPrompt: String(persona), userInstruction: prompt });
+        duringVerification ??= { html: (await readPage())!, body };
+        return { persona: 'reviewer', status: 'done', timestamp: new Date(),
+          content: verdict === undefined ? 'Reviewed' : `## 要件充足\n- Review the push：${verdict}。${evidence}` };
+      });
+    }
+    if (condition === 'deadline') {
+      const timeout = AbortSignal.timeout.bind(AbortSignal);
+      vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => ms === 90_000 ? deadline.signal : timeout(ms));
+    }
+    const runner = new TaskRunner(project);
+    const task = runner.claimNextTasks(1)[0]!;
+    expect(task.data).toMatchObject({ source: 'pr_review', pr_number: 123, branch: 'feature/pr',
+      base_branch: 'main', auto_pr: false, should_publish_branch_to_origin: true });
+    const result = await executeTaskAndCompleteWithDetails(task, runner, project, async (request) => {
+      const workflow = await runWorkflowExecution({ ...request, runPathsDirectory: join(project, '.takt', 'runs') });
+      if (!useEffect && condition === 'observation failed') {
+        mocks.details.mockRejectedValueOnce(new Error('Fixture metadata failure'));
+      }
+      return workflow;
+    }, { provider: 'mock' }, { outputMode: 'silent', abortSignal: abort.signal });
+    expect(result.success, JSON.stringify(result)).toBe(!(useEffect && condition === 'push rejected'));
+    expect(result.prFailed === true).toBe(!useEffect && condition === 'push rejected');
+    const saved = runner.listAllTaskItems().find(({ name }) => name === task.name);
+    expect(saved?.kind).toBe(condition === 'push rejected' ? (useEffect ? 'failed' : 'pr_failed') : 'completed');
+    expect(mocks.comment).not.toHaveBeenCalled();
+    const head = publishedHead();
+    const updated = condition === 'immediate' || delayed;
+    if (condition === 'wrong destination' || condition === 'push rejected' || condition === 'unchanged') expect(head).toBe(initialHead);
+    else expect(head).not.toBe(initialHead);
+    if (condition === 'wrong destination') expect(publishedHead(otherRemote)).not.toBe(initialHead);
+    const edits = command.mock.calls.filter(([args]) => args[1] === 'edit');
+    if (updated) {
+      const html = await readPage();
+      expect(html).toContain(head);
+      expect(html).toContain('workflow-fix.txt');
+      expect(body).toContain(note);
+      expect(body).not.toContain('Previous published results');
+      expect(staleReads).toBe(delayed ? 1 : 0);
+      if (verify) {
+        expect(duringVerification?.html).toContain(head);
+        expect(duringVerification?.html).toContain(objective);
+        expect(duringVerification?.html).not.toContain(evidence);
+        expect(duringVerification?.body).not.toContain(evidence);
+      }
+      if (verdict !== undefined) {
+        expect(html).toContain(`<th scope="row">Review the push</th><td>${verdict} · ${evidence}`);
+        expect(body).toContain(`- Review the push — ${verdict} · ${evidence}`);
+      }
+      expect(edits).toHaveLength(verdict === undefined ? 1 : 2);
+    } else {
+      expect(await readPage()).toBe(oldHtml);
+      expect(body).toBe(oldBody);
+      expect(edits).toHaveLength(0);
+      if (condition === 'deadline') expect(staleReads).toBe(2);
+      if (condition === 'aborted') expect(staleReads).toBe(1);
+      if (condition === 'wrong destination' || condition === 'wrong base'
+        || condition === 'disabled' || condition === 'observation failed') {
+        expect(command).not.toHaveBeenCalled();
+      }
+    }
   });
 
   it.each(['root', 'clone'] as const)('%sの既存GitLab PRレビューはmerge metadata APIを要求せずPR文脈を維持する', async (entry) => {

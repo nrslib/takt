@@ -8,6 +8,7 @@ import type { WorkflowExecutionEvent } from '../features/tasks/execute/types.js'
 import type { WorkflowResumePoint } from '../core/models/workflow-types.js';
 import type { runSyncConflictResolver } from '../infra/service/runSyncConflictResolver.js';
 import * as slackWebhook from '../shared/utils/slackWebhook.js';
+import { getGlobalConfigDir } from '../infra/config/paths.js';
 import { loadTemplate } from '../shared/prompts/index.js';
 import type { runCaccia } from '../features/caccia/index.js';
 
@@ -79,6 +80,7 @@ import { invalidateAllResolvedConfigCache } from '../infra/config/index.js';
 import { deferred } from './helpers/controlledDaemon.js';
 import { FileAsyncLock } from '../infra/daemon/lock.js';
 import { installDaemonErrorLog } from '../infra/daemon/diagnostics.js';
+import * as daemonFiles from '../infra/daemon/privateFile.js';
 import { assertGoalAgreementLockPath } from '../infra/goals/goal-paths.js';
 import { acquireFileLock } from '../infra/fs/file-lock.js';
 import { withGoalExecutionLock } from '../infra/goals/execution-lock.js';
@@ -1629,7 +1631,9 @@ exec "$TAKT_TEST_REAL_GIT" "$@"
       expect(result).toMatchObject({ success: true, outcome: 'prepared' });
       expect(finalReviewAgent).toHaveBeenCalledTimes(scenario === 'corrected' ? 2 : 1);
       const [, input, options] = finalReviewAgent.mock.calls[0]!;
-      expect(options.internalSystemPrompt).toContain(loadTemplate('parts/manager_final_review_boundary', language).trim());
+      expect(options.internalSystemPrompt).toBe([
+        loadTemplate('manager/parts/final_review_boundary', language).trim(), loadTemplate('manager/instructions/final_review', language).trim(),
+      ].join('\n\n'));
       const firstInput = JSON.parse(input);
       if (scenario === 'older') {
         expect(firstInput).not.toHaveProperty('verificationEvidence');
@@ -1643,6 +1647,44 @@ exec "$TAKT_TEST_REAL_GIT" "$@"
       }
     });
 
+    it.each(['internal default', 'global file', 'project file', 'project extension'] as const)('resolves an explicit review-merge-quality with %s', async (source) => {
+      const { runner } = await queuedGoal('prepare');
+      const global = join(getGlobalConfigDir(), 'facets', 'instructions');
+      const local = join(project, '.takt', 'facets', 'instructions');
+      if (source === 'global file' || source === 'project file') {
+        mkdirSync(global, { recursive: true });
+        writeFileSync(join(global, 'review-merge-quality.md'), 'Global review instruction');
+      }
+      if (source === 'project file' || source === 'project extension') {
+        mkdirSync(local, { recursive: true });
+        writeFileSync(join(local, 'review-merge-quality.md'), source === 'project file' ? 'Project review instruction'
+          : '{extends:review-merge-quality}\n\nProject review extension');
+      }
+      writeFileSync(join(project, '.takt', 'config.yaml'),
+        'provider: mock\nlanguage: en\nmanager:\n  final_review:\n    enabled: true\n    instruction: review-merge-quality\n');
+      invalidateAllResolvedConfigCache();
+      finalReviewAgent.mockResolvedValue({
+        persona: 'manager-final-review', status: 'done', content: '', timestamp: new Date(),
+        structuredOutput: { decision: 'approve', reason: 'Matches requirements' },
+      });
+      mocks.workflow.mockResolvedValue({ success: true, preparedPrHeadSha: prHead });
+      const task = runner.claimNextTasks(1)[0]!;
+
+      const result = await executePersistedPrMergeTask(task, runner, project, undefined, { outputMode: 'silent' });
+
+      expect(result).toMatchObject({ success: true, outcome: 'prepared' });
+      expect(finalReviewAgent).toHaveBeenCalledOnce();
+      const instructions = {
+        'internal default': loadTemplate('manager/instructions/final_review', 'en').trim(),
+        'global file': 'Global review instruction',
+        'project file': 'Project review instruction',
+        'project extension': `${loadTemplate('manager/instructions/final_review', 'en')}\n\nProject review extension`,
+      };
+      expect(finalReviewAgent.mock.calls[0]![2].internalSystemPrompt).toBe([
+        loadTemplate('manager/parts/final_review_boundary', 'en').trim(), instructions[source],
+      ].join('\n\n'));
+    });
+
     async function contendForAgreement<T>(goalId: string, heldFor: number, backoff: number, start: (signal: AbortSignal) => Promise<T>,
       beforeRelease?: (signal: AbortSignal) => Promise<void>) {
       const path = await assertGoalAgreementLockPath(project, goalId);
@@ -1650,45 +1692,71 @@ exec "$TAKT_TEST_REAL_GIT" "$@"
       let unlock: (() => Promise<void>) | undefined = await new FileAsyncLock().acquire(path, {
         signal: abort.signal, timeoutMs: 5_000,
       });
-      const waiting = deferred<void>();
+      let waiting = deferred<void>();
       const acquire = FileAsyncLock.prototype.acquire;
       const acquisition = vi.spyOn(FileAsyncLock.prototype, 'acquire').mockImplementation(function (this: FileAsyncLock, file, options) {
         const pending = acquire.call(this, file, options);
         if (file === path) waiting.resolve();
         return pending;
       });
-      const log = vi.fn(async (_message: string) => {});
+      let retry = deferred<void>();
+      const log = vi.fn(async (message: string) => {
+        if (message.startsWith('Daemon storage goal-agreement ') && message.includes('outcome=retry')) retry.resolve();
+      });
       const restoreLog = installDaemonErrorLog(log, log);
       const finished = vi.fn();
+      const readPrivateFile = daemonFiles.readPrivateFile;
+      let ownerObserved = deferred<void>();
+      const readOwner = vi.spyOn(daemonFiles, 'readPrivateFile').mockImplementation(async (file, ...args) => {
+        const content = await readPrivateFile(file, ...args);
+        if (file === path) ownerObserved.resolve();
+        return content;
+      });
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
       const pending = start(abort.signal);
       void pending.then(finished, finished);
       try {
         await Promise.race([waiting.promise, pending]);
-        if (heldFor === 94_000) {
-          await vi.advanceTimersByTimeAsync(93_999);
+        const exhausted = heldFor === 94_000;
+        const backoffs = exhausted || backoff === 3_000 ? [1_000, 3_000] : backoff === 0 ? [] : [backoff];
+        for (const [index, delay] of backoffs.entries()) {
+          retry = deferred<void>();
+          await vi.advanceTimersByTimeAsync(30_000);
+          // The owner check uses real filesystem I/O and a real promise timer.
+          await Promise.race([retry.promise, pending]);
+          if (!exhausted && index === backoffs.length - 1) {
+            await unlock!();
+            unlock = undefined;
+          }
+          waiting = deferred<void>();
+          await vi.advanceTimersByTimeAsync(delay - 1);
+          expect(finished).not.toHaveBeenCalled();
+          expect(acquisition.mock.calls.filter(([file]) => file === path)).toHaveLength(index + 1);
+          await vi.advanceTimersByTimeAsync(1);
+          await Promise.race([waiting.promise, pending]);
+        }
+        if (exhausted) {
+          await vi.advanceTimersByTimeAsync(29_999);
+          ownerObserved = deferred<void>();
+          await Promise.race([ownerObserved.promise, pending]);
+          await vi.advanceTimersByTimeAsync(0);
           expect(finished).not.toHaveBeenCalled();
           await vi.advanceTimersByTimeAsync(1);
           await expect(pending).rejects.toMatchObject({ name: 'TimeoutError', message: 'I/O deadline exceeded' });
           return { messages: log.mock.calls.flat() };
         }
-
-        await vi.advanceTimersByTimeAsync(heldFor);
-        await beforeRelease?.(abort.signal);
-        await unlock();
-        unlock = undefined;
-        if (backoff > 0) {
-          const previousAttempts = heldFor === 30_000 ? 1 : 2;
-          await vi.advanceTimersByTimeAsync(backoff - 1);
-          expect(finished).not.toHaveBeenCalled();
-          expect(acquisition.mock.calls.filter(([file]) => file === path)).toHaveLength(previousAttempts);
-          await vi.advanceTimersByTimeAsync(1);
+        if (unlock !== undefined) {
+          await vi.advanceTimersByTimeAsync(heldFor);
+          await beforeRelease?.(abort.signal);
+          await unlock();
+          unlock = undefined;
         }
         return { result: await pending, messages: log.mock.calls.flat() };
       } finally {
         abort.abort();
         vi.useRealTimers();
         acquisition.mockRestore();
+        readOwner.mockRestore();
         restoreLog();
         await unlock?.();
         await pending.catch(() => undefined);
@@ -2294,7 +2362,7 @@ exec "$TAKT_TEST_REAL_GIT" "$@"
         });
         expect(options.sessionId).toBeUndefined();
         if (customReview) {
-          expect(options.internalSystemPrompt).toContain(loadTemplate('parts/manager_final_review_boundary', 'en').trim());
+          expect(options.internalSystemPrompt).toContain(loadTemplate('manager/parts/final_review_boundary', 'en').trim());
           for (const kind of ['personas', 'policies', 'knowledge', 'instructions']) {
             expect(options.internalSystemPrompt).toContain(`Review fixture for ${kind}`);
           }

@@ -13,7 +13,7 @@ steps:
       {task}
     output_contracts:
       report:
-        - name: first-review.md
+        - name: summary.md
           format: report
     rules:
       - condition: Issues found
@@ -23,7 +23,7 @@ steps:
   - name: arbitrate
     persona: test-arbitrator
     instruction: |
-      Arbitrate the disagreement. Review report: {report:first-review.md}
+      Arbitrate the disagreement. Review report: {report:summary.md}
     rules:
       - condition: Reviewer is right
         next: COMPLETE

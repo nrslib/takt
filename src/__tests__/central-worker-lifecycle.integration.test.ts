@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { existsSync, readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../infra/managed-providers/loader.js', async (importOriginal) => ({
@@ -13,6 +14,7 @@ import { CentralTaskRepository } from '../infra/task/centralStateRepository.js';
 import { runCentralTask } from '../features/web-ui/central-worker.js';
 import { WorkflowEngine } from '../core/workflow/engine/WorkflowEngine.js';
 import * as resumeSnapshots from '../core/workflow/run/resume-report-snapshot.js';
+import { readSummaryPage, summaryKey } from '../infra/pr-summary/store.js';
 
 const roots: string[] = [];
 
@@ -92,6 +94,35 @@ afterEach(async () => {
 });
 
 describe('central worker and workflow lifecycle', () => {
+  it.each([true, false])('keeps the terminal result and summarizes an unborn checkout on success=%s', async (success) => {
+    const workflow = success ? SYSTEM_WORKFLOW : SYSTEM_WORKFLOW.replace('next: COMPLETE', 'next: ABORT');
+    const { globalConfigDirectory, projectDirectory, project, repository, workflowPath } = await createFixture(workflow);
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: projectDirectory, stdio: 'pipe' });
+    await writeFile(join(projectDirectory, '.takt', 'config.yaml'), 'provider: mock\n');
+    await writeFile(join(projectDirectory, '.takt', '.gitignore'), '*\n');
+    const handle = await repository.enqueueAndClaim({ task: 'Save the worker result', workflow: workflowPath,
+      worktree: false, autoPr: false });
+    const actualRun = WorkflowEngine.prototype.run;
+    const execution = vi.spyOn(WorkflowEngine.prototype, 'run').mockImplementation(async function (this: WorkflowEngine) {
+      await writeFile(join(projectDirectory, 'report.txt'), 'Worker result from an unborn checkout\n');
+      return actualRun.call(this);
+    });
+    try {
+      await runCentralTask({ globalConfigDirectory, stateId: project.stateId, taskId: handle.task.taskId,
+        generation: handle.task.generation, executionId: handle.executionId!, ownerToken: handle.ownerToken! });
+    } finally {
+      execution.mockRestore();
+    }
+    await expect(repository.readTask(handle.task.taskId)).resolves.toMatchObject({ status: success ? 'completed' : 'failed' });
+    const page = await readSummaryPage(projectDirectory, summaryKey('run', handle.runId!));
+    if (success) {
+      expect(page?.toString('utf8')).toContain('Worker result from an unborn checkout');
+      expect(page?.toString('utf8')).toContain('Commit unavailable');
+    } else {
+      expect(page).toBeUndefined();
+    }
+  });
+
   it('retains cleanup after a failed cleanup and completes it on the next retry', async () => {
     const { globalConfigDirectory, project, repository, workflowPath } = await createFixture();
     const first = await repository.enqueueAndClaim({ task: 'cleanup recovery', workflow: workflowPath, worktree: false });

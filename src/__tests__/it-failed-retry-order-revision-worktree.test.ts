@@ -89,7 +89,7 @@ function createProject(): {
   mkdirSync(projectDir, { recursive: true });
   mkdirSync(join(projectDir, '.takt'), { recursive: true });
   mkdirSync(join(projectDir, '.takt', 'worktrees'), { recursive: true });
-  writeFileSync(join(configDir, 'config.yaml'), 'language: en\nprovider: mock\n', 'utf-8');
+  writeFileSync(join(configDir, 'config.yaml'), 'language: en\nprovider: mock\npr_summary:\n  enabled: false\n', 'utf-8');
   writeFileSync(join(projectDir, '.takt', 'config.yaml'), 'provider: mock\n', 'utf-8');
   mkdirSync(join(projectDir, '.takt', 'workflows', 'personas'), { recursive: true });
   writeFileSync(join(projectDir, '.gitignore'), [

@@ -1,10 +1,10 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse, stringify } from 'yaml';
 import { toJSONSchema } from 'zod/v4';
-import { resolveFacetByName, resolveFacetByNameWithSource, resolveRefToContent } from '../dist/infra/config/loaders/resource-resolver.js';
+import * as facetResolver from '../dist/infra/config/loaders/resource-resolver.js';
 import { managerInboxTurnEvent } from '../dist/features/daemon/inboxEvent.js';
 import { ManagerEventSchema } from '../dist/infra/goals/events.js';
 import { EventInputSchema } from '../dist/infra/daemon/eventRecord.js';
@@ -65,9 +65,9 @@ export function buildManagerSystemPrompt(fixture) {
       writeFileSync(join(projectDir, '.takt', 'config.yaml'), stringify(fixture.projectConfig));
     }
     const context = { projectDir, lang: fixture.lang };
-    const persona = resolveFacetByName('manager', 'personas', context);
+    const persona = resolveManagerEvalFacet('personas', undefined, context);
     const policy = resolveManagerEvalFacet('policies', 'TAKT_EVAL_MANAGER_POLICY_ROOT', context, process.env.TAKT_EVAL_MANAGER_POLICY_ROOT);
-    const knowledge = resolveFacetByName('manager', 'knowledge', context);
+    const knowledge = resolveManagerEvalFacet('knowledge', undefined, context);
     const instruction = resolveManagerEvalFacet('instructions', 'TAKT_EVAL_MANAGER_INSTRUCTION_ROOT', context, process.env.TAKT_EVAL_MANAGER_INSTRUCTION_ROOT);
     if ([persona, policy, knowledge, instruction].some((body) => body === undefined)) {
       throw new Error('Manager facets are missing');
@@ -96,16 +96,31 @@ export function buildManagerSystemPrompt(fixture) {
 
 export function resolveManagerEvalFacet(facetType, envKey, context, root) {
   if (root !== undefined && !isAbsolute(root)) throw new Error(`${envKey} must be an absolute path`);
-  const source = root === undefined
-    ? resolveFacetByNameWithSource('manager', facetType, context)
-    : {
-      content: readFileSync(join(root, context.lang, 'manager.md'), 'utf8'),
-      sourcePath: join(root, context.lang, 'manager.md'),
-      facetType,
-      refName: 'manager',
-    };
-  return source === undefined ? undefined
-    : resolveRefToContent('manager', { manager: source }, context.projectDir, facetType, context);
+  const source = root === undefined ? undefined : {
+    content: readFileSync(join(root, context.lang, 'manager.md'), 'utf8'),
+    sourcePath: join(root, context.lang, 'manager.md'),
+    facetType,
+    refName: 'manager',
+  };
+  const expandIncludes = facetType === 'policies' || facetType === 'instructions';
+  if (facetResolver.resolveInternalFacet !== undefined) {
+    let template = `manager/${facetType}/conversation`;
+    if (process.env.TAKT_EVAL_MANAGER_PROMPT_MODULE
+      && !existsSync(join(repoRoot, 'dist/shared/prompts', context.lang, `${template}.md`))) {
+      // A historical build can have the internal resolver and the earlier flat layout.
+      const part = { personas: 'persona', policies: 'policy', knowledge: 'knowledge', instructions: 'instruction' }[facetType];
+      template = `manager_${part}`;
+    }
+    return facetResolver.resolveInternalFacet('manager', facetType, context, {
+      default: { name: 'manager', template }, expandIncludes, source,
+    });
+  }
+  // The historical harness is copied into a checkout with its original runtime.
+  if (!process.env.TAKT_EVAL_MANAGER_PROMPT_MODULE) throw new Error('Build TAKT before assembling manager eval prompts');
+  const legacySource = source ?? facetResolver.resolveFacetByNameWithSource('manager', facetType, context);
+  return expandIncludes && legacySource !== undefined
+    ? facetResolver.resolveRefToContent('manager', { manager: legacySource }, context.projectDir, facetType, context)
+    : legacySource?.content;
 }
 
 export function buildManagerEventInput(cwd, saved, lang = 'en', question) {

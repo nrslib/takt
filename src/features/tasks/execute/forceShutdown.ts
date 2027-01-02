@@ -1,3 +1,5 @@
+import { stopSummaryCaptures } from '../../../infra/pr-summary/capture.js';
+import { stopSummaryPublications } from '../../../infra/pr-summary/publication-lifecycle.js';
 import { EXIT_SIGINT } from '../../../shared/exitCodes.js';
 import { createLogger, getErrorMessage } from '../../../shared/utils/index.js';
 import { sanitizeSensitiveText } from '../../../shared/utils/sensitiveText.js';
@@ -11,15 +13,19 @@ export function forceExitAfterOpenCodeCleanup(): Promise<void> {
 
   forceExitPromise = (async () => {
     let deadline: ReturnType<typeof setTimeout> | undefined;
+    const captureCleanup = stopSummaryCaptures();
+    const publicationCleanup = stopSummaryPublications();
     try {
-      await Promise.race([
+      const results = await Promise.allSettled([captureCleanup, publicationCleanup, Promise.race([
         prepareSharedServerPoolForForcedShutdown(),
         new Promise<never>((_resolve, reject) => {
-          deadline = setTimeout(() => reject(new Error('OpenCode forced cleanup exceeded 5000ms')), 5_000);
+          deadline = setTimeout(() => reject(new Error('Forced cleanup exceeded 5000ms')), 5_000);
         }),
-      ]);
+      ])]);
+      const errors = results.flatMap((result) => result.status === 'rejected' ? [result.reason as unknown] : []);
+      if (errors.length > 0) throw new AggregateError(errors, 'Forced cleanup did not finish successfully');
     } catch (error: unknown) {
-      log.error('Failed to stop OpenCode servers before forced exit', {
+      log.error('Failed to finish cleanup before forced exit', {
         error: sanitizeSensitiveText(getErrorMessage(error)),
       });
     } finally {

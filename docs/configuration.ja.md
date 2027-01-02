@@ -647,6 +647,57 @@ blocked の応答にも、同じサニタイズ済みの理由を `reason` と�
 
 `until: prepare` は `merge.prepare_workflow`（未設定なら `merge-prepare`）を使います。`until: merge` は `merge.workflow`（未設定なら `merge-review-fix-simple`）を使い、manager はワークフロー名を指定しません。`merge.prepare_workflow` はこの manager の操作だけに適用され、`takt merge` の workflow 選択は変わりません。`merge.auto_start` は通常タスクの PR 公開後の起動を制御し、ゴール PR は manager が明示的にタスクを積みます。
 
+## 成果のまとめ
+
+`~/.takt/config.yaml` またはプロジェクトの `.takt/config.yaml` に `pr_summary` を設定します。プロジェクトにこのブロックがあれば、プロジェクト側が優先されます。省略した項目には以下の既定値を使います。
+
+```yaml
+pr_summary:
+  enabled: true
+  publish: text
+```
+
+TAKT が作成した PR と、PR を作成せず成功した `takt run` のまとめを `.takt/summaries/` に HTML で保存します。Web UI または保存先から開けます。ゴールの PR のまとめはゴール詳細からも開けます。生成を止めるには `enabled: false` を指定します。
+
+| `publish` | PR 本文に載せる内容 |
+|-----------|------------------|
+| `text` | 受け入れ条件ごとの結果と手元のまとめの開き方 |
+| `text_and_diagram` | 文と Mermaid の図 |
+| `text_diagram_and_images` | 文と Mermaid 図に加え、添付機能が使える場合は撮影したスクリーンショットを公開します。 |
+| `none` | 手元だけに保存します。すでに公開した要点は次回のまとめ更新時に取り除きます。 |
+
+エビデンスを収集するには元プロジェクトの `.takt/config.yaml` を設定します。`screenshot` と `recording` は任意です。指定したコマンドを実行するには、そのプロジェクトで `custom_scripts: true` を設定します。コマンドは照合済みコミットの作業コピー、または成功したローカル run の作業コピーで動きます。
+
+```yaml
+pr_summary:
+  custom_scripts: true
+  publish: text_diagram_and_images
+  screenshot:
+    command: { executable: sh, args: [scripts/preview-for-summary.sh] }
+    ready_url: http://127.0.0.1:4173/
+    pages:
+      - url: http://127.0.0.1:4173/
+        mask: ["[data-private]"]
+  recording:
+    cli: { executable: node, args: [examples/cli-demo.mjs] }
+    tui: { executable: node, args: [examples/tui-demo.mjs] }
+```
+
+PR の撮影時は、照合済みコミットから新しい detached worktree を作成します。元の作業コピーにある Git 管理外の依存関係やビルド成果物は引き継がれません。依存関係を準備してプレビューを起動するスクリプトをコミットし、上の設定から指定してください。次の例は npm の `build` と `preview` スクリプトを使います。
+
+```sh
+set -e
+npm ci
+npm run build
+exec npm run preview
+```
+
+依存関係の準備とビルドも20秒の起動待ち時間に含まれます。
+
+撮影には Playwright と Chromium が必要です。TAKT はシステムの `ps` と `lsof` を使って、準備確認 URL と撮影ページの接続先が起動したアプリであることを照合します。照合できない場合は理由を記録して撮影を省略します。`ready_url` の応答を待ち、`mask` で指定した要素を覆って PNG に保存し、アプリを停止します。録画には asciinema 3 と自動で終了するデモコマンドが必要です。手元の `.cast` ファイルは `asciinema play` で再生できます。ツール不足や収集の失敗は保存したまとめに表示されます。起動コマンドには環境を限定し、一時ホームディレクトリを渡します。
+
+閲覧者に見せてよいページとデモ出力を選んでください。録画は手元のまとめに保存します。画像付き公開ではマスク済み画像を対象 PR や MR の閲覧者に共有します。GitHub では PR 添付に対応した `gh` が必要です。GitLab の非公開・内部プロジェクトではアップロードファイルの認可確認が必要です。
+
 ## Manager による各 step の確認
 
 ゴールタスクでは既定で各 step の完了時に専任の判定エージェントが結果を確認します。並列実行では合流前に各子の結果も確認対象に含めます。ゴールの目的、対象外の事項、受け入れ条件、制約と担当タスクを基準にします。必要な調査や関連不具合の修正は許容し、レビュー指摘の採否は再裁定しません。裁定の採否が入力から確認できなければ、採否に依存する介入は保留します。ゴールのないタスクは対象外です。
@@ -657,7 +708,7 @@ blocked の応答にも、同じサニタイズ済みの理由を `reason` と�
 
 判定には Manager と同じ assistant のモデル設定を使います。隔離された構造化出力に対応するプロバイダーが必要です。通常は step ごとに追加のモデル利用料が発生します。判定中に届いた結果は次の呼び出しでまとめて確認します。各結果の本文は先頭 8 KiB までです。次の step や人との会話は判定を待ちません。判定の呼び出しに失敗した場合は、同じ結果を使って 1 回だけ再試行します。再試行を含む判定の制限時間は 60 秒です。ワークフロー終了時は最大 15 秒待ちます。最後の 1 秒は記録用に確保し、判定を取得できなかった場合は介入せずに対象のステップ名と警告をゴールの作業記録に残します。実行がキャンセルされた場合や保存が期限に間に合わない場合は記録されません。
 
-確認用の指示だけを差し替えるには `.takt/runtime.yaml` または `~/.takt/runtime.yaml` に本文を書きます。空白だけの値は設定エラーです。プロジェクトの設定がグローバルの設定に優先します。どちらにも指定しない場合は `facets/instructions/manager-step-review.md` をプロジェクト、グローバル、組み込みの順に探します。通常の Manager 会話の指示は変わりません。
+確認用の指示だけを差し替えるには `.takt/runtime.yaml` または `~/.takt/runtime.yaml` に本文を書きます。空白だけの値は設定エラーです。プロジェクトの設定がグローバルの設定に優先します。どちらにも本文がなければ、プロジェクト、グローバルの順に `facets/instructions/manager-step-review.md` を探します。ファイルが見つからなければ TAKT の既定の指示を使います。通常の Manager 会話の指示は変わりません。
 
 ```yaml
 version: 1
@@ -698,7 +749,7 @@ PR の状態を再確認するときは、実行中のワークフローで `rer
 
 投稿後に PR の対象変更などで準備完了を確認できなくなった場合は、同じ PR に訂正の投稿を試みます。処理の中断や投稿失敗で訂正が届かないことがあります。再起動後の自動再送はありません。
 
-既定の指示は `review-merge-quality` です。任意の項目にはファセット名を指定します。`persona` と `instruction` は各1件、`policy` と `knowledge` はリストです。プロジェクト、グローバル、組み込みの順で各ファセットを探します。モデルは `runtime.yaml` の `provider.targets.internal_agents.manager-final-review` にプロファイルを割り当てて選択します。省略時は通常の既定モデルを使います。隔離された構造化出力に対応するプロバイダーが必要です。
+既定の指示は `review-merge-quality` です。省略時と `instruction: review-merge-quality` の指定時は、プロジェクト、グローバルの順で同名の指示を探し、見つからなければ TAKT の既定の指示を使います。その他のファセット名は、プロジェクト、グローバル、組み込みの順で探します。`persona` と `instruction` は各1件、`policy` と `knowledge` はリストで指定します。モデルは `runtime.yaml` の `provider.targets.internal_agents.manager-final-review` にプロファイルを割り当てて選択します。省略時は通常の既定モデルを使います。隔離された構造化出力に対応するプロバイダーが必要です。
 
 ## ゴール PR の push 認証
 

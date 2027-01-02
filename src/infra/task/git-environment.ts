@@ -1,11 +1,12 @@
 import { execFile } from 'node:child_process';
-import { configureSafeGitEnvironment, createGitEnvironment, FILTER_CONFIG_ARGS, parseFilterConfigNames } from './git-environment-settings.js';
+import { configureSafeGitEnvironment, createGitEnvironment, FILTER_CONFIG_ARGS, GIT_TRACE2_DISABLED, parseFilterConfigNames } from './git-environment-settings.js';
 import { remoteGitCredentialHelper } from './git-credential-helper.js';
 
 interface SafeGitEnvironmentOptions {
   readonly allowGitHooks?: boolean;
   readonly allowGitFilters?: boolean;
   readonly useRepositoryCredentials?: boolean;
+  readonly disableTrace2?: boolean;
 }
 
 export async function buildSafeGitEnvironment(
@@ -14,6 +15,7 @@ export async function buildSafeGitEnvironment(
   signal?: AbortSignal,
 ): Promise<NodeJS.ProcessEnv> {
   const environment = createGitEnvironment(false, options.useRepositoryCredentials);
+  if (options.disableTrace2) Object.assign(environment, GIT_TRACE2_DISABLED);
   const filterNames = options.allowGitFilters ? [] : await getFilterConfigNames(cwd, environment, signal);
   configureSafeGitEnvironment(environment, { allowGitHooks: options.allowGitHooks, filterNames, review: false });
 

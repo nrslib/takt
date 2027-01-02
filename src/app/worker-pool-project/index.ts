@@ -28,6 +28,10 @@ process.on('message', (value: unknown) => {
     try {
       switch (request.kind) {
         case 'remote': send({ kind: 'remote', id: request.id, result: await runtime.remote(request.request, request.deadlineAt) }); break;
+        case 'refresh_pr_summary':
+          await runtime.refreshPrSummary(request.observation, request.deadlineAt);
+          send({ kind: 'pr_summary_processed', id: request.id });
+          break;
         case 'inspect': {
           const result = await runtime.inspect();
           send('kind' in result ? { ...result, id: request.id } : { kind: 'snapshot', id: request.id, work: result });

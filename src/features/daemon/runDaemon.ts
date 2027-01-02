@@ -306,6 +306,17 @@ export async function startDaemon(options: {
       }, waitGoals, dispatcher, new DirectorInquiryReminders(records, eventStore, dispatcher, new DirectorManagerStateStore(directory)));
     watchers = startDaemonWatchers({ configDirectory: options.configDirectory, source: watchSource,
       processes: new AsyncProcess(), commands: new AsyncCommand(), records, ingress: dispatcher,
+      async refreshPrSummary(repositoryDirectory, observation, signal) {
+        signal.throwIfAborted();
+        const host = new BuiltinProjectHost(repositoryDirectory, directory, () => {});
+        const stop = () => { void host.close(); };
+        signal.addEventListener('abort', stop, { once: true });
+        try { await host.refreshPrSummary(observation); }
+        finally {
+          signal.removeEventListener('abort', stop);
+          await host.close();
+        }
+      },
       async filesChanged(change) {
         taskLoop?.wake();
         if (change.target.kind === 'inbox') await receiveInboxChange(change, files, conversations, dispatcher, options.signal,

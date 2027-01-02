@@ -23,6 +23,7 @@ export const configFieldHelp: Readonly<Record<string, FieldHelp>> = {
   auto_pr: { description: 'ワークツリーで作業が完了したときに PR を自動作成するかを指定します。', example: true },
   draft_pr: { description: '自動作成する PR をドラフトにします。', example: true, defaultValue: false },
   pipeline: { description: 'ブランチ名やコミット、PR 本文のテンプレートを指定します。', example: { default_branch_prefix: 'takt/' } },
+  pr_summary: { description: '成果のまとめの生成と PR 本文に公開する範囲を設定します。撮影・録画コマンドには元プロジェクトの custom_scripts による許可が必要です。', example: { enabled: true, publish: 'text_and_diagram' }, defaultValue: { enabled: true, publish: 'text' } },
   caccia: { description: 'CodeRabbit のレビューを待ち、指摘に対応するループを設定します。', example: { enabled: true, max_iterations: 2 }, defaultValue: { enabled: false, wait_timeout_ms: 1800000, max_iterations: 3, workflow: 'caccia' } },
   merge: { description: 'PR の取り込み前の仕上げ、マージ方式、並列数を設定します。', example: { concurrency: 1 } },
   takt_providers: { description: 'TAKT の会話や選別などに使う AI を個別に指定します。', example: { assistant: { provider: 'codex', model: 'gpt-5.6-sol' } } },
@@ -90,7 +91,7 @@ export const runtimeFieldHelp: Readonly<Record<string, FieldHelp>> = {
   manager: {
     description: 'ゴールタスクの各ステップ完了時に Manager が使う判定指示だけを差し替えます。通常の会話には影響しません。',
     example: { prompt: { event: { 'step-end': '合意と担当タスクからの明白な逸脱だけを根拠付きで是正してください。レビュー指摘の採否は再裁定しないでください。' } } },
-    defaultNote: 'facets/instructions/manager-step-review.md',
+    defaultNote: 'プロジェクトとグローバルのどちらの runtime.yaml にも指示本文がない場合は、プロジェクト、グローバルの順に facets/instructions/manager-step-review.md を探します。ファイルが見つからなければ TAKT の既定の指示を使います。',
   },
   provider: { description: 'AI のプロファイルと、ステップや内部エージェントへの割り当てを設定します。', example: { defaults: { profile: 'coding' }, profiles: { coding: { provider: 'codex', model: 'gpt-5.6-sol' } } } },
   mcp: { description: '利用可能な MCP サーバーと、エージェントへの割り当てを設定します。', example: { servers: {} } },

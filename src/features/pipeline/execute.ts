@@ -1,3 +1,4 @@
+import { basename } from 'node:path';
 import { loadGlobalConfig, loadProjectConfig, resolveConfigValues } from '../../infra/config/index.js';
 import { resolveWorkflowSystemCommandsForProject } from '../../infra/config/loaders/workflowNormalizationPolicies.js';
 import { info, error, status, blankLine } from '../../shared/ui/index.js';
@@ -24,6 +25,7 @@ import { prepareGithubTaskImages } from '../tasks/githubImages.js';
 import { prepareTaskSpecDirectory, cleanupPreparedTaskSpec } from '../tasks/attachments.js';
 import { resolveTaskSpecForExecution, type ResolvedTaskSpec } from '../tasks/execute/taskSpecContext.js';
 import { generateExecutionReportDir } from '../../core/workflow/run/run-slug.js';
+import { beginRunSummary, readPublishedPrSummaryHead, saveCompletedRunSummary, savePublishedPrSummary } from '../../infra/pr-summary/service.js';
 import { submitPullRequest } from './prSubmission.js';
 import { sanitizeTerminalText } from '../../shared/utils/text.js';
 import {
@@ -105,11 +107,15 @@ async function runPipeline(options: PipelineExecutionOptions): Promise<PipelineO
     return { exitCode: EXIT_GIT_OPERATION_FAILED, result: buildResult() };
   }
 
-  const loopAnalysisPublication = autoPr && !skipGit && context.branch
-    ? createLoopAnalysisPublicationCoordinator(context.branch)
+  const autoPrBranch = autoPr && !skipGit ? context.branch : undefined;
+  const loopAnalysisPublication = autoPrBranch
+    ? createLoopAnalysisPublicationCoordinator(autoPrBranch)
     : undefined;
   const preparedTask = await preparePipelineTaskSpec(cwd, context.execCwd, taskContent);
   try {
+    const summaryBase = taskContent.prReview === undefined && !autoPrBranch
+      ? await beginRunSummary(cwd, context.execCwd)
+      : undefined;
     log.info('Pipeline workflow execution starting', { workflow, branch: context.branch, skipGit, issueNumber: options.issueNumber });
     const workflowResult = await runWorkflow(
       cwd,
@@ -123,18 +129,31 @@ async function runPipeline(options: PipelineExecutionOptions): Promise<PipelineO
       workflowSystemCommandsPolicy,
     );
     if (!workflowResult.success) return { exitCode: EXIT_WORKFLOW_FAILED, result: buildResult({ branch: context.branch }) };
+    const summaryRun = { task: preparedTask.taskSpec?.orderContent ?? preparedTask.task,
+      runDirectory: workflowResult.runDirectory, reportDirectory: workflowResult.reportDirectory };
 
     if (!skipGit && context.branch) {
+      const existingUrl = taskContent.prReview?.url;
+      const selection = { number: options.prNumber };
+      const previousHead = existingUrl === undefined || autoPr ? undefined : await readPublishedPrSummaryHead(cwd, existingUrl, selection);
       const commitMessage = buildCommitMessage(pipelineConfig, taskContent.issue, options.task);
       if (!await commitAndPush(context.execCwd, cwd, context.branch, commitMessage, context.isWorktree)) {
         return { exitCode: EXIT_GIT_OPERATION_FAILED, result: buildResult({ branch: context.branch }) };
       }
+      if (existingUrl !== undefined && previousHead !== undefined) {
+        await savePublishedPrSummary({ cwd, executionDirectory: context.execCwd, url: existingUrl, previousHead, waitForPreviousHead: true,
+          selection, headBranch: context.branch, baseBranch: context.baseBranch, run: summaryRun });
+      }
     }
 
     let prUrl: string | undefined;
-    if (autoPr && !skipGit && context.branch) {
-      prUrl = submitPullRequest(cwd, context.branch, context.baseBranch, taskContent, workflow, pipelineConfig, options);
+    if (autoPrBranch) {
+      prUrl = submitPullRequest(cwd, autoPrBranch, context.baseBranch, taskContent, workflow, pipelineConfig, options);
       if (!prUrl) return { exitCode: EXIT_PR_CREATION_FAILED, result: buildResult({ branch: context.branch }) };
+      await savePublishedPrSummary({
+        cwd, executionDirectory: context.execCwd, url: prUrl, headBranch: autoPrBranch, baseBranch: context.baseBranch,
+        selection: { repo: options.repo }, run: summaryRun,
+      });
       const display = {
         outputMode: options.outputMode ?? 'terminal',
         taskPrefix: options.taskPrefix,
@@ -145,6 +164,10 @@ async function runPipeline(options: PipelineExecutionOptions): Promise<PipelineO
       await runLinkedMergeSafely(cwd, prUrl, undefined, display);
     } else if (autoPr && skipGit) {
       info('--auto-pr is ignored when --skip-git is specified (no push was performed)');
+    }
+    if (summaryBase !== undefined && workflowResult.runDirectory !== undefined) {
+      await saveCompletedRunSummary({ ...summaryRun, cwd, executionDirectory: context.execCwd,
+        base: summaryBase, runId: basename(workflowResult.runDirectory) });
     }
 
     blankLine();

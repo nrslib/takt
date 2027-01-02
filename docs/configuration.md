@@ -651,6 +651,57 @@ The blocked response also returns that sanitized reason as `reason`, even when b
 
 `until: prepare` uses `merge.prepare_workflow`, defaulting to `merge-prepare`. `until: merge` uses `merge.workflow`, defaulting to `merge-review-fix-simple`; manager does not select a workflow name. `merge.prepare_workflow` applies only to this manager operation and does not change workflow selection for `takt merge`. `merge.auto_start` controls startup after ordinary task PR publication. Manager explicitly enqueues goal PR merge tasks.
 
+## Result summaries
+
+Set `pr_summary` in `~/.takt/config.yaml` or the project's `.takt/config.yaml`. When the project defines the section, its section takes precedence. Omitted fields use the defaults shown here.
+
+```yaml
+pr_summary:
+  enabled: true
+  publish: text
+```
+
+TAKT saves a standalone HTML summary under `.takt/summaries/` for created PRs and successful `takt run` runs without a PR. Open it from the Web UI or directly from that directory. Goal PR summaries are also available from goal details. Set `enabled: false` to stop generating summaries.
+
+| `publish` | PR body |
+|-----------|---------|
+| `text` | Acceptance results and instructions for opening the local summary |
+| `text_and_diagram` | Text plus a Mermaid diagram |
+| `text_diagram_and_images` | Text, a Mermaid diagram, and captured screenshots when attachment is available. |
+| `none` | Keep the summary local. The next summary update removes any previous TAKT summary section from the PR. |
+
+To capture evidence, configure the original project’s `.takt/config.yaml`. The `screenshot` and `recording` sections are optional. Set `custom_scripts: true` in that project to allow the configured commands. The commands run against the verified commit or the successful local run’s working copy.
+
+```yaml
+pr_summary:
+  custom_scripts: true
+  publish: text_diagram_and_images
+  screenshot:
+    command: { executable: sh, args: [scripts/preview-for-summary.sh] }
+    ready_url: http://127.0.0.1:4173/
+    pages:
+      - url: http://127.0.0.1:4173/
+        mask: ["[data-private]"]
+  recording:
+    cli: { executable: node, args: [examples/cli-demo.mjs] }
+    tui: { executable: node, args: [examples/tui-demo.mjs] }
+```
+
+For PR captures, TAKT creates a fresh detached worktree. It does not inherit untracked dependencies or build output. Commit a script such as `scripts/preview-for-summary.sh` that prepares the checkout and starts the preview. The example uses npm `build` and `preview` scripts.
+
+```sh
+set -e
+npm ci
+npm run build
+exec npm run preview
+```
+
+Preparation time counts toward the 20-second readiness limit.
+
+Screenshots require Playwright and Chromium. TAKT uses the system tools `ps` and `lsof` to verify that the ready URL and page connections lead to the app it started. It skips screenshots if it cannot verify the connections. TAKT waits for `ready_url`, covers every configured `mask` before saving the PNG, and stops the app afterward. Recordings require asciinema 3 and a demo command that finishes on its own. Download the local `.cast` file and replay it with `asciinema play`. Missing tools and capture failures are reported in the saved summary. Capture and recording use a restricted child environment with a temporary home directory.
+
+Select pages and demo output suitable for their audience. Recordings stay with the local summary. The image publication mode sends masked screenshots to the target PR or MR, including its readers. GitHub requires a `gh` release with PR attachment support. GitLab requires upload authorization checks for private or internal projects.
+
 ## Manager checks at step completion
 
 By default, a dedicated agent checks each completed step of a goal task, including individual parallel branches before they join. It compares the work with the assigned task and the goal's objective, exclusions, acceptance criteria and constraints. It allows necessary investigation and related fixes and does not re-adjudicate review findings. It defers interventions that depend on an adjudication missing from the input. Tasks without goals are excluded.
@@ -661,7 +712,7 @@ Only a clear, persistent deviation triggers a correction. The Manager records th
 
 Checks use the Manager's assistant model settings and require a provider that supports isolated structured output. Expect an additional model call per step. Results arriving during a check are batched into the next call. Each result includes up to the first 8 KiB of text. Neither the next step nor the human conversation waits for a check. If the model call fails, the Manager retries once with the same step results within the original 60-second limit. At workflow completion, the total remaining wait is capped at 15 seconds, with the last second reserved for recording results. If the call fails or times out, the Manager records a warning with the affected step names in the goal work log and does not intervene. Cancellation or a write that exceeds the deadline can prevent the warning from being saved.
 
-To replace only the check instruction, set the following text in project `.takt/runtime.yaml` or global `~/.takt/runtime.yaml`. Blank text is invalid. Project settings take precedence. If neither file specifies the text, TAKT looks up `facets/instructions/manager-step-review.md` in project, global and built-in order. This leaves ordinary Manager conversations unchanged.
+To replace only the check instruction, set the following text in project `.takt/runtime.yaml` or global `~/.takt/runtime.yaml`. Blank text is invalid. Project settings take precedence. If neither file specifies the text, TAKT uses `facets/instructions/manager-step-review.md` from the project or global configuration directory, in that order. If neither directory supplies the file, TAKT uses its internal default. This leaves ordinary Manager conversations unchanged.
 
 ```yaml
 version: 1
@@ -701,7 +752,7 @@ PR status rechecks use the last `pr_status` input resolved with `rerun_from` or 
 
 If TAKT cannot confirm preparation after posting, for example because the PR target changed, it attempts to post a correction on the same PR. This is best effort. Interruptions or posting failures can leave the original comment in place without a correction. TAKT does not retry the correction after a restart.
 
-The default instruction is `review-merge-quality`. Optionally specify facet names for `persona` and `instruction`, and lists of names for `policy` and `knowledge`. Each name resolves in project, global, then builtin order. Assign a profile to `provider.targets.internal_agents.manager-final-review` in `runtime.yaml` to select a model. Otherwise the usual default applies. The provider must support isolated structured execution.
+The default instruction is `review-merge-quality`. TAKT looks for an instruction with this name in the project and global configuration directories before using its internal default. This also applies when you explicitly set `instruction: review-merge-quality`. Optionally specify facet names for `persona` and `instruction`, and lists of names for `policy` and `knowledge`. For other names, TAKT looks in the project, global and builtin facet directories, in that order. Assign a profile to `provider.targets.internal_agents.manager-final-review` in `runtime.yaml` to select a model. Otherwise the usual default applies. The provider must support isolated structured execution.
 
 ## Goal PR push authentication
 

@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable, Writable } from 'node:stream';
@@ -10,7 +10,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ExecuteTaskOptions } from '../features/tasks/execute/types.js';
 import { createTaktAcpAgentApp } from '../app/acp/index.js';
 import { resetScenario, setMockScenario } from '../infra/mock/index.js';
+import { summaryKey } from '../infra/pr-summary/store.js';
 import { initDebugLogger, resetDebugLogger } from '../shared/utils/debug.js';
+import { initializeGitFixture } from './helpers/git-fixture.js';
 import { TSX_ESM_LOADER } from './helpers/typescript-source.js';
 
 const SOURCE_STDIO_ENTRYPOINT_RUNNER = 'src/__tests__/helpers/acp-source-stdio-entrypoint.ts';
@@ -703,9 +705,11 @@ describe('ACP package entrypoint', () => {
     expect(saveTaskFile).not.toHaveBeenCalled();
   });
 
-  it('should execute a real workflow API run through the SDK stream transport', async () => {
-    const projectDir = join(TEST_TMPDIR, `takt-acp-entrypoint-${Date.now()}`);
+  it('should save the Git changes from a real workflow API run through the SDK stream transport', async () => {
+    const projectDir = mkdtempSync(join(TEST_TMPDIR, 'takt-acp-entrypoint-'));
     try {
+      writeFileSync(join(projectDir, 'tracked.txt'), 'Before ACP\n');
+      initializeGitFixture(projectDir, ['tracked.txt']);
       mkdirSync(join(projectDir, '.takt', 'workflows'), { recursive: true });
       mkdirSync(join(projectDir, '.takt', 'agents'), { recursive: true });
       writeFileSync(join(projectDir, '.takt', 'config.yaml'), 'provider: mock\nlanguage: en\n', 'utf-8');
@@ -725,7 +729,7 @@ steps:
     instruction: "Do the work"
 `, 'utf-8');
       setMockScenario([
-        { status: 'done', content: '[START:1]\n\nDone.' },
+        { status: 'done', content: '[START:1]\n\nDone.', fileWrites: [{ path: 'tracked.txt', content: 'Changed by ACP\n' }] },
       ]);
 
       const clientToAgent = new TransformStream<Uint8Array>();
@@ -769,6 +773,12 @@ steps:
 
       expect(result).toEqual({ stopReason: 'end_turn' });
       expect(updates).toContain('[START:1]\n\nDone.');
+      const [run] = readdirSync(join(projectDir, '.takt', 'runs'), { withFileTypes: true }).filter((entry) => entry.isDirectory());
+      expect(run).toBeDefined();
+      const html = readFileSync(join(projectDir, '.takt', 'summaries', `${summaryKey('run', run!.name)}.html`), 'utf8');
+      expect(html).toContain('Run ACP smoke');
+      expect(html).toContain('tracked.txt');
+      expect(html).toContain('+Changed by ACP');
     } finally {
       resetScenario();
       rmSync(projectDir, { recursive: true, force: true });
