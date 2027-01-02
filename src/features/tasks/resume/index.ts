@@ -32,6 +32,7 @@ import {
 } from '../../../infra/task/index.js';
 import { toLocalBranchRef } from '../../../shared/utils/gitBranchValidation.js';
 import { executeTaskWithResult } from '../execute/taskExecution.js';
+import { executeDirectWorkflowWithSummary } from '../execute/directRunSummary.js';
 import {
   resolveTaskSpecForExecution,
   type ResolvedTaskSpec,
@@ -364,7 +365,7 @@ async function executeDirectResume(
   const executionRetryNote = preparedExecution ? preparedExecution.retryNote : retryNote;
 
   try {
-    const result = await executeTaskWithResult({
+    const result = await executeDirectWorkflowWithSummary({
       task: executionTask,
       cwd: projectDir,
       projectCwd: projectDir,
@@ -382,7 +383,7 @@ async function executeDirectResume(
         taskContent: executionTask,
         taskSlug: context.run.slug,
       }),
-    });
+    }, executeTaskWithResult);
     return result.success;
   } finally {
     cleanupPreparedRetryTaskSpec(preparedExecution?.preparedSpec);

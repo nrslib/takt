@@ -51,6 +51,42 @@ describe('projectConfig', () => {
     vi.restoreAllMocks();
   });
 
+  describe('PR summary settings', () => {
+    it.each(['text', 'text_and_diagram', 'text_diagram_and_images', 'none'] as const)(
+      'preserves enabled false and publish %s when loading and saving project YAML',
+      (publish) => {
+        const configPath = join(testDir, '.takt', 'config.yaml');
+        writeFileSync(configPath, `pr_summary:\n  enabled: false\n  publish: ${publish}\n`);
+
+        const config = loadProjectConfig(testDir);
+        expect(config).toMatchObject({ prSummary: { enabled: false, publish } });
+        saveProjectConfig(testDir, config);
+
+        expect(loadProjectConfig(testDir)).toMatchObject({ prSummary: { enabled: false, publish } });
+      },
+    );
+
+    it('rejects an unknown PR summary publish mode', () => {
+      writeFileSync(join(testDir, '.takt', 'config.yaml'), 'pr_summary:\n  publish: all\n');
+
+      expect(() => loadProjectConfig(testDir)).toThrow(/pr_summary\.publish/u);
+    });
+
+    it('preserves the capture permission and argv settings when saving a project', () => {
+      const prSummary = {
+        custom_scripts: true,
+        screenshot: { command: { executable: 'node', args: ['run demo.mjs'] }, ready_url: 'http://127.0.0.1:4173/',
+          pages: [{ url: 'http://127.0.0.1:4173/page', mask: ['[data-private]'] }] },
+        recording: { tui: { executable: 'node', args: ['demo.mjs'] } },
+      };
+      writeFileSync(join(testDir, '.takt', 'config.yaml'), JSON.stringify({ pr_summary: prSummary }));
+      const loaded = loadProjectConfig(testDir);
+      expect(loaded.prSummary).toEqual(prSummary);
+      saveProjectConfig(testDir, loaded);
+      expect(loadProjectConfig(testDir).prSummary).toEqual(prSummary);
+    });
+  });
+
   describe('assistant init files', () => {
     it('should load assistant.init_files from project config', () => {
       const configPath = join(testDir, '.takt', 'config.yaml');

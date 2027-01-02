@@ -85,6 +85,7 @@ export function serializeGlobalConfig(config: GlobalConfig): Record<string, unkn
   if (config.draftPr !== undefined) {
     raw.draft_pr = config.draftPr;
   }
+  if (config.prSummary !== undefined) raw.pr_summary = config.prSummary;
   const rawCaccia = denormalizeCacciaConfig(config.caccia);
   if (config.director !== undefined) {
     raw.director = {

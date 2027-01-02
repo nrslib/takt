@@ -3,7 +3,7 @@ import { dirname, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { addAbortListener } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
-import { DAEMON_SAVE_RETRY_DELAYS_MS, DAEMON_SAVE_TIMEOUT_MS, type AsyncLock, type DaemonSaveLockTiming, type IoOptions } from '../../core/daemon/io.js';
+import { DAEMON_SAVE_RETRY_DELAYS_MS, DAEMON_SAVE_TIMEOUT_MS, type AsyncLock, type DaemonSaveLockTiming, type IoOptions, type ProcessOwner } from '../../core/daemon/io.js';
 import { ensurePrivateDirectory, hasCode, preparePrivateFileWrite, readPrivateFile, writePrivateFile } from './privateFile.js';
 import { DaemonStorageDeadlineError, ioScope, PublishedFileSyncError } from './io.js';
 import { reportDaemonError, writeDaemonDiagnostic, type DiagnosticWriter } from './diagnostics.js';
@@ -12,6 +12,7 @@ import { observeProcess, readProcessOwner } from './process.js';
 const RETRY_MS = 25;
 const RECOVERY_INTERVAL_MS = 1000;
 const STALE_MS = 30_000;
+const LOCK_CONTENT_LIMIT = 16 * 1024;
 const SLOW_SAVE_MS = 5_000;
 interface LocalLockQueue {
   tail: Promise<void>;
@@ -86,10 +87,14 @@ function reportDaemonSave(operation: string, attempt: number, outcome: string, l
 }
 
 async function removeUnchanged(path: string, content: Buffer): Promise<boolean> {
-  const current = await readPrivateFile(path, 16 * 1024);
+  const current = await readPrivateFile(path, LOCK_CONTENT_LIMIT);
   if (current === undefined || !content.equals(current)) return false;
   await unlink(path);
   return true;
+}
+
+function parseLockOwner(content: Buffer): unknown {
+  try { return JSON.parse(content.toString('utf8')) as unknown; } catch { return undefined; }
 }
 
 function isTransientReleaseError(error: unknown): boolean {
@@ -97,10 +102,9 @@ function isTransientReleaseError(error: unknown): boolean {
 }
 
 async function recover(path: string, selfStartTime: string | undefined, options: IoOptions): Promise<void> {
-  const content = await readPrivateFile(path, 16 * 1024);
+  const content = await readPrivateFile(path, LOCK_CONTENT_LIMIT);
   if (content === undefined) return;
-  let owner: unknown;
-  try { owner = JSON.parse(content.toString('utf8')) as unknown; } catch { owner = undefined; }
+  const owner = parseLockOwner(content);
   if (owner !== null && typeof owner === 'object' && 'pid' in owner && Number.isSafeInteger(owner.pid) && (owner.pid as number) > 0) {
     const value = owner as { pid: number; startTime?: string; processIdentity?: { startTime: string } };
     const startTime = value.startTime ?? value.processIdentity?.startTime;
@@ -119,7 +123,12 @@ async function recover(path: string, selfStartTime: string | undefined, options:
   try { await removeUnchanged(path, content); } catch (error) { if (!hasCode(error, 'ENOENT')) throw error; }
 }
 
-export interface FileLockContentionOptions {
+interface FileLockOwnershipOptions {
+  ownerPurpose?: string;
+  pauseAcquisitionTimeoutFor?: string;
+}
+
+export interface FileLockContentionOptions extends FileLockOwnershipOptions {
   failIfLocked?: true;
   recoveryGuard?: (action: () => Promise<void>, signal: AbortSignal) => Promise<void>;
 }
@@ -188,6 +197,72 @@ interface DaemonSaveOptions extends FileLockContentionOptions {
   queueOnlyPaths?: readonly string[];
 }
 
+function readOwnerWithPurpose(content: Buffer, purpose: string): ProcessOwner | undefined {
+  const owner = parseLockOwner(content);
+  if (owner === null || typeof owner !== 'object' || !('purpose' in owner) || owner.purpose !== purpose
+    || !('token' in owner) || typeof owner.token !== 'string' || owner.token.length === 0
+    || !('pid' in owner) || typeof owner.pid !== 'number' || !Number.isSafeInteger(owner.pid) || owner.pid <= 0
+    || !('startTime' in owner) || typeof owner.startTime !== 'string' || owner.startTime.length === 0) return undefined;
+  return { pid: owner.pid, startTime: owner.startTime };
+}
+
+function acquisitionScope(path: string, options: IoOptions, purpose: string): ReturnType<typeof ioScope> {
+  options.signal.throwIfAborted();
+  if (!Number.isFinite(options.timeoutMs) || options.timeoutMs < 0) throw new Error('Invalid I/O timeout');
+  const timeout = new AbortController();
+  const deadline = new DOMException('I/O deadline exceeded', 'TimeoutError');
+  const closed = new AbortController();
+  const signal = AbortSignal.any([options.signal, timeout.signal]);
+  const watching = AbortSignal.any([signal, closed.signal]);
+  const startedAt = performance.now();
+  const watchOwner = async () => {
+    let checked: { content: Buffer; live: boolean; expiresAt: number } | undefined;
+    let writingSince: number | undefined;
+    let previousCheck = startedAt;
+    let wasPublishing = false;
+    let remaining = options.timeoutMs;
+    while (!watching.aborted) {
+      const content = await readPrivateFile(path, LOCK_CONTENT_LIMIT);
+      const observedAt = performance.now();
+      if (content?.length === 0) {
+        // The exclusive create can be visible before its owner record is written.
+        writingSince ??= observedAt;
+        if (observedAt - writingSince < options.timeoutMs) {
+          await delay(RETRY_MS, undefined, { signal: watching });
+          continue;
+        }
+      } else writingSince = undefined;
+
+      if (content === undefined) checked = undefined;
+      else if (checked === undefined || !content.equals(checked.content) || observedAt >= checked.expiresAt) {
+        const owner = readOwnerWithPurpose(content, purpose);
+        let live = false;
+        if (owner !== undefined) {
+          const observed = await observeProcess(owner, { ...options, signal: watching });
+          const current = await readPrivateFile(path, LOCK_CONTENT_LIMIT);
+          if (current === undefined || !content.equals(current)) continue;
+          live = observed.kind === 'alive';
+        }
+        checked = { content, live, expiresAt: observedAt + RECOVERY_INTERVAL_MS };
+      }
+
+      watching.throwIfAborted();
+      const publishing = checked?.live === true;
+      // Charge an interval once both observations establish ordinary waiting.
+      if (!wasPublishing && !publishing) remaining -= observedAt - previousCheck;
+      if (!publishing && remaining <= 0) throw deadline;
+      previousCheck = observedAt;
+      wasPublishing = publishing;
+      // Reaching the deadline wakes this same owner check before a timeout can be reported.
+      await delay(publishing ? RETRY_MS : Math.min(RETRY_MS, remaining), undefined, { signal: watching });
+    }
+  };
+  void watchOwner().catch((error: unknown) => {
+    if (!watching.aborted) timeout.abort(error);
+  });
+  return { signal, deadline, close: () => closed.abort() };
+}
+
 export class FileLockBusyError extends Error {
   constructor() { super('File lock is held'); }
 }
@@ -201,6 +276,7 @@ export class FileAsyncLock implements AsyncLock {
       unlock: undefined as ((retryOnIoError?: boolean) => void | Promise<void>) | undefined,
     }));
     return {
+      acquisitionPath: paths.length === 1 && queuePaths.length === 0 ? locks[0]?.path : undefined,
       acquire: async (signal: AbortSignal) => {
         for (const lock of locks) {
           if (lock.unlock !== undefined) continue;
@@ -234,7 +310,7 @@ export class FileAsyncLock implements AsyncLock {
   async save<T>(paths: readonly string[], options: DaemonSaveOptions, action: (attempt: DaemonSaveAttempt) => Promise<T>): Promise<T> {
     const locks = this.reserveSaveLocks(paths, options);
     let result: { value: T; committed: boolean };
-    try { result = await this.trySave(options, locks.acquire, action); }
+    try { result = await this.trySave(options, locks.acquire, action, locks.acquisitionPath); }
     catch (error) { await locks.release([error]); throw error; }
     const recoverCommittedIo = options.retryIo === true || (options.recoverCommittedReleaseIo === true && result.committed);
     await locks.release([], options.reportCommittedReleaseFailure, recoverCommittedIo);
@@ -245,15 +321,20 @@ export class FileAsyncLock implements AsyncLock {
     const acquisition: DaemonSaveOptions = { ...options, acquisitionOnly: true };
     const locks = this.reserveSaveLocks(paths, acquisition);
     try {
-      const { timing } = await this.trySave(acquisition, locks.acquire, async () => {});
+      const { timing } = await this.trySave(acquisition, locks.acquire, async () => {}, locks.acquisitionPath);
       return { release: () => locks.release([]), timing };
     }
     catch (error) { await locks.release([error]); throw error; }
   }
 
   private async trySave<T>(options: DaemonSaveOptions, acquire: (signal: AbortSignal) => Promise<void>,
-    action: (attempt: DaemonSaveAttempt) => Promise<T>): Promise<{ value: T; committed: boolean; timing: DaemonSaveLockTiming }> {
-    const startAttempt = () => ({ scope: ioScope({ signal: options.signal, timeoutMs: DAEMON_SAVE_TIMEOUT_MS }),
+    action: (attempt: DaemonSaveAttempt) => Promise<T>, acquisitionPath: string | undefined,
+  ): Promise<{ value: T; committed: boolean; timing: DaemonSaveLockTiming }> {
+    const timeout = { signal: options.signal, timeoutMs: DAEMON_SAVE_TIMEOUT_MS };
+    const publicationPurpose = options.pauseAcquisitionTimeoutFor;
+    const startScope = () => options.acquisitionOnly === true && acquisitionPath !== undefined && publicationPurpose !== undefined
+      ? acquisitionScope(acquisitionPath, timeout, publicationPurpose) : ioScope(timeout);
+    const startAttempt = () => ({ scope: startScope(),
       started: performance.now(), acquired: undefined as number | undefined, additionalWaitMs: 0,
       measurement: createWriteMeasurement(), finished: false });
     let index = 0;
@@ -357,31 +438,32 @@ export class FileAsyncLock implements AsyncLock {
     return this.runExclusive(path, action, options, 'operation');
   }
 
-  exclusiveWithAcquisitionTimeout<T>(path: string, action: (measureWrite: MeasureSaveWrite) => Promise<T>, options: IoOptions,
+  exclusiveWithAcquisitionTimeout<T>(path: string, action: (measureWrite: MeasureSaveWrite) => Promise<T>, options: IoOptions & FileLockOwnershipOptions,
     reportCommittedReleaseFailure?: (error: unknown) => void): Promise<T> {
     return this.runExclusive(path, action, options, 'acquisition', reportCommittedReleaseFailure);
   }
 
   private async runExclusive<T>(
-    path: string, action: (measureWrite: MeasureSaveWrite) => Promise<T>, options: IoOptions, timeoutScope: 'operation' | 'acquisition',
+    path: string, action: (measureWrite: MeasureSaveWrite) => Promise<T>, options: IoOptions & FileLockOwnershipOptions, timeoutScope: 'operation' | 'acquisition',
     reportCommittedReleaseFailure?: (error: unknown) => void,
   ): Promise<T> {
-    const scope = ioScope(options);
+    const scope = options.pauseAcquisitionTimeoutFor === undefined ? ioScope(options) : undefined;
+    const signal = scope?.signal ?? options.signal;
     const started = performance.now();
     let acquired: number | undefined;
     const measurement = createWriteMeasurement();
     let outcome = 'failed';
     try {
-      const release = await this.acquire(path, { signal: scope.signal, timeoutMs: options.timeoutMs });
+      const release = await this.acquire(path, { ...options, signal });
       acquired = performance.now();
       let value!: T;
       let failure: unknown;
       let failed = false;
       try {
-        scope.signal.throwIfAborted();
-        if (timeoutScope === 'acquisition') scope.close();
+        signal.throwIfAborted();
+        if (timeoutScope === 'acquisition') scope?.close();
         value = await action(measurement.measureWrite);
-        if (timeoutScope === 'operation') scope.signal.throwIfAborted();
+        if (timeoutScope === 'operation') signal.throwIfAborted();
       } catch (error) { failed = true; failure = error; }
       try { await release(!failed && reportCommittedReleaseFailure !== undefined); } catch (error) {
         if (failed) throw new AggregateError([failure, error], 'Lock action and release failed');
@@ -392,19 +474,22 @@ export class FileAsyncLock implements AsyncLock {
       outcome = 'saved';
       return value;
     } finally {
-      scope.close();
+      scope?.close();
       const lockWaitMs = (acquired ?? performance.now()) - started;
       reportDaemonSave('exclusive', 1, outcome, lockWaitMs, measurement.milliseconds);
     }
   }
 
   async acquire(path: string, options: IoOptions & FileLockContentionOptions & { [localReservation]?: LocalReservation }): Promise<(retryOnIoError?: boolean) => Promise<void>> {
-    const scope = ioScope(options);
     const absolute = resolve(path);
+    const purpose = options.pauseAcquisitionTimeoutFor;
+    const reservation = options[localReservation];
+    // Grouped saves already supply the shared attempt deadline for their reserved locks.
+    const scope = reservation !== undefined ? { signal: options.signal, close() {} }
+      : purpose === undefined ? ioScope(options) : acquisitionScope(absolute, options, purpose);
     let content: Buffer | undefined;
     let releaseLocal: (() => void) | undefined;
     try {
-      const reservation = options[localReservation];
       const local = reservation ?? reserveLocal(absolute, scope.signal, options.failIfLocked);
       if (reservation === undefined) releaseLocal = local.release;
       await waitWithSignal(local.ready, scope.signal);
@@ -418,7 +503,9 @@ export class FileAsyncLock implements AsyncLock {
         scope.signal.throwIfAborted();
       }
       const owner = await waitWithSignal(getProcessOwner(options), scope.signal);
-      content = Buffer.from(JSON.stringify({ pid: process.pid, startTime: owner?.startTime, token: randomUUID() }));
+      content = Buffer.from(JSON.stringify({
+        pid: process.pid, startTime: owner?.startTime, token: randomUUID(), purpose: options.ownerPurpose,
+      }));
       let nextRecovery = 0;
       while (true) {
         scope.signal.throwIfAborted();

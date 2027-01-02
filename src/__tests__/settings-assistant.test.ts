@@ -60,6 +60,45 @@ describe('settings YAML operations', () => {
     expect(removed.change).toEqual({ op: 'remove', path: ['loop_analysis', 'output'], before: 'file' });
   });
 
+  it.each([
+    ['options', { reasoning_effort: 'medium', network_access: false, base_url: `https://provider.invalid/${'endpoint-'.repeat(12)}` }],
+    ['model', 'fixture model label '.repeat(7).trimEnd()],
+  ] as const)('adds long %s to a nested flow mapping without wrapping the source', (key, value) => {
+    const source = 'provider:\n  profiles:\n    fast: { provider: codex } # keep the profile\n    slow: { provider: mock }\n';
+    const { content } = applySettingsYamlPatch(source, { op: 'add', path: ['provider', 'profiles', 'fast', key], value });
+    expect(parse(content)).toEqual({ provider: { profiles: { fast: { provider: 'codex', [key]: value }, slow: { provider: 'mock' } } } });
+    expect(content.split('\n')).toHaveLength(source.split('\n').length);
+    expect(content).toContain('provider: codex } # keep the profile\n    slow: { provider: mock }\n');
+  });
+
+  it.each(['', '  '])('keeps a block sequence replacement indented when the original indent is %j', (indent) => {
+    const source = `submodules: # keep\r\n${indent}- vendor/a\r\n${indent}- vendor/b\r\nconcurrency: 2\r\n`;
+    const value = ['vendor/a', 'vendor/b', 'vendor/c'];
+    const { content } = applySettingsYamlPatch(source, { op: 'replace', path: ['submodules'], value });
+    expect(content).toBe('submodules: # keep\r\n  [ vendor/a, vendor/b, vendor/c ]\r\nconcurrency: 2\r\n');
+    expect(parse(content)).toEqual({ submodules: value, concurrency: 2 });
+  });
+
+  it('preserves the owning comment when clearing an indentless nested sequence', () => {
+    const source = 'assistant:\n  init_files: # keep\n  - intro.md\n  formal_spec: false\nconcurrency: 2\n';
+    const { content } = applySettingsYamlPatch(source, { op: 'remove', path: ['assistant', 'init_files', 0] });
+    expect(content).toBe('assistant:\n  init_files: # keep\n    []\n  formal_spec: false\nconcurrency: 2\n');
+    expect(parse(content)).toEqual({ assistant: { init_files: [], formal_spec: false }, concurrency: 2 });
+  });
+
+  it.each([
+    { source: 'language: # keep\nconcurrency: 2\n', path: ['language'], value: 'en', line: 'language: "en" # keep',
+      parsed: { language: 'en', concurrency: 2 } },
+    { source: 'notification_sound: # keep\nconcurrency: 2\n', path: ['notification_sound'], value: true, line: 'notification_sound: true # keep',
+      parsed: { notification_sound: true, concurrency: 2 } },
+    { source: 'submodules:\n  - # keep\n  - vendor/b\n', path: ['submodules', 0], value: 'vendor/a', line: '  - "vendor/a" # keep',
+      parsed: { submodules: ['vendor/a', 'vendor/b'] } },
+  ])('separates the replacement of an implicit null from its comment ($line)', ({ source, path, value, line, parsed }) => {
+    const { content } = applySettingsYamlPatch(source, { op: 'replace', path, value });
+    expect(content).toBe(source.replace(/^.*# keep$/mu, line));
+    expect(parse(content)).toEqual(parsed);
+  });
+
   it('updates an array item to null and reports an explicit null value', () => {
     const result = applySettingsYamlPatch('values: [1, 2]\nother: "keep"\n', { op: 'replace', path: ['values', 1], value: null });
     expect(result.content).toBe('values: [1, null]\nother: "keep"\n');

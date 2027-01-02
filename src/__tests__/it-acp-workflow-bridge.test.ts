@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beginRunSummary, saveCompletedRunSummary } from '../infra/pr-summary/service.js';
+import type { WorkflowExecutionRequest } from '../features/tasks/execute/workflowExecutionApi.js';
 
 const {
   mockSelectAndExecuteTask,
@@ -6,6 +8,11 @@ const {
 } = vi.hoisted(() => ({
   mockSelectAndExecuteTask: vi.fn(),
   mockExecuteDefaultAction: vi.fn(),
+}));
+
+vi.mock('../infra/pr-summary/service.js', () => ({
+  beginRunSummary: vi.fn(async () => undefined),
+  saveCompletedRunSummary: vi.fn(),
 }));
 
 vi.mock('../features/tasks/execute/selectAndExecute.js', () => ({
@@ -24,27 +31,30 @@ describe('ACP conversation to workflow integration', () => {
   });
 
   it('should bridge explicit natural language direct execution through conversation session and workflow API', async () => {
+    const base = { kind: 'empty-tree', tree: 'a'.repeat(40) } as const;
+    vi.mocked(beginRunSummary).mockResolvedValueOnce(base);
     const sendSessionUpdate = vi.fn();
-    const runWorkflowExecution = vi.fn(async (request: {
-      eventSink: (event: unknown) => void | Promise<void>;
-    }) => {
-      await request.eventSink({
+    const runWorkflowExecution = vi.fn(async ({ eventSink }: WorkflowExecutionRequest) => {
+      if (eventSink === undefined) throw new Error('Expected a workflow event sink');
+      await eventSink({
         type: 'run_started',
         runDirectory: '/repo/.takt/runs/run-1',
+        reportDirectory: '/repo/.takt/runs/run-1/reports',
+        ndjsonLogPath: '/repo/.takt/runs/run-1/logs/session.ndjson',
       });
-      await request.eventSink({
+      await eventSink({
         type: 'step_started',
         step: 'draft',
         iteration: 1,
         maxSteps: 5,
       });
-      await request.eventSink({
+      await eventSink({
         type: 'output',
         outputType: 'text',
         message: 'streamed answer',
         step: 'draft',
       });
-      await request.eventSink({
+      await eventSink({
         type: 'completed',
         success: true,
         reportDirectory: '/repo/.takt/runs/run-1/reports',
@@ -131,6 +141,8 @@ describe('ACP conversation to workflow integration', () => {
     expect(workflowEvents[0]).toEqual({
       type: 'run_started',
       runDirectory: '/repo/.takt/runs/run-1',
+      reportDirectory: '/repo/.takt/runs/run-1/reports',
+      ndjsonLogPath: '/repo/.takt/runs/run-1/logs/session.ndjson',
     });
     expect(workflowEvents[1]).toEqual({
       type: 'step_started',
@@ -162,27 +174,34 @@ describe('ACP conversation to workflow integration', () => {
     expect(result).toEqual(expect.objectContaining({
       stopReason: 'end_turn',
     }));
+    expect(saveCompletedRunSummary).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      cwd: '/repo', executionDirectory: '/repo', base, runId: 'run-1',
+      runDirectory: '/repo/.takt/runs/run-1', reportDirectory: '/repo/.takt/runs/run-1/reports',
+    }));
     expect(mockSelectAndExecuteTask).not.toHaveBeenCalled();
     expect(mockExecuteDefaultAction).not.toHaveBeenCalled();
   });
 
   it('should abort workflow execution on session/cancel', async () => {
+    vi.mocked(beginRunSummary).mockResolvedValueOnce({ kind: 'empty-tree', tree: 'a'.repeat(40) });
     let receivedSignal: AbortSignal | undefined;
     let resolveWorkflowStarted: (() => void) | undefined;
     const workflowStarted = new Promise<void>((resolve) => {
       resolveWorkflowStarted = resolve;
     });
-    const runWorkflowExecution = vi.fn(async (request: { abortSignal: AbortSignal }) => {
+    const runWorkflowExecution = vi.fn(async (request: WorkflowExecutionRequest) => {
       receivedSignal = request.abortSignal;
       resolveWorkflowStarted?.();
       await new Promise((resolve) => setTimeout(resolve, 1));
       return {
         success: false,
         reason: 'cancelled',
+        runDirectory: '/repo/.takt/runs/cancelled-workflow',
       };
     });
     const agent = createTaktAcpAgent({
       createConversationSession: vi.fn(() => ({
+        createTaskInstruction: vi.fn(),
         handleUserMessage: vi.fn().mockResolvedValue({
           kind: 'workflow_execution_requested',
           task: 'Implement ACP support',
@@ -206,5 +225,7 @@ describe('ACP conversation to workflow integration', () => {
     expect(result).toEqual({
       stopReason: 'cancelled',
     });
+    expect(beginRunSummary).toHaveBeenCalledWith('/repo', '/repo', receivedSignal);
+    expect(saveCompletedRunSummary).not.toHaveBeenCalled();
   });
 });

@@ -22,7 +22,7 @@ import { appendGoalNotification, formatIntegratedWorkNotification, type GoalNoti
 import { appendGoalWorkLog } from './workLog.js';
 import { withdrawPendingGoalQuestions } from './questions.js';
 import type { Language } from '../../core/models/types.js';
-import { GoalPullRequestUnavailableError, prepareGoalPullRequest } from './pull-request.js';
+import { GoalPullRequestUnavailableError, prepareGoalPullRequest, retryGoalPullRequestBody } from './pull-request.js';
 import { safeExternalErrorMessage } from '../../shared/utils/safeExternalErrorMessage.js';
 import { assertValidLocalBranchName, toLocalBranchRef, toRemoteTrackingBranchRef } from '../../shared/utils/gitBranchValidation.js';
 import { hasGoalOrigin, pushReviewedGoalBranchToOrigin } from './origin.js';
@@ -30,8 +30,10 @@ import type { MainMergeMode } from '../../core/models/config-types.js';
 import { saveManagerEvent } from './events.js';
 import { synchronizeGoalBranch } from './branch-sync.js';
 import { getLabel } from '../../shared/i18n/index.js';
-import { readGoalPullRequestStatus } from './pull-request-status.js';
+import { goalPullRequestForStatus, readGoalPullRequestStatus } from './pull-request-status.js';
 import { withGoalAgreementLock } from './agreement-lock.js';
+import { needsRecoveredGoalPrSummary, preserveGoalRunReports, prSummaryUpdateOptions, refreshObservedGoalPrSummary,
+  saveIntegratedGoalSummary, savePublishedPrSummary, type PrSummaryObservation } from '../pr-summary/service.js';
 import type { MeasureSaveWrite } from '../daemon/lock.js';
 
 type GoalIntegrationResult = Record<string, unknown> & { goal: Goal };
@@ -98,6 +100,10 @@ async function cleanupIntegratedTaskClone(
   try {
     const task = await readIntegrationTask(cwd, taskName, signal);
     if (task === undefined || task.status === 'pending' || task.status === 'running') return {};
+    if (task.goalId !== undefined && task.runSlug !== undefined) {
+      await preserveGoalRunReports(cwd, task.goalId, meta.clonePath, task.runSlug, signal);
+    }
+    signal?.throwIfAborted();
     cleanupOrphanedClone(cwd, sourceBranch, { throwOnError: true });
     return {};
   } catch (error) {
@@ -109,7 +115,10 @@ export async function integrateGoalTask(
   cwd: string, goalId: string, taskName: string, expectedSha: string, signal: AbortSignal | undefined,
   notifications: GoalNotificationPolicy, language: Language, preserveWorktree: boolean,
 ): Promise<GoalTaskIntegrationResult> {
-  return withGoalAgreementLock(cwd, goalId, signal, async (measureWrite) => {
+  const integrated = await withGoalAgreementLock<{
+    result: GoalTaskIntegrationResult;
+    advance?: { goal: Goal; previous?: string; head: string };
+  }>(cwd, goalId, signal, async (measureWrite) => {
     signal?.throwIfAborted();
     const store = new GoalStore(cwd);
     const goal = await store.get(goalId);
@@ -146,7 +155,8 @@ export async function integrateGoalTask(
         }
         return recordIntegration(integrationTaskPurpose(task), verifyTarget);
       });
-      return merged(sha, saved ?? goal);
+      const result = await merged(sha, saved ?? goal);
+      return saved === undefined ? { result } : { result, advance: { goal: saved, head: sha } };
     };
     const targetSha = await resolveGoalBranchSha(cwd, goal.branch, signal);
     // 成果取り込みは内容一致だけで省略せず、厳密な到達性を維持する。
@@ -156,9 +166,14 @@ export async function integrateGoalTask(
     const result = await mergeGoalBranch(cwd, expectedSha, goal.branch, signal,
       (_sha, updateTarget, onSaved) => recordIntegration(purpose, updateTarget, onSaved), identity.ref);
     if (result.status === 'included') return resume(result.sha);
-    if (result.status !== 'merged') return { ...result, ...branches, goal, previousGoal };
-    return merged(result.sha, result.saved);
+    if (result.status !== 'merged') return { result: { ...result, ...branches, goal, previousGoal } };
+    return { result: await merged(result.sha, result.saved), advance: { goal: result.saved, previous: targetSha, head: result.sha } };
   }, true);
+  if (integrated.advance !== undefined) {
+    const { goal, previous, head } = integrated.advance;
+    await saveIntegratedGoalSummary(cwd, goal, previous, head, signal);
+  }
+  return integrated.result;
 }
 
 const includedGoalCompletionGuidance = 'To correct evidence for an approved goal SHA already included in the target branch, use takt_complete_goal with the same expectedSha and corrected summary only if that SHA is still the current goal branch tip. If the goal branch tip has advanced, review the new tip again and resubmit takt_complete_goal with the new expectedSha, summary, and humanChecks. Without evidence corrections, use takt_check_goal_completion.';
@@ -252,18 +267,33 @@ async function resolveChangeSummaryTargetSha(
 
 async function prepareCompletionPullRequest(
   cwd: string, goal: Goal, completion: NonNullable<Goal['completion']>,
-  humanChecks: string | undefined, language: Language, signal: AbortSignal | undefined,
-): Promise<{ pullRequest?: Goal['pullRequest']; failure?: GoalPullRequestUnavailableError; bodyFailure?: string }> {
+  humanChecks: string | undefined, language: Language, signal: AbortSignal | undefined, authorize?: () => Promise<void>,
+): Promise<{ pullRequest?: Goal['pullRequest']; verifiedRepository?: string; previousSummary?: PrSummaryObservation;
+  bodyUpdateDeferred?: Goal['pullRequest']; failure?: GoalPullRequestUnavailableError; bodyFailure?: string }> {
+  const assertCurrent = async () => {
+    signal?.throwIfAborted();
+    const current = await new GoalStore(cwd).get(goal.id);
+    assertCompletionAllowed(current, goal);
+    if (current.pullRequest?.number !== goal.pullRequest?.number || current.pullRequest?.url !== goal.pullRequest?.url
+      || current.completion?.pendingPullRequestBody?.url !== goal.completion?.pendingPullRequestBody?.url
+      || current.completion?.pendingPullRequestBody?.number !== goal.completion?.pendingPullRequestBody?.number) {
+      throw new Error('Goal PR target changed during publication');
+    }
+    await assertReviewedGoalSha(cwd, goal.branch, completion.goalSha, signal);
+    await authorize?.();
+  };
   try {
-    return { pullRequest: await prepareGoalPullRequest(cwd, goal, completion, humanChecks, language, signal, async () => {
-      signal?.throwIfAborted();
-      const current = await new GoalStore(cwd).get(goal.id);
-      assertCompletionAllowed(current, goal);
-      if (current.pullRequest?.number !== goal.pullRequest?.number || current.pullRequest?.url !== goal.pullRequest?.url) {
-        throw new Error('Goal PR target changed during publication');
-      }
-      await assertReviewedGoalSha(cwd, goal.branch, completion.goalSha, signal);
-    }) };
+    const pending = completion.pendingPullRequestBody;
+    if (pending !== undefined) {
+      return await retryGoalPullRequestBody(cwd, goal, completion, language, signal, assertCurrent)
+        ? { pullRequest: pending }
+        : { bodyUpdateDeferred: pending };
+    }
+    const { verifiedRepository, previousSummary, bodyUpdateDeferred, ...pullRequest } = await prepareGoalPullRequest(
+      cwd, goal, completion, humanChecks, language, signal, assertCurrent,
+    );
+    return { pullRequest: bodyUpdateDeferred === 'unconfirmed' ? undefined : pullRequest, verifiedRepository, previousSummary,
+      bodyUpdateDeferred: bodyUpdateDeferred === undefined ? undefined : pullRequest };
   } catch (error) {
     signal?.throwIfAborted();
     if (!(error instanceof GoalPullRequestUnavailableError)) throw error;
@@ -428,7 +458,7 @@ export async function completeGoal(
   const { sha: targetSha } = await resolveCompletionTarget(cwd, goal, signal);
   const included = await isGoalContentIncluded(cwd, expectedSha, targetSha, signal);
   const lockArgs: [] | [true] = included ? [true] : [];
-  return withGoalAgreementLock(cwd, goalId, signal, async (measureWrite) => {
+  const outcome = await withGoalAgreementLock(cwd, goalId, signal, async (measureWrite) => {
     signal?.throwIfAborted();
     const current = await store.get(goalId);
     assertCompletionAllowed(current, goal);
@@ -442,23 +472,31 @@ export async function completeGoal(
       }
     }
     if (goal.status === 'awaiting_merge' && goal.completion?.goalSha === expectedSha && !included) {
-      if (goal.pullRequest === undefined) {
+      if (goal.pullRequest !== undefined && await needsRecoveredGoalPrSummary(cwd, goal, {
+        ...goal.pullRequest, head: expectedSha, headBranch: goal.branch, baseBranch: targetBranch,
+      }, signal)) {
+        return { status: goal.status, completion: goal.completion, goal, retryRecoveredSummary: true as const,
+          verifiedRepository: undefined, previousSummary: undefined, bodyUpdateDeferred: undefined };
+      }
+      if (goal.pullRequest === undefined || goal.completion.pendingPullRequestBody !== undefined) {
         const retryHumanChecks = goal.completion.humanChecks ?? humanChecks;
         if (retryHumanChecks === undefined) {
           throw new Error('humanChecks is required to retry PR preparation. Provide humanChecks and call takt_complete_goal again.');
         }
-        const retryCompletion = humanChecks === undefined
-          ? { ...goal.completion, summary }
-          : goal.completion;
-        const { pullRequest, failure, bodyFailure } = await prepareCompletionPullRequest(
+        const retryCompletion = {
+          ...goal.completion,
+          ...(goal.completion.pendingPullRequestBody === undefined && humanChecks === undefined ? { summary } : {}),
+          humanChecks: retryHumanChecks,
+        };
+        const { pullRequest, verifiedRepository, previousSummary, bodyUpdateDeferred, failure, bodyFailure } = await prepareCompletionPullRequest(
           cwd, goal, retryCompletion, retryHumanChecks, language, signal,
         );
+        const recoveredPullRequestBody = retryCompletion.pendingPullRequestBody === undefined ? undefined : pullRequest;
         await store.update(goalId, (current) => {
           signal?.throwIfAborted();
           assertCompletionAllowed(current, goal);
-          const completion = current.completion!.humanChecks === undefined
-            ? { ...retryCompletion, humanChecks: retryHumanChecks }
-            : retryCompletion;
+          const completion = { ...retryCompletion, recoveredPullRequestBody,
+            pendingPullRequestBody: failure === undefined ? bodyUpdateDeferred : retryCompletion.pendingPullRequestBody };
           const updated = { ...current, completion,
             ...(bodyFailure === undefined && pullRequest !== undefined
               ? { pullRequest: current.pullRequest ?? pullRequest }
@@ -467,13 +505,14 @@ export async function completeGoal(
           return failure === undefined && pullRequest !== undefined && current.pullRequest === undefined
             ? appendGoalNotification(saved, { kind: 'awaiting_merge', source: 'goal_pr_published', body: completion.summary }, notifications)
             : saved;
-        }, undefined, measureWrite);
+        }, undefined, measureWrite, { signal });
         if (failure !== undefined) {
           saveManagerEvent(cwd, { kind: 'pr_failed', goalId, expectedSha, reason: safeExternalErrorMessage(failure) }, measureWrite);
         }
         const current = store.getSync(goalId);
         assertCompletionUnchanged(current, goal);
-        return { status: current.status, completion: current.completion, goal: current,
+        return { status: current.status, completion: current.completion, goal: current, verifiedRepository, previousSummary, bodyUpdateDeferred,
+          retryRecoveredSummary: recoveredPullRequestBody === undefined ? undefined : true as const,
           ...(bodyFailure === undefined ? {} : { pullRequestBodyError: bodyFailure }) };
       }
     }
@@ -496,7 +535,8 @@ export async function completeGoal(
         assertReviewedSha(expectedSha, readGoalRefShaSync(cwd, sourceRef, env));
         if (readGoalRefShaSync(cwd, targetRef, env) !== sha) throw new Error(completionTargetChanged);
       } });
-      return { status: 'merged', sha, completion: saved.completion, goal: saved };
+      return { status: 'merged', sha, completion: saved.completion, goal: saved, verifiedRepository: undefined, previousSummary: undefined,
+        bodyUpdateDeferred: undefined, retryRecoveredSummary: undefined };
     }
     const worktrees = await targetWorktrees(cwd, targetBranch, signal);
     const resolvedHumanChecks = humanChecks ?? savedHumanChecksForSha(goal, expectedSha);
@@ -505,26 +545,85 @@ export async function completeGoal(
       ...(resolvedHumanChecks === undefined ? {} : { humanChecks: resolvedHumanChecks }),
       reason: 'Goal PR requires preparation through a PR merge task',
     };
-    const { pullRequest, failure, bodyFailure } = await prepareCompletionPullRequest(cwd, goal, waiting, resolvedHumanChecks, language, signal);
+    const { pullRequest, verifiedRepository, previousSummary, bodyUpdateDeferred, failure, bodyFailure } = await prepareCompletionPullRequest(
+      cwd, goal, waiting, resolvedHumanChecks, language, signal,
+    );
     const saved = await store.update(goalId, (current) => {
       signal?.throwIfAborted();
       assertCompletionAllowed(current, goal);
-      const updated = recordPullRequestFailure({ ...current, status: 'awaiting_merge', completion: waiting,
-        pullRequest: bodyFailure === undefined ? pullRequest : current.pullRequest }, failure, notifications, language);
-      const published = failure === undefined && pullRequest !== undefined;
-      const changedPublication = published && current.pullRequest?.url !== pullRequest.url;
+      const savedPullRequest = bodyFailure !== undefined || (bodyUpdateDeferred && current.pullRequest !== undefined)
+        ? current.pullRequest : pullRequest;
+      const updated = recordPullRequestFailure({
+        ...current, status: 'awaiting_merge', pullRequest: savedPullRequest,
+        completion: { ...waiting, pendingPullRequestBody: bodyUpdateDeferred },
+      }, failure, notifications, language);
+      const changedPublication = failure === undefined && savedPullRequest !== undefined
+        && current.pullRequest?.url !== savedPullRequest.url;
       return current.status === 'awaiting_merge' && !changedPublication
         ? updated : appendGoalNotification(updated, {
           kind: 'awaiting_merge', body: summary,
           ...(changedPublication ? { source: 'goal_pr_published' as const } : {}),
         }, notifications);
-    }, undefined, measureWrite);
+    }, undefined, measureWrite, { signal });
     if (failure !== undefined) {
       saveManagerEvent(cwd, { kind: 'pr_failed', goalId, expectedSha, reason: safeExternalErrorMessage(failure) }, measureWrite);
     }
-    return { status: 'awaiting_merge', completion: waiting, goal: saved,
+    return { status: 'awaiting_merge', completion: saved.completion, goal: saved, verifiedRepository, previousSummary, bodyUpdateDeferred,
+      retryRecoveredSummary: undefined,
       ...(bodyFailure === undefined ? {} : { pullRequestBodyError: bodyFailure }) };
   }, ...lockArgs);
+  const { verifiedRepository, previousSummary, bodyUpdateDeferred, retryRecoveredSummary, ...result } = outcome;
+  const published = result.goal.pullRequest;
+  if (bodyUpdateDeferred !== undefined) {
+    await saveIntegratedGoalSummary(cwd, result.goal, targetSha, expectedSha, signal, { base: targetSha });
+  } else if (retryRecoveredSummary === true && published !== undefined) {
+    await refreshObservedGoalPrSummary(cwd, goalId, {
+      ...published, head: expectedSha, headBranch: result.goal.branch, baseBranch: targetBranch,
+    }, signal ?? new AbortController().signal, () => assertReviewedGoalSha(cwd, result.goal.branch, expectedSha, signal));
+  } else if (result.status === 'awaiting_merge' && published !== undefined && !('pullRequestBodyError' in result)) {
+    await savePublishedPrSummary({ cwd, executionDirectory: cwd, url: published.url, head: expectedSha,
+      selection: { number: published.number, repo: verifiedRepository },
+      headBranch: result.goal.branch, baseBranch: targetBranch, goal: result.goal, signal,
+      ...prSummaryUpdateOptions(previousSummary, published, expectedSha) });
+  }
+  return { ...result, ...(bodyUpdateDeferred ? { pullRequestBodyUpdateDeferred: true } : {}) };
+}
+
+export async function recoverObservedGoalPullRequest(
+  cwd: string, goalId: string, observed: PrSummaryObservation, language: Language, signal: AbortSignal,
+  authorize: () => Promise<void>, notifications: GoalNotificationPolicy,
+): Promise<{ previous: Goal; current: Goal } | undefined> {
+  const store = new GoalStore(cwd);
+  const matches = (goal: Goal) => goal.status === 'awaiting_merge' && goal.executionStatus !== 'paused'
+    && goal.executionStatus !== 'aborted' && goal.completion?.goalSha === observed.head
+    && goal.completion.pendingPullRequestBody?.number === observed.number
+    && goal.completion.pendingPullRequestBody.url === observed.url && goal.branch === observed.headBranch
+    && goal.integrationBranch === observed.baseBranch;
+  if (!matches(await store.get(goalId))) return undefined;
+  return withGoalAgreementLock(cwd, goalId, signal, async (measureWrite) => {
+    signal.throwIfAborted();
+    const goal = await store.get(goalId);
+    if (!matches(goal)) return undefined;
+    const completion = goal.completion!;
+    const { pullRequest, failure } = await prepareCompletionPullRequest(
+      cwd, goal, completion, completion.humanChecks, language, signal, authorize,
+    );
+    if (failure !== undefined) throw failure;
+    if (pullRequest === undefined) return undefined;
+    await authorize();
+    const saved = await store.update(goalId, (current) => {
+      signal.throwIfAborted();
+      assertCompletionAllowed(current, goal);
+      if (!matches(current)) throw new Error('Deferred PR body changed before recovery could be saved');
+      const updated: Goal = { ...current, pullRequest, completion: {
+        ...completion, pendingPullRequestBody: undefined, recoveredPullRequestBody: pullRequest,
+      } };
+      return current.pullRequest === undefined ? appendGoalNotification(updated, {
+        kind: 'awaiting_merge', source: 'goal_pr_published', body: completion.summary,
+      }, notifications) : updated;
+    }, undefined, measureWrite, { signal });
+    return { previous: goal, current: saved };
+  });
 }
 
 export async function reopenGoal(
@@ -558,7 +657,11 @@ export async function reopenGoal(
     if (included) {
       throw new Error(includedGoalCompletionGuidance);
     }
-    return appendGoalWorkLog({ ...current, status: 'created' }, { summary: reason });
+    return appendGoalWorkLog({
+      ...current, status: 'created', completion: {
+        ...current.completion, pendingPullRequestBody: undefined, recoveredPullRequestBody: undefined,
+      },
+    }, { summary: reason });
   });
   return { goal: saved, workLogEntryId: saved.workLog.at(-1)!.id };
 }
@@ -582,7 +685,11 @@ export async function updateGoalBranches(
     if (mergeTaskRunning) {
       throw new Error('A PR merge task is running for this goal. Stop it or wait for it to finish before correcting the branches.');
     }
-    const completion = current.completion === undefined ? undefined : { ...current.completion, targetBranch: integrationBranch };
+    const completion = current.completion === undefined ? undefined : {
+      ...current.completion, targetBranch: integrationBranch,
+      pendingPullRequestBody: integrationBranch === current.integrationBranch ? current.completion.pendingPullRequestBody : undefined,
+      recoveredPullRequestBody: integrationBranch === current.integrationBranch ? current.completion.recoveredPullRequestBody : undefined,
+    };
     return appendGoalWorkLog({ ...current, integrationBranch, ...(completion === undefined ? {} : { completion }) }, { summary: reason });
   });
   return { goal: saved, workLogEntryId: saved.workLog.at(-1)!.id };
@@ -603,11 +710,13 @@ export async function checkGoalCompletion(
   if (goal.completion === undefined) throw new Error('Goal is not awaiting a human merge');
   assertCompletionAllowed(goal, goal);
   const approvedSha = goal.completion.goalSha;
+  const pullRequest = goalPullRequestForStatus(goal);
   const prStatus = await readGoalPullRequestStatus(cwd, goal, signal);
   const mergedPr = prStatus?.status === 'available' && prStatus.pullRequest.state === 'MERGED'
     ? prStatus.pullRequest : undefined;
   if (goal.status === 'created' && mergedPr === undefined) throw new Error('Goal is not awaiting a human merge');
-  if (prStatus?.status === 'available' && prStatus.pullRequest.state === 'CLOSED') {
+  if ((goal.pullRequest === undefined && prStatus?.status === 'mismatch')
+    || (prStatus?.status === 'available' && prStatus.pullRequest.state === 'CLOSED')) {
     const current = store.getSync(goalId);
     assertCompletionUnchanged(current, goal);
     return { included: false, goal: current };
@@ -623,13 +732,15 @@ export async function checkGoalCompletion(
   const saved = await store.update(goalId, (current) => {
     signal?.throwIfAborted();
     assertCompletionAllowed(current, goal);
+    const currentPr = goalPullRequestForStatus(current);
     if (mergedPr !== undefined && (current.branch !== goal.branch
-      || current.pullRequest?.number !== goal.pullRequest?.number || current.pullRequest?.url !== goal.pullRequest?.url)) {
+      || currentPr?.number !== pullRequest?.number || currentPr?.url !== pullRequest?.url)) {
       throw new Error('Goal PR changed during the completion check. Use takt_check_goal_completion.');
     }
-    const completion = { ...current.completion!, targetBranch: current.integrationBranch, targetSha };
+    const completion = { ...current.completion!, targetBranch: current.integrationBranch, targetSha,
+      pendingPullRequestBody: undefined, recoveredPullRequestBody: undefined };
     return appendGoalNotification(withdrawPendingGoalQuestions({
-      ...current, status: 'completed', completion,
+      ...current, status: 'completed', completion, ...(mergedPr === undefined ? {} : { pullRequest: currentPr }),
     }, 'Goal was completed', new Date().toISOString()), { kind: 'completed', body: completion.summary }, notifications);
   });
   return { included: true, targetSha, goal: saved };

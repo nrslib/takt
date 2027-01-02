@@ -12,6 +12,10 @@
   {
     "status": "done",
     "content": "The isolated workflow artifact is implemented.",
+    "file_writes": [
+      { "path": "workflows/review.yaml", "content": "name: revised-review\n" },
+      { "path": ".takt/runs/run-1/logs/internal.txt", "content": "name: revised-review\nInternal-only fixture\n" }
+    ],
     "delay_ms": 1500
   },
   {
@@ -175,5 +179,17 @@
     "persona": "interactive",
     "status": "done",
     "content": "TUI-AFTER-FAILURE-REPLY"
+  },
+  {
+    "persona": "pr-summary",
+    "status": "done",
+    "content": "",
+    "structured_output": { "review": "Review the generated workflow." }
+  },
+  {
+    "persona": "pr-summary",
+    "status": "done",
+    "content": "",
+    "structured_output": { "review": "Review the second generated workflow." }
   }
 ]

@@ -104,6 +104,7 @@ describe('E2E: runtime MCP assignment (mock, MCP-E2E)', () => {
   });
 
   it.each([true, false])('handles provider header references before workflow startup (defined=%s)', (defined) => {
+    updateIsolatedConfig(isolatedEnv.taktDir, { pr_summary: { enabled: false } });
     const serverPath = join(fixtureDir, 'echo-server.js');
     writeFileSync(serverPath, ECHO_SERVER_SOURCE, 'utf8');
     mkdirSync(join(repo!.path, '.takt'), { recursive: true });

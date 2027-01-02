@@ -174,6 +174,22 @@ export function getDirectorSavedGoalDetails(goal, signal, acceptanceCriteriaVers
   return sessionQuery(`/api/director/goal-specifications?${query}`, signal);
 }
 
+export function getGoalSummary(goal, acceptanceCriteriaVersion, signal) {
+  const query = new URLSearchParams({ goal });
+  if (acceptanceCriteriaVersion !== undefined) query.set('acceptanceCriteriaVersion', String(acceptanceCriteriaVersion));
+  return sessionQuery(`/api/director/goal-summary?${query}`, signal);
+}
+
+export function getSummaryPages(project, signal, after) {
+  const query = new URLSearchParams({ project });
+  if (after != null) query.set('after', after);
+  return sessionQuery(`/api/summaries?${query}`, signal);
+}
+
+export function getSummaryPage(project, key, signal) {
+  return sessionQuery(`/api/summaries?${new URLSearchParams({ project, key })}`, signal);
+}
+
 export function getDirectorWorkers(signal) {
   return sessionQuery('/api/director/workers', signal);
 }

@@ -80,6 +80,7 @@ import { invalidateAllResolvedConfigCache } from '../infra/config/index.js';
 import { deferred } from './helpers/controlledDaemon.js';
 import { FileAsyncLock } from '../infra/daemon/lock.js';
 import { installDaemonErrorLog } from '../infra/daemon/diagnostics.js';
+import * as daemonFiles from '../infra/daemon/privateFile.js';
 import { assertGoalAgreementLockPath } from '../infra/goals/goal-paths.js';
 import { acquireFileLock } from '../infra/fs/file-lock.js';
 import { withGoalExecutionLock } from '../infra/goals/execution-lock.js';
@@ -1691,45 +1692,71 @@ exec "$TAKT_TEST_REAL_GIT" "$@"
       let unlock: (() => Promise<void>) | undefined = await new FileAsyncLock().acquire(path, {
         signal: abort.signal, timeoutMs: 5_000,
       });
-      const waiting = deferred<void>();
+      let waiting = deferred<void>();
       const acquire = FileAsyncLock.prototype.acquire;
       const acquisition = vi.spyOn(FileAsyncLock.prototype, 'acquire').mockImplementation(function (this: FileAsyncLock, file, options) {
         const pending = acquire.call(this, file, options);
         if (file === path) waiting.resolve();
         return pending;
       });
-      const log = vi.fn(async (_message: string) => {});
+      let retry = deferred<void>();
+      const log = vi.fn(async (message: string) => {
+        if (message.startsWith('Daemon storage goal-agreement ') && message.includes('outcome=retry')) retry.resolve();
+      });
       const restoreLog = installDaemonErrorLog(log, log);
       const finished = vi.fn();
+      const readPrivateFile = daemonFiles.readPrivateFile;
+      let ownerObserved = deferred<void>();
+      const readOwner = vi.spyOn(daemonFiles, 'readPrivateFile').mockImplementation(async (file, ...args) => {
+        const content = await readPrivateFile(file, ...args);
+        if (file === path) ownerObserved.resolve();
+        return content;
+      });
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
       const pending = start(abort.signal);
       void pending.then(finished, finished);
       try {
         await Promise.race([waiting.promise, pending]);
-        if (heldFor === 94_000) {
-          await vi.advanceTimersByTimeAsync(93_999);
+        const exhausted = heldFor === 94_000;
+        const backoffs = exhausted || backoff === 3_000 ? [1_000, 3_000] : backoff === 0 ? [] : [backoff];
+        for (const [index, delay] of backoffs.entries()) {
+          retry = deferred<void>();
+          await vi.advanceTimersByTimeAsync(30_000);
+          // The owner check uses real filesystem I/O and a real promise timer.
+          await Promise.race([retry.promise, pending]);
+          if (!exhausted && index === backoffs.length - 1) {
+            await unlock!();
+            unlock = undefined;
+          }
+          waiting = deferred<void>();
+          await vi.advanceTimersByTimeAsync(delay - 1);
+          expect(finished).not.toHaveBeenCalled();
+          expect(acquisition.mock.calls.filter(([file]) => file === path)).toHaveLength(index + 1);
+          await vi.advanceTimersByTimeAsync(1);
+          await Promise.race([waiting.promise, pending]);
+        }
+        if (exhausted) {
+          await vi.advanceTimersByTimeAsync(29_999);
+          ownerObserved = deferred<void>();
+          await Promise.race([ownerObserved.promise, pending]);
+          await vi.advanceTimersByTimeAsync(0);
           expect(finished).not.toHaveBeenCalled();
           await vi.advanceTimersByTimeAsync(1);
           await expect(pending).rejects.toMatchObject({ name: 'TimeoutError', message: 'I/O deadline exceeded' });
           return { messages: log.mock.calls.flat() };
         }
-
-        await vi.advanceTimersByTimeAsync(heldFor);
-        await beforeRelease?.(abort.signal);
-        await unlock();
-        unlock = undefined;
-        if (backoff > 0) {
-          const previousAttempts = heldFor === 30_000 ? 1 : 2;
-          await vi.advanceTimersByTimeAsync(backoff - 1);
-          expect(finished).not.toHaveBeenCalled();
-          expect(acquisition.mock.calls.filter(([file]) => file === path)).toHaveLength(previousAttempts);
-          await vi.advanceTimersByTimeAsync(1);
+        if (unlock !== undefined) {
+          await vi.advanceTimersByTimeAsync(heldFor);
+          await beforeRelease?.(abort.signal);
+          await unlock();
+          unlock = undefined;
         }
         return { result: await pending, messages: log.mock.calls.flat() };
       } finally {
         abort.abort();
         vi.useRealTimers();
         acquisition.mockRestore();
+        readOwner.mockRestore();
         restoreLog();
         await unlock?.();
         await pending.catch(() => undefined);

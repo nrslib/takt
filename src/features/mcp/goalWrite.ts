@@ -42,17 +42,22 @@ export async function goalWrite<Result extends Record<string, unknown>>(
     }
     const options = resolveManagerNotificationOptions(input.cwd);
     const result = await action(options);
+    const { pullRequestBodyUpdateDeferred, ...body } = result;
     const presented = present?.(result);
     const current = presented?.savedGoal ?? await store.get(input.goalId);
     const prBodyFailed = tool === 'complete' && typeof result.pullRequestBodyError === 'string';
-    const previousPr = previous.pullRequest;
-    const reconciledPr = tool === 'complete' && !prBodyFailed
+    const previousPr = previous.completion?.pendingPullRequestBody ?? previous.pullRequest;
+    const reconciledPr = tool === 'complete' && !prBodyFailed && pullRequestBodyUpdateDeferred !== true
       && result.status === 'awaiting_merge' && current.status === 'awaiting_merge'
       && previousPr !== undefined && current.pullRequest?.number === previousPr.number
       && current.pullRequest.url === previousPr.url
       && previous.notifications?.some((notice) => notice.prFailure !== undefined);
     await sendSavedGoalNotifications(input.cwd, presented?.previousGoal ?? previous, current, options.webhookUrl,
       ...(reconciledPr ? [true] as const : [] as const));
-    return jsonResult(presented?.response ?? result, prBodyFailed);
+    return jsonResult(pullRequestBodyUpdateDeferred === true ? {
+      ...(presented?.response ?? body),
+      pullRequestBodyUpdateDeferred: true,
+      pullRequestBodyUpdateGuidance: 'When the PR shows the reviewed HEAD, call takt_complete_goal again with the same expectedSha.',
+    } : presented?.response ?? body, prBodyFailed);
   } catch (error) { return errorResult(errorContext, error); }
 }

@@ -25,6 +25,8 @@ const {
   mockFetchPrDetails,
   mockPushPrMergeHead,
   mockCommentOnPr,
+  mockSavePublishedPrSummary,
+  mockReadPublishedPrSummaryHead,
 } = vi.hoisted(() => ({
   mockExistsSync: vi.fn(() => true),
   mockConfirmWithCancel: vi.fn(),
@@ -49,6 +51,14 @@ const {
   mockFetchPrDetails: vi.fn(),
   mockPushPrMergeHead: vi.fn(),
   mockCommentOnPr: vi.fn(),
+  mockSavePublishedPrSummary: vi.fn(),
+  mockReadPublishedPrSummaryHead: vi.fn(),
+}));
+
+vi.mock('../infra/pr-summary/service.js', async (original) => ({
+  ...await original<typeof import('../infra/pr-summary/service.js')>(),
+  savePublishedPrSummary: mockSavePublishedPrSummary,
+  readPublishedPrSummaryHead: mockReadPublishedPrSummaryHead,
 }));
 
 vi.mock('node:fs', async (importOriginal) => ({
@@ -127,6 +137,7 @@ vi.mock('../shared/ui/index.js', async (importOriginal) => ({
 }));
 
 import { createPullRequestForTask } from '../features/tasks/list/taskPullRequestActions.js';
+import { buildSafeGitEnvironment } from '../infra/task/git-environment.js';
 
 const failedTask: TaskListItem = {
   kind: 'failed',
@@ -190,6 +201,7 @@ describe('createPullRequestForTask', () => {
     mockStageAndCommit.mockResolvedValue('commit-123');
     mockCreatePullRequestSafely.mockReturnValue({ success: true, url: 'https://example.test/pr/1' });
     mockFindExistingPr.mockReturnValue(undefined);
+    mockReadPublishedPrSummaryHead.mockReset();
     mockCompletePublishedTask.mockReset();
     mockResolveAutoCommitOptions.mockReturnValue({
       allowGitHooks: false,
@@ -304,6 +316,12 @@ describe('createPullRequestForTask', () => {
     expect(prOptions.body).toContain('npm run test:e2e:mock');
     expect(prOptions.body).toContain('後続ゲートは PR CI');
     expect(prCwd).toBe('/project');
+    expect(mockSavePublishedPrSummary).toHaveBeenCalledWith(expect.objectContaining({
+      cwd: '/project', executionDirectory: '/worktree/failed-task', headBranch: 'takt/failed-task', url: 'https://example.test/pr/1',
+      run: { task: failedTask.data!.task, runDirectory: '/worktree/failed-task/.takt/runs/failed-run',
+        reportDirectory: '/worktree/failed-task/.takt/runs/failed-run/reports' },
+    }));
+    expect(mockCreatePullRequestSafely.mock.invocationCallOrder[0]).toBeLessThan(mockSavePublishedPrSummary.mock.invocationCallOrder[0]!);
     expect(mockInfo.mock.calls.map(([message]) => String(message)).join('\n')).toContain(prOptions.body);
   });
 
@@ -614,6 +632,8 @@ describe('createPullRequestForTask', () => {
     });
     mockFindExistingPr
       .mockReturnValueOnce(undefined)
+      .mockReturnValueOnce(undefined)
+      .mockReturnValueOnce({ number: 1, url: prUrl })
       .mockReturnValueOnce({ number: 1, url: prUrl });
 
     expect(await createPullRequestForTask('/project', task)).toBe(false);
@@ -632,12 +652,63 @@ describe('createPullRequestForTask', () => {
 
     expect(mockFindExistingPr).toHaveBeenNthCalledWith(1, task.branch, '/project');
     expect(mockFindExistingPr).toHaveBeenNthCalledWith(2, task.branch, '/project');
+    expect(mockFindExistingPr).toHaveBeenCalledTimes(4);
     expect(mockCreatePullRequestSafely).toHaveBeenCalledTimes(1);
     expect(mockCompletePublishedTask).toHaveBeenNthCalledWith(1, task.name, prUrl);
     expect(mockCompletePublishedTask).toHaveBeenNthCalledWith(2, task.name, prUrl);
     expect(mockSuccess).toHaveBeenLastCalledWith(expect.stringContaining(prUrl));
     expect(mockError).toHaveBeenCalledTimes(1);
   });
+
+  it('observes a reused PR before push and waits for the pushed branch head', async () => {
+    const task: TaskListItem = { ...failedTask, kind: 'pr_failed', data: { ...failedTask.data!, base_branch: 'main' } };
+    const pr = { number: 123, url: 'https://github.com/example/project/pull/123' };
+    mockFindExistingPr.mockReturnValue(pr);
+    mockReadPublishedPrSummaryHead.mockResolvedValue(oldHeadSha);
+
+    expect(await createPullRequestForTask('/project', task)).toBe(true);
+
+    expect(mockReadPublishedPrSummaryHead).toHaveBeenCalledOnce();
+    expect(mockReadPublishedPrSummaryHead).toHaveBeenCalledWith('/project', pr.url, { number: pr.number },
+      { headBranch: task.branch, baseBranch: 'main' });
+    expect(buildSafeGitEnvironment).toHaveBeenCalledWith(task.worktreePath,
+      { allowGitHooks: false, allowGitFilters: false, disableTrace2: true });
+    const gitPush = mockExecFileSync.mock.calls.findIndex(([, args]) => (args as string[])[0] === 'push');
+    expect(gitPush).toBeGreaterThanOrEqual(0);
+    expect(mockReadPublishedPrSummaryHead.mock.invocationCallOrder[0])
+      .toBeLessThan(mockExecFileSync.mock.invocationCallOrder[gitPush]!);
+    expect(mockSavePublishedPrSummary).toHaveBeenCalledWith(expect.objectContaining({
+      url: pr.url, head: newHeadSha, previousHead: oldHeadSha, waitForPreviousHead: true,
+    }));
+    expect(mockCompletePublishedTask).toHaveBeenCalledWith(task.name, pr.url);
+  });
+
+  it.each(['summary unavailable', 'local read failed', 'same head', 'different number', 'different URL'] as const)(
+    'reuses the current PR without stale retry observations when %s', async (condition) => {
+      const task: TaskListItem = { ...failedTask, kind: 'pr_failed' };
+      const previous = { number: 123, url: 'https://github.com/example/project/pull/123' };
+      const candidate = {
+        number: condition === 'different number' ? 124 : previous.number,
+        url: condition === 'different URL' ? 'https://github.com/example/other/pull/123' : previous.url,
+      };
+      mockFindExistingPr.mockReturnValueOnce(previous).mockReturnValueOnce(candidate);
+      mockReadPublishedPrSummaryHead.mockResolvedValue(condition === 'summary unavailable' ? undefined : oldHeadSha);
+      if (condition === 'local read failed') mockRunGitCommandAbortable.mockRejectedValueOnce(new Error('Local head unavailable'));
+      if (condition === 'same head') mockRunGitCommandAbortable.mockResolvedValueOnce({ stdout: `${oldHeadSha}\n`, stderr: '' });
+
+      await expect(createPullRequestForTask('/project', task)).resolves.toBe(true);
+
+      if (condition === 'summary unavailable') expect(buildSafeGitEnvironment).not.toHaveBeenCalled();
+      expect(mockFindExistingPr).toHaveBeenCalledTimes(2);
+      expect(mockExecFileSync.mock.calls.some(([, args]) => (args as string[])[0] === 'push')).toBe(true);
+      expect(mockCreatePullRequestSafely).not.toHaveBeenCalled();
+      expect(mockSavePublishedPrSummary).toHaveBeenCalledOnce();
+      const publication = mockSavePublishedPrSummary.mock.calls[0]![0];
+      expect(publication).toMatchObject({ url: candidate.url, selection: { number: candidate.number } });
+      for (const key of ['head', 'previousHead', 'waitForPreviousHead']) expect(publication).not.toHaveProperty(key);
+      expect(mockCompletePublishedTask).toHaveBeenCalledWith(task.name, candidate.url);
+    },
+  );
 
   it.each(['cancel', 'commit', 'push', 'pr'] as const)('pr_failed retry preserves its status when %s does not succeed', async (stage) => {
     const task: TaskListItem = { ...failedTask, kind: 'pr_failed' };
@@ -655,6 +726,7 @@ describe('createPullRequestForTask', () => {
     expect(await createPullRequestForTask('/project', task)).toBe(false);
 
     expect(mockCompletePublishedTask).not.toHaveBeenCalled();
+    expect(mockSavePublishedPrSummary).not.toHaveBeenCalled();
     if (stage !== 'pr') expect(mockCreatePullRequestSafely).not.toHaveBeenCalled();
   });
 

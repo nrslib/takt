@@ -121,6 +121,8 @@ describe('E2E: companion review', () => {
       'analytics:',
       '  enabled: true',
       `  events_path: ${JSON.stringify(analyticsEventsDir)}`,
+      'pr_summary:',
+      '  enabled: false',
       '',
     ].join('\n'), 'utf8');
     writeFileSync(join(repo.path, '.takt', 'runtime.yaml'), [
@@ -360,6 +362,8 @@ describe('E2E: companion review', () => {
       'analytics:',
       '  enabled: true',
       `  events_path: ${JSON.stringify(analyticsEventsDir)}`,
+      'pr_summary:',
+      '  enabled: false',
       '',
     ].join('\n'), 'utf8');
     writeFileSync(join(repo.path, '.takt', 'runtime.yaml'), [

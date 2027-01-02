@@ -578,6 +578,57 @@ provider 优先使用 `vcs_provider`（项目覆盖全局），否则根据 `ori
 
 除了配置 key 覆盖外，`TAKT_NOTIFY_WEBHOOK` 设置 Slack Incoming Webhook URL。设置后，TAKT 会在 pipeline 完成和 `takt run` 任务批次结束时发送 Slack 通知。
 
+## 结果摘要
+
+可在 `~/.takt/config.yaml` 或项目的 `.takt/config.yaml` 中设置 `pr_summary`。如果项目定义了这一配置块，则优先使用项目配置。省略的字段采用以下默认值。
+
+```yaml
+pr_summary:
+  enabled: true
+  publish: text
+```
+
+TAKT 会为创建的 PR 和成功完成且未创建 PR 的 `takt run` 运行生成 HTML 摘要，保存在 `.takt/summaries/` 中。可通过 Web UI 或直接从该目录打开。目标 PR 的摘要也可从目标详情打开。设置 `enabled: false` 可停止生成。
+
+| `publish` | PR 正文 |
+|-----------|---------|
+| `text` | 验收条件的结果和本地摘要的打开方式 |
+| `text_and_diagram` | 文本和 Mermaid 图 |
+| `text_diagram_and_images` | 发布文本和 Mermaid 图。支持附件时，也会发布截取的屏幕截图。 |
+| `none` | 仅保存在本地。下次更新摘要时会删除 PR 正文中已有的 TAKT 摘要。 |
+
+要采集证据，请在原项目的 `.takt/config.yaml` 中配置。`screenshot` 和 `recording` 均为可选项。必须在该项目中设置 `custom_scripts: true` 才能执行指定命令。命令在已验证提交的工作副本或成功运行的本地工作副本中执行。
+
+```yaml
+pr_summary:
+  custom_scripts: true
+  publish: text_diagram_and_images
+  screenshot:
+    command: { executable: sh, args: [scripts/preview-for-summary.sh] }
+    ready_url: http://127.0.0.1:4173/
+    pages:
+      - url: http://127.0.0.1:4173/
+        mask: ["[data-private]"]
+  recording:
+    cli: { executable: node, args: [examples/cli-demo.mjs] }
+    tui: { executable: node, args: [examples/tui-demo.mjs] }
+```
+
+采集 PR 截图时，TAKT 会从已验证的提交创建新的分离 worktree。原工作副本中未纳入 Git 的依赖和构建产物不会被继承。请提交一个负责准备依赖并启动预览的脚本，并在上面的配置中指定它。下例使用 npm 的 `build` 和 `preview` 脚本。
+
+```sh
+set -e
+npm ci
+npm run build
+exec npm run preview
+```
+
+准备依赖和构建所需的时间也计入 20 秒的就绪等待期限。
+
+截图需要 Playwright 和 Chromium。TAKT 使用系统工具 `ps` 和 `lsof` 确认就绪检查和页面的连接来自本次启动的应用。无法确认时会跳过截图并记录原因。TAKT 等待 `ready_url` 响应，遮盖 `mask` 指定的元素后保存 PNG，并停止应用。录制需要 asciinema 3 和能够自动结束的演示命令。下载本地 `.cast` 文件后，可以用 `asciinema play` 播放。工具缺失和采集失败会显示在保存的摘要中。采集命令使用受限环境和临时主目录。
+
+请选择适合读者查看的页面和演示输出。录制文件保存在本地摘要中。图片发布模式将遮盖后的截图共享给目标 PR 或 MR 的读者。GitHub 需要支持 PR 附件的 `gh`。GitLab 私有或内部项目需要启用上传文件的授权检查。
+
 ## Goal PR 推送认证
 
 在项目的 `.takt/config.yaml` 中设置 `manager.goal_pr_push_auth`。默认值 `manager` 使用已分配的 Manager 账号对应的 `gh` 凭据。未分配账号时，Git 使用原有的认证方式。

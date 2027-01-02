@@ -26,18 +26,19 @@ export function parseJson<T>(raw: string, context: string): T {
  * and `glab auth status --hostname <host>` is used so that only the
  * target host's authentication state is evaluated (not all configured hosts).
  */
-export function checkGlabCli(cwd: string): CliStatus {
+export function checkGlabCli(cwd: string, env?: NodeJS.ProcessEnv): CliStatus {
   const hostname = getRemoteHostname(cwd);
   const authArgs = hostname
     ? ['auth', 'status', '--hostname', hostname]
     : ['auth', 'status'];
+  const options = { cwd, stdio: 'pipe' as const, ...(env === undefined ? {} : { env }) };
 
   try {
-    execFileSync('glab', authArgs, { cwd, stdio: 'pipe' });
+    execFileSync('glab', authArgs, options);
     return { available: true };
   } catch {
     try {
-      execFileSync('glab', ['--version'], { cwd, stdio: 'pipe' });
+      execFileSync('glab', ['--version'], options);
       return {
         available: false,
         error: 'glab CLI is installed but not authenticated. Run `glab auth login` first.',

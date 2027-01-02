@@ -18,7 +18,9 @@ export class PrStatusTimeoutError extends Error {
 }
 
 export class PrHeadObservationMismatchError extends Error {
-  constructor(prNumber: number, readonly firstHeadSha: string, readonly lastHeadSha: string) {
+  constructor(prNumber: number, readonly firstHeadSha: string, readonly lastHeadSha: string,
+    readonly details?: { url: string; headBranch: string; baseBranch?: string },
+  ) {
     super(`Pull request #${prNumber} head changed while reading its metadata`);
     this.name = 'PrHeadObservationMismatchError';
   }
@@ -28,6 +30,9 @@ export interface PrExecutionContext {
   readonly ci?: MergeCiMode;
   readonly prNumber: number;
   readonly prUrl?: string;
+  /** URL resolved by number for summary publication from a queued PR review. */
+  readonly reviewPrUrl?: string;
+  readonly selectedPrUrl?: string;
   readonly headBranch: string;
   readonly baseBranch: string;
   readonly headSha: string;
@@ -50,7 +55,7 @@ export interface PrStatus {
   merged: boolean;
 }
 
-export interface PrDetails extends Omit<PrExecutionContext, 'prNumber'> {
+export interface PrDetails extends Omit<PrExecutionContext, 'prNumber' | 'reviewPrUrl'> {
   readonly number: number;
   readonly sameRepository: boolean;
 }
@@ -90,5 +95,5 @@ export interface CacciaPushedHead {
 
 export interface PrGitOperations {
   fetch(remote: 'origin' | 'base', refspec: string): Promise<void>;
-  push(refspec: string): Promise<void>;
+  push(refspec: string, options?: { readonly observePreviousHead: boolean }): Promise<string | void>;
 }

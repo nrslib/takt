@@ -120,6 +120,14 @@ export const configFieldHelp: Readonly<Record<string, FieldHelp>> = {
     },
     example: { default_branch_prefix: 'takt/' },
   },
+  pr_summary: {
+    description: {
+      ja: '成果のまとめの生成と PR 本文に公開する範囲を設定します。撮影・録画コマンドには元プロジェクトの custom_scripts による許可が必要です。',
+      en: 'Configure result summary generation and what to publish in the PR body. Screenshot and recording commands require custom_scripts to be enabled in the original project.',
+    },
+    example: { enabled: true, publish: 'text_and_diagram' },
+    defaultValue: { enabled: true, publish: 'text' },
+  },
   caccia: {
     description: {
       ja: 'CodeRabbit のレビューを待ち、指摘に対応するループを設定します。',

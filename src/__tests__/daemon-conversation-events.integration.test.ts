@@ -4696,8 +4696,10 @@ it('excludes awaiting-merge goals from patrol and resolves project, global and d
     completion: { goalBranch: active.branch, goalSha: 'a'.repeat(40), targetBranch: 'main', summary: 'Ready', instructions: [],
       changeSummary: { filesChanged: 0, additions: 0, deletions: 0, files: [], truncated: false, totalsTruncated: false } },
     pullRequest: { number: 1, url: 'https://github.com/test/repo/pull/1' } };
-  const goals = [active, awaiting, { ...active, id: randomUUID(), executionStatus: 'paused' },
-    { ...active, id: randomUUID(), executionStatus: 'aborted' }, { ...awaiting, id: randomUUID(), status: 'completed', completion: { ...awaiting.completion, targetSha: 'b'.repeat(40) } }];
+  const paused = { ...active, id: randomUUID(), executionStatus: 'paused', pullRequest: awaiting.pullRequest };
+  const aborted = { ...paused, id: randomUUID(), executionStatus: 'aborted' };
+  const completed = { ...awaiting, id: randomUUID(), status: 'completed', completion: { ...awaiting.completion, targetSha: 'b'.repeat(40) } };
+  const goals = [active, awaiting, paused, aborted, completed];
   for (const goal of goals) {
     const path = join(f.repository, '.takt', 'goals', goal.id, 'goal.json');
     await mkdir(join(path, '..'), { recursive: true }); await writeFile(path, JSON.stringify(goal));
@@ -4705,7 +4707,14 @@ it('excludes awaiting-merge goals from patrol and resolves project, global and d
   expect(await source.patrols()).toEqual([{ conversationId: f.id, repositoryDirectory: f.repository,
     intervalSeconds: 1800 }]);
   expect(await source.patrolGoalIds(f.repository)).toEqual([active.id]);
-  expect(await source.pullRequests()).toMatchObject([{ goalId: awaiting.id }]);
+  const prTargets = await source.pullRequests();
+  expect(prTargets).toHaveLength(4);
+  expect(prTargets).toEqual(expect.arrayContaining([
+    expect.objectContaining({ goalId: awaiting.id, awaitingMerge: true, paused: false, goalFinished: false }),
+    expect.objectContaining({ goalId: paused.id, awaitingMerge: false, paused: true, goalFinished: false }),
+    expect.objectContaining({ goalId: aborted.id, goalFinished: true }),
+    expect.objectContaining({ goalId: completed.id, goalFinished: true }),
+  ]));
   await writeFile(join(f.repository, '.takt', 'goals', active.id, 'goal.json'), JSON.stringify({ ...active, executionStatus: 'paused' }));
   expect(await source.patrolGoalIds(f.repository)).toEqual([]);
   await writeFile(join(f.directory, 'config.yaml'), 'manager:\n  patrol_interval: 900\n');

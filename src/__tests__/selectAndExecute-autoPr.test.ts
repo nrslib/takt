@@ -71,6 +71,11 @@ vi.mock('../shared/utils/index.js', async (importOriginal) => ({
   }),
 }));
 
+vi.mock('../infra/pr-summary/service.js', () => ({
+  beginRunSummary: vi.fn(async () => undefined),
+  saveCompletedRunSummary: vi.fn(),
+}));
+
 vi.mock('../infra/github/index.js', () => ({
   buildPrBody: vi.fn(),
 }));

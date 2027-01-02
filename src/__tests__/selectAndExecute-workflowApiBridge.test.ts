@@ -74,6 +74,11 @@ vi.mock('../shared/utils/index.js', async (importOriginal) => ({
   }),
 }));
 
+vi.mock('../infra/pr-summary/service.js', () => ({
+  beginRunSummary: vi.fn(async () => undefined),
+  saveCompletedRunSummary: vi.fn(),
+}));
+
 vi.mock('../infra/github/index.js', () => ({
   buildPrBody: vi.fn(),
 }));
@@ -87,6 +92,7 @@ vi.mock('../features/workflowSelection/index.js', () => ({
 }));
 
 import { selectAndExecuteTask } from '../features/tasks/execute/selectAndExecute.js';
+import { beginRunSummary, saveCompletedRunSummary } from '../infra/pr-summary/service.js';
 
 describe('selectAndExecuteTask workflow execution API bridge', () => {
   beforeEach(() => {
@@ -110,5 +116,24 @@ describe('selectAndExecuteTask workflow execution API bridge', () => {
       }),
       expect.any(Function),
     );
+  });
+
+  it.each([true, false])('uses the starting empty tree for a direct CLI summary only on success=%s', async (success) => {
+    const base = { kind: 'empty-tree', tree: 'a'.repeat(40) } as const;
+    const runDirectory = '/project/.takt/runs/cli-run';
+    vi.mocked(beginRunSummary).mockResolvedValueOnce(base);
+    mockExecuteTaskWorkflow.mockResolvedValueOnce({ success, runDirectory });
+
+    await expect(selectAndExecuteTask('/project', 'Bridge CLI path', {
+      workflow: 'default', skipTaskList: true, failureMode: 'return',
+    })).resolves.toEqual({ success });
+
+    if (success) {
+      expect(saveCompletedRunSummary).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        cwd: '/project', executionDirectory: '/project', base, runId: 'cli-run', runDirectory,
+      }));
+    } else {
+      expect(saveCompletedRunSummary).not.toHaveBeenCalled();
+    }
   });
 });

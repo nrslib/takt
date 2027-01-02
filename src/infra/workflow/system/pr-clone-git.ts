@@ -2,6 +2,7 @@ import type { PrGitOperations } from '../../../core/workflow/system/pr-execution
 import { runGitCommandAbortable } from '../../task/clone-exec.js';
 import { buildSafeGitEnvironment } from '../../task/git-environment.js';
 import { pushGoalPrCloneHead, type GoalPrClonePushIdentity } from '../../goals/repository-push.js';
+import { observeRemoteHeadBeforePush } from '../../goals/git-command.js';
 
 interface PrCloneGitOptions {
   readonly cwd: string;
@@ -29,15 +30,19 @@ export async function createPrCloneGitOperations(options: PrCloneGitOptions): Pr
         const env = await buildSafeGitEnvironment(options.cwd, { ...options, allowGitFilters: false });
         await runGitCommandAbortable(options.cwd, ['fetch', '--force', remote === 'origin' ? options.headRepositoryUrl : options.baseRepositoryUrl, refspec], options.abortSignal, env);
       },
-      async push(refspec) {
+      async push(refspec, pushOptions) {
         if (options.goalPrClonePush !== undefined) {
-          await pushGoalPrCloneHead(options, options.goalPrClonePush, refspec);
-          return;
+          return pushGoalPrCloneHead(options, options.goalPrClonePush, refspec, undefined, pushOptions);
         }
         const env = await buildSafeGitEnvironment(options.cwd, options);
+        const previousHead = pushOptions?.observePreviousHead === true
+          ? await observeRemoteHeadBeforePush(options.cwd, options.headRepositoryPushUrls, refspec.slice(refspec.indexOf(':') + 1),
+            { signal: options.abortSignal, env })
+          : undefined;
         for (const url of options.headRepositoryPushUrls) {
           await runGitCommandAbortable(options.cwd, ['push', url, refspec], options.abortSignal, env);
         }
+        return previousHead;
       },
     },
   };

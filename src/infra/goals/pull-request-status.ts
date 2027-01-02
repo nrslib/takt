@@ -7,17 +7,26 @@ export type GoalPullRequestStatus =
   | { status: 'unavailable' | 'mismatch' }
   | { status: 'available'; pullRequest: PrMergeStatus };
 
+type GoalPullRequestReference = Pick<Goal, 'pullRequest'> & Partial<Pick<Goal, 'status' | 'completion'>>;
+
+export function goalPullRequestForStatus(goal: GoalPullRequestReference): Goal['pullRequest'] {
+  return goal.pullRequest ?? (goal.status === 'awaiting_merge' ? goal.completion?.pendingPullRequestBody : undefined);
+}
+
 export async function readGoalPullRequestStatus(
-  cwd: string, goal: Pick<Goal, 'pullRequest' | 'branch' | 'integrationBranch'>, signal: AbortSignal | undefined,
+  cwd: string, goal: GoalPullRequestReference & Pick<Goal, 'branch' | 'integrationBranch'>, signal: AbortSignal | undefined,
 ): Promise<GoalPullRequestStatus | undefined> {
   signal?.throwIfAborted();
-  if (goal.pullRequest === undefined) return undefined;
+  const reference = goalPullRequestForStatus(goal);
+  if (reference === undefined) return undefined;
+  const pendingHead = goal.pullRequest === undefined ? goal.completion?.goalSha : undefined;
   try {
-    const target = parseGitHubPullRequestTarget(goal.pullRequest.url);
-    if (target.number !== goal.pullRequest.number) return { status: 'mismatch' };
-    const pullRequest = await fetchPrMergeStatus(target, cwd, { signal });
+    const target = parseGitHubPullRequestTarget(reference.url);
+    if (target.number !== reference.number) return { status: 'mismatch' };
+    const pullRequest = await fetchPrMergeStatus(target, cwd, pendingHead === undefined ? { signal } : { signal, includeHead: true });
     signal?.throwIfAborted();
-    if (pullRequest.headRefName !== goal.branch || pullRequest.baseRefName !== goal.integrationBranch) {
+    if (pullRequest.headRefName !== goal.branch || pullRequest.baseRefName !== goal.integrationBranch
+      || (pendingHead !== undefined && pullRequest.headRefOid !== pendingHead)) {
       return { status: 'mismatch' };
     }
     return { status: 'available', pullRequest };

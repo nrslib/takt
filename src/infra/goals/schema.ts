@@ -192,12 +192,16 @@ export const GoalCreateInputSchema = GoalSummaryInputSchema.extend({
 
 export type ManagerGoalSummary = z.infer<typeof GoalSummarySchema>;
 
+const GoalPullRequestSchema = z.object({ number: z.number().int().safe().positive(), url: z.url() }).strict();
+
 export const GoalCompletionSchema = z.object({
   goalBranch: goalBranch,
   goalSha,
   targetBranch: goalBranch,
   summary: goalText,
   humanChecks: goalText.optional(),
+  pendingPullRequestBody: GoalPullRequestSchema.optional(),
+  recoveredPullRequestBody: GoalPullRequestSchema.optional(),
   changeSummary: z.object({
     filesChanged: z.number().int().nonnegative(),
     additions: z.number().int().nonnegative(),
@@ -258,7 +262,7 @@ export const GoalRecordObjectSchema = z.object({
     id: z.uuid(), recordedAt: z.iso.datetime(),
   })).optional(),
   completion: GoalCompletionSchema.optional(),
-  pullRequest: z.object({ number: z.number().int().safe().positive(), url: z.url() }).strict().optional(),
+  pullRequest: GoalPullRequestSchema.optional(),
   trackingIssue: TrackingIssueSchema.optional(),
 }).strict();
 const readableGoal = GoalRecordObjectSchema.extend({ pullRequestFailure: z.unknown().optional() })

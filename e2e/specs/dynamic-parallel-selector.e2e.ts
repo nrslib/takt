@@ -618,6 +618,7 @@ describe('E2E: dynamic parallel selector (mock)', () => {
   }, 480_000);
 
   it('should re-run the selector when resuming a previously interrupted dynamic parallel step', () => {
+    updateIsolatedConfig(isolatedEnv.taktDir, { pr_summary: { enabled: false } });
     const { workflowPath } = writeDynamicParallelFixture(testRepo.path);
     const firstScenarioPath = join(testRepo.path, '.takt', 'dynamic-parallel-resume-first.json');
     const resumedScenarioPath = join(testRepo.path, '.takt', 'dynamic-parallel-resume-second.json');

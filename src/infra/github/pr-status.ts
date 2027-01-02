@@ -13,16 +13,18 @@ const PrMergeStatusSchema = z.object({
   baseRefName: z.string().min(1),
   state: z.enum(['OPEN', 'CLOSED', 'MERGED']),
   baseRefOid: z.string().regex(/^[0-9a-f]{40}$/i),
+  headRefOid: z.string().regex(/^[0-9a-f]{40}$/i).optional(),
   mergeCommit: z.object({ oid: z.string().regex(/^[0-9a-f]{40}$/i) }).nullable(),
 });
 
 export type PrMergeStatus = z.infer<typeof PrMergeStatusSchema>;
 
 export async function fetchPrMergeStatus(
-  target: GitHubPullRequestTarget, cwd: string, options?: PrStatusFetchOptions,
+  target: GitHubPullRequestTarget, cwd: string, options?: PrStatusFetchOptions & { readonly includeHead?: true },
 ): Promise<PrMergeStatus> {
   const output = await runPrCommand([
-    'pr', 'view', target.url, '--json', 'number,url,headRefName,baseRefName,state,baseRefOid,mergeCommit',
+    'pr', 'view', target.url, '--json',
+    `number,url,headRefName,baseRefName,state,baseRefOid,mergeCommit${options?.includeHead ? ',headRefOid' : ''}`,
   ], cwd, options);
   const status = PrMergeStatusSchema.parse(JSON.parse(output));
   assertGitHubPullRequestTarget(status.url, target);

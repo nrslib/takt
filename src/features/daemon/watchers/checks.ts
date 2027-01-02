@@ -37,15 +37,18 @@ export class WatchChecks {
   }
 
   /** unknown は正常への復帰とも異常の確定とも扱わない。 */
-  async check(target: WatchTarget, action: () => Promise<void>): Promise<void> {
+  async check(target: WatchTarget, action: () => Promise<void>, notifyFailure = true): Promise<void> {
     const key = JSON.stringify([target.targetId, target.generation]);
+    if (!notifyFailure) this.failures.delete(key);
     const failureTarget = { ...target, targetId: `${this.scope}-${watchKey(target, 'watch_failed')}` };
     try {
       await action();
+      if (!notifyFailure) return;
       await this.observations.normal(failureTarget, 'watch_failed');
       this.failures.delete(key);
     } catch (error) {
       this.onError(target, error);
+      if (!notifyFailure) return;
       const count = (this.failures.get(key) ?? 0) + 1;
       this.failures.set(key, count);
       if (count >= 3 || error instanceof GithubAccountUnavailableError) await this.observations.abnormal(failureTarget, {

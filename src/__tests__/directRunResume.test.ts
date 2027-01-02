@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WorkflowConfig, WorkflowResumePoint } from '../core/models/index.js';
 import type { TaskAttachment } from '../features/tasks/attachments.js';
+import { beginRunSummary, saveCompletedRunSummary } from '../infra/pr-summary/service.js';
 import { withAttachmentCleanup } from './testUtils/attachmentTestHelpers.js';
 
 const {
@@ -50,6 +51,11 @@ const {
     `refs/takt/pr-base/${baseBranch}`),
   mockGetCurrentBranch: vi.fn(() => 'feature/direct-resume'),
   mockResolveWorkflowCallTarget: vi.fn(),
+}));
+
+vi.mock('../infra/pr-summary/service.js', () => ({
+  beginRunSummary: vi.fn(async () => undefined),
+  saveCompletedRunSummary: vi.fn(),
 }));
 
 vi.mock('../features/tasks/resume/directRunFinder.js', () => ({
@@ -362,6 +368,7 @@ describe('resumeDirectRun', () => {
   it('Given a PR-derived run is requeued, Then execution reuses the persisted PR context', async () => {
     mockFindLatestResumableDirectRun.mockReturnValue(createRun({ prContext: pullRequestContext }));
     mockSelectOption.mockResolvedValueOnce('requeue');
+    mockExecuteTaskWithResult.mockResolvedValueOnce({ success: true, runDirectory: '/project/.takt/runs/resumed-pr' });
 
     await resumeDirectRun('/project');
 
@@ -371,6 +378,36 @@ describe('resumeDirectRun', () => {
         baseDiffRef: 'refs/takt/pr-base/release/2026.07',
         headDiffRef: 'refs/heads/feature/direct-resume',
       },
+    }));
+    expect(beginRunSummary).not.toHaveBeenCalled();
+    expect(saveCompletedRunSummary).not.toHaveBeenCalled();
+  });
+
+  it('does not save a local summary when the direct resume aborts', async () => {
+    mockFindLatestResumableDirectRun.mockReturnValue(createRun());
+    mockSelectOption.mockResolvedValueOnce('requeue');
+    vi.mocked(beginRunSummary).mockResolvedValueOnce({ kind: 'empty-tree', tree: 'a'.repeat(40) });
+    mockExecuteTaskWithResult.mockResolvedValueOnce({ success: false, runDirectory: '/project/.takt/runs/resumed-abort' });
+
+    await resumeDirectRun('/project');
+
+    expect(beginRunSummary).toHaveBeenCalledOnce();
+    expect(saveCompletedRunSummary).not.toHaveBeenCalled();
+  });
+
+  it('saves the resumed run using its starting empty tree', async () => {
+    const base = { kind: 'empty-tree', tree: 'a'.repeat(40) } as const;
+    const runDirectory = '/project/.takt/runs/resumed-unborn';
+    const reportDirectory = `${runDirectory}/reports`;
+    mockFindLatestResumableDirectRun.mockReturnValue(createRun());
+    mockSelectOption.mockResolvedValueOnce('requeue');
+    vi.mocked(beginRunSummary).mockResolvedValueOnce(base);
+    mockExecuteTaskWithResult.mockResolvedValueOnce({ success: true, runDirectory, reportDirectory });
+
+    await resumeDirectRun('/project');
+
+    expect(saveCompletedRunSummary).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      base, runId: 'resumed-unborn', runDirectory, reportDirectory,
     }));
   });
 

@@ -4,6 +4,7 @@ import { parseSettingsYaml } from '../../infra/config/settingsYaml.js';
 
 type Draft = ReturnType<typeof parseSettingsYaml>;
 type Collection = YAMLMap | YAMLSeq;
+const flowOptions = { collectionStyle: 'flow', lineWidth: 0 } as const;
 
 export class SettingsPatchError extends Error {
   constructor(readonly path: SettingsPath, readonly collision: boolean = false) {
@@ -33,10 +34,14 @@ function itemStart(parent: Collection, index: number): number | undefined {
   return sourceOffset(item);
 }
 
+function stringifyFlowEntry(entry: SettingsPatchValue): string {
+  return stringify(entry, flowOptions).trim().slice(1, -1).trim();
+}
+
 function insertEntry(source: string, draft: Draft, parent: Collection | undefined, entry: SettingsPatchValue): string {
   const newline = source.includes('\r\n') ? '\r\n' : '\n';
   if (parent?.flow && parent.range) {
-    const fragment = stringify(entry, { collectionStyle: 'flow' }).trim().slice(1, -1).trim();
+    const fragment = stringifyFlowEntry(entry);
     const at = parent.range[0] + 1;
     const suffix = source.slice(at);
     const separator = parent.items.length === 0 ? '' : ',';
@@ -60,13 +65,13 @@ function insertSequenceEntry(source: string, draft: Draft, parent: YAMLSeq, inde
     const last = parent.items.at(-1);
     if (parent.flow && isNode(last) && last.range) {
       const offset = last.range[1];
-      const entry = stringify([value], { collectionStyle: 'flow', lineWidth: 0 }).trim().slice(1, -1).trim();
+      const entry = stringifyFlowEntry([value]);
       return source.slice(0, offset) + ', ' + entry + source.slice(offset);
     }
     return insertEntry(source, draft, parent, [value]);
   }
   if (parent.flow) {
-    const entry = stringify([value], { collectionStyle: 'flow', lineWidth: 0 }).trim().slice(1, -1).trim();
+    const entry = stringifyFlowEntry([value]);
     return source.slice(0, start) + entry + ', ' + source.slice(start);
   }
   const at = lineStart(source, start);
@@ -102,10 +107,10 @@ function serializeReplacement(value: SettingsPatchValue, previous: Node): string
   if (typeof value !== 'object' || value === null) return JSON.stringify(value);
   const document = new Document(value);
   if (isNode(document.contents)) preserveChildAnchors(previous, document.contents);
-  return document.toString({ collectionStyle: 'flow', lineWidth: 0 }).trimEnd();
+  return document.toString(flowOptions).trimEnd();
 }
 
-function replaceValue(source: string, node: Node | null, value: SettingsPatchValue, path: SettingsPath): string {
+function replaceValue(source: string, node: Node | null, value: SettingsPatchValue, path: SettingsPath, owner?: Collection): string {
   const range = node?.range;
   if (node === null || !range) throw new SettingsPatchError(path);
   const original = source.slice(range[0], range[1]);
@@ -113,11 +118,16 @@ function replaceValue(source: string, node: Node | null, value: SettingsPatchVal
   const comment = block ? original.split(/\r?\n/u, 1)[0]?.match(/[ \t]+#.*$/u)?.[0] ?? '' : '';
   const trailingBreak = original.match(/\r?\n$/u)?.[0] ?? '';
   const serialized = serializeReplacement(value, node);
-  const separator = range[0] === range[1] && source[range[0] - 1] === ':' ? ' ' : '';
-  return source.slice(0, range[0]) + separator + serialized + comment + trailingBreak + source.slice(range[1]);
+  const empty = range[0] === range[1];
+  const separator = empty && /[:-]/u.test(source[range[0] - 1] ?? '') ? ' ' : '';
+  const commentSeparator = empty && source[range[1]] === '#' ? ' ' : '';
+  // A block sequence can share its map's indentation; its replacement must be indented as a value.
+  const indent = node.srcToken?.type === 'block-seq' && owner?.srcToken?.type === 'block-map'
+    && node.srcToken.indent === owner.srcToken.indent ? '  ' : '';
+  return source.slice(0, range[0]) + indent + separator + serialized + commentSeparator + comment + trailingBreak + source.slice(range[1]);
 }
 
-function removeEntry(source: string, parent: Collection, index: number, node: Node | null, path: SettingsPath): string {
+function removeEntry(source: string, parent: Collection, index: number, node: Node | null, path: SettingsPath, owner?: Collection): string {
   const start = itemStart(parent, index);
   if (start === undefined) throw new SettingsPatchError(path);
   const end = node?.range?.[1] ?? start;
@@ -132,7 +142,7 @@ function removeEntry(source: string, parent: Collection, index: number, node: No
   const startOfLine = lineStart(source, start);
   const nextLine = source.indexOf('\n', end);
   const endOfLine = source[end - 1] === '\n' ? end : nextLine === -1 ? source.length : nextLine + 1;
-  if (parent.items.length === 1 && path.length > 1) return replaceValue(source, parent, isMap(parent) ? {} : [], path);
+  if (parent.items.length === 1 && path.length > 1) return replaceValue(source, parent, isMap(parent) ? {} : [], path, owner);
   if (isMap(parent) && index === 0 && /^ *- +(?:&\S+ +)?$/u.test(source.slice(startOfLine, start))) {
     const newline = source.includes('\r\n') ? '\r\n' : '\n';
     return source.slice(0, start).trimEnd() + newline + source.slice(endOfLine);
@@ -182,6 +192,7 @@ export function applySettingsYamlPatch(source: string, change: SettingsPatch, fi
     else aliases.push(alias);
   } });
   let node: unknown = draft.contents;
+  let owner: Collection | undefined;
   for (const [depth, key] of path.entries()) {
     const leaf = depth === path.length - 1;
     if (!isMap(node) && !isSeq(node)) {
@@ -218,6 +229,7 @@ export function applySettingsYamlPatch(source: string, change: SettingsPatch, fi
       return { content: insertEntry(source, draft, parent, entry), change: { op, path, after: change.value } };
     }
     if (!leaf) {
+      owner = parent;
       node = child;
       continue;
     }
@@ -236,9 +248,9 @@ export function applySettingsYamlPatch(source: string, change: SettingsPatch, fi
       }
     }
     const before: SettingsPatchValue = current?.toJS(draft) ?? null;
-    if (op === 'remove') return { content: removeEntry(source, parent, index, current, path), change: { op, path, before } };
+    if (op === 'remove') return { content: removeEntry(source, parent, index, current, path, owner), change: { op, path, before } };
     assertPreservesDescendants(before, change.value, path);
-    return { content: replaceValue(source, current, change.value, path), change: { op, path, before, after: change.value } };
+    return { content: replaceValue(source, current, change.value, path, parent), change: { op, path, before, after: change.value } };
   }
   throw new SettingsPatchError(path);
 }

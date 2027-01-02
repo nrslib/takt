@@ -21,7 +21,9 @@ vi.mock('../../infra/task/runner.js', () => ({ TaskRunner: class {
 } }));
 vi.mock('../../infra/task/store.js', () => ({ TaskStore: class { read() { return { tasks: doubles.records() }; } } }));
 vi.mock('../../infra/goals/store.js', () => ({ GoalStore: class { getSync = doubles.goal; } }));
-vi.mock('../../infra/config/index.js', () => ({ invalidateGlobalConfigCache: vi.fn(), resolveWorkflowConfigValues: doubles.workflowConfig }));
+vi.mock('../../infra/config/index.js', () => ({ invalidateGlobalConfigCache: vi.fn(), resolveWorkflowConfigValues: doubles.workflowConfig,
+  resolveConfigValue: () => 'en',
+}));
 vi.mock('../../infra/config/managerConfig.js', () => ({ resolveManagerConfig: doubles.config }));
 vi.mock('../../features/manager/githubAccount.js', () => ({ withManagerGithubAccountAsync: vi.fn() }));
 vi.mock('../../infra/config/global/workspaceRegistry.js', async (original) => ({
