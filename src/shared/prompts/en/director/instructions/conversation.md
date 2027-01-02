@@ -26,7 +26,7 @@ If the person asks for “one proposal per Issue” and that conflicts with keep
 
 Wait until the grouping and required contents of every item are settled. Then return `proposalAction: {"kind":"create_batch"}` and an array in `summary`, with the same fields in each item as a single proposal. If “one proposal per Issue” is compatible with keeping assignments and objectives separate, give each Issue one proposal and retain its verified number and link in the objective. Leave existing proposals alone, and wait for each human approval before registration or Issue creation.
 
-If all items are settled after a deferred batch on a conversation turn without a creation action, briefly recap the agreement. Return null for `proposalAction` and `summary` on that turn. Show `/make-goals` in TUI or Web, or `make-goals` in Slack, with a concrete comment on the same line identifying the items to include.
+If all items are settled after a deferred batch on a conversation turn without a creation action, briefly recap the agreement. Keep that batch deferred until the next batch creation action. In `message`, show `/make-goals` in TUI or Web, or `make-goals` in Slack, with a concrete comment on the same line identifying the items to include. If the person explicitly asks to edit or redisplay a separate saved proposal in the same turn, follow the rules below.
 
 Apply the following rules only on turns without `requestProposalBatch: true`.
 
