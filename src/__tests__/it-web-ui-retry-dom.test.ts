@@ -4902,8 +4902,14 @@ steps:
   });
 
   browserRegressionTest.each([
-    { language: 'ja', direct: 'YAML を直接編集', editor: '設定 YAML', save: '保存', saved: '保存しました。', replacement: /ファイル全体を置き換え/u },
-    { language: 'en', direct: 'Edit YAML directly', editor: 'Settings YAML', save: 'Save', saved: 'Saved.', replacement: /replaces the entire file/u },
+    {
+      language: 'ja', direct: 'YAML を直接編集', editor: '設定 YAML', save: '保存', saved: '保存しました。', replacement: /ファイル全体を置き換え/u,
+      confirmEmpty: 'config.yaml を空の設定で置き換えますか？', cancel: 'キャンセル', replaceEmpty: '空の設定で置き換える',
+    },
+    {
+      language: 'en', direct: 'Edit YAML directly', editor: 'Settings YAML', save: 'Save', saved: 'Saved.', replacement: /replaces the entire file/u,
+      confirmEmpty: 'Replace config.yaml with empty settings?', cancel: 'Cancel', replaceEmpty: 'Replace with empty settings',
+    },
   ])('repairs a malformed settings file using the direct editor in $language', async (labels) => {
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-settings-repair-'));
     const path = join(directory, 'config.yaml');
@@ -4955,9 +4961,34 @@ steps:
         expect(readFileSync(path, 'utf8')).toBe(malformed);
       }
 
+      const isSettingsSave = (request: Request) => new URL(request.url()).pathname === '/api/settings/yaml' && request.method() === 'POST';
+      let saveRequests = 0;
+      page.on('request', (request) => { if (isSettingsSave(request)) saveRequests++; });
+      const confirmation = page.getByRole('dialog', { name: labels.confirmEmpty, exact: true });
+      await yaml.fill('   ');
+      await save.click();
+      await confirmation.waitFor();
+      expect(saveRequests).toBe(0);
+      expect(readFileSync(path, 'utf8')).toBe(malformed);
+      await confirmation.getByRole('button', { name: labels.cancel, exact: true }).click();
+      await confirmation.waitFor({ state: 'hidden' });
+      expect(saveRequests).toBe(0);
+      expect(readFileSync(path, 'utf8')).toBe(malformed);
+      expect(await yaml.inputValue()).toBe('   ');
+      expect(await save.evaluate((button) => button === document.activeElement)).toBe(true);
+
       await yaml.fill('');
       expect(readFileSync(path, 'utf8')).toBe(malformed);
       await save.click();
+      await confirmation.waitFor();
+      expect(saveRequests).toBe(0);
+      expect(readFileSync(path, 'utf8')).toBe(malformed);
+      const [replaced] = await Promise.all([
+        page.waitForResponse((response) => isSettingsSave(response.request())),
+        confirmation.getByRole('button', { name: labels.replaceEmpty, exact: true }).click(),
+      ]);
+      expect(replaced.status()).toBe(200);
+      expect(saveRequests).toBe(1);
       await page.getByRole('status').getByText(labels.saved, { exact: true }).waitFor();
       expect(await recoveryNotice.count()).toBe(0);
       expect(readFileSync(path, 'utf8')).toBe('');

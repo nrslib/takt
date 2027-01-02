@@ -12,6 +12,9 @@ import { YamlFieldEditor } from './yaml-field-editor.js';
 
 const FILES = ['config.yaml', 'runtime.yaml'] as const;
 type SettingsChange = { file: SettingsYamlFile; project: SettingsProject | null } | 'reload';
+type EmptyRecoveryConfirmation = {
+  change: 'replace-empty'; trigger: HTMLElement; snapshot: SettingsYamlEditorSnapshot; draft: string;
+};
 
 export function SettingsYamlEditor({ visible, projects, sessionReady, sessionError, disabled, onSaving }: {
   visible: boolean;
@@ -34,7 +37,7 @@ export function SettingsYamlEditor({ visible, projects, sessionReady, sessionErr
   const [saved, setSaved] = useState(false);
   const [concurrency, setConcurrency] = useState<{ value: number } | { error: unknown }>();
   const [catalog, setCatalog] = useState<{ fields: readonly SettingsFieldCatalogEntry[] } | { error: unknown }>();
-  const [confirmation, setConfirmation] = useState<{ change: SettingsChange; trigger: HTMLElement }>();
+  const [confirmation, setConfirmation] = useState<{ change: SettingsChange; trigger: HTMLElement } | EmptyRecoveryConfirmation>();
   const [chatOpen, setChatOpen] = useState(false);
   const chatTrigger = useRef<HTMLButtonElement>(null);
   const readRequest = useRef<AbortController>(null);
@@ -47,7 +50,8 @@ export function SettingsYamlEditor({ visible, projects, sessionReady, sessionErr
     && !locked && !conflict && !projectUnavailable;
   const chatDisabled = locked || conflict || projectUnavailable || !sessionReady || recovering;
   const isClean = useEffectEvent(() => !dirty && !saving);
-  const pending = confirmation?.change;
+  const pendingReplacement = confirmation?.change === 'replace-empty' ? confirmation : undefined;
+  const pending = confirmation?.change === 'replace-empty' ? undefined : confirmation?.change;
   const pendingUnavailable = pending !== undefined && pending !== 'reload' && pending.project !== null
     && projects?.some(({ id }) => id === pending.project?.id) !== true;
 
@@ -133,8 +137,15 @@ export function SettingsYamlEditor({ visible, projects, sessionReady, sessionErr
     }
   }
 
-  async function save() {
-    if (snapshot === undefined || !canSave) return;
+  async function save(trigger: HTMLElement, approved?: EmptyRecoveryConfirmation) {
+    if (confirmation !== approved || snapshot === undefined || !canSave) return;
+    if (approved !== undefined) {
+      setConfirmation(undefined);
+      if (approved.snapshot !== snapshot || approved.draft !== draft) return;
+    } else if (snapshot.recovery === true && draft.trim() === '') {
+      setConfirmation({ change: 'replace-empty', trigger, snapshot, draft });
+      return;
+    }
     setSaving(true);
     onSaving(true);
     setError(undefined);
@@ -200,7 +211,7 @@ export function SettingsYamlEditor({ visible, projects, sessionReady, sessionErr
           aria-controls="settings-ai-panel" onClick={() => { if (chatOpen) closeChat(); else setChatOpen(true); }}>{t('settings.chat')}</button>
         <button type="button" disabled={snapshot === undefined || locked}
           onClick={() => setRaw(!raw)}>{t(raw ? 'settings.fieldMode' : 'settings.yamlMode')}</button>
-        <button type="button" className="primary" disabled={!canSave} onClick={() => { void save(); }}>
+        <button type="button" className="primary" disabled={!canSave} onClick={(event) => { void save(event.currentTarget); }}>
           {t(saving ? 'settings.saving' : 'settings.save')}
         </button>
       </div>
@@ -234,6 +245,16 @@ export function SettingsYamlEditor({ visible, projects, sessionReady, sessionErr
       {(conflict || isProtectedSettingsDraftError(error?.cause) || snapshot === undefined) && <button type="button" disabled={locked}
         onClick={(event) => requestChange('reload', event.currentTarget)}>{t(dirty ? 'settings.reloadDiscard' : 'settings.reload')}</button>}
     </div>}
+    {pendingReplacement !== undefined && <SettingsDialog title={t('settings.confirmEmptyRecovery', { file })}
+      restoreFocusTo={pendingReplacement.trigger} onCancel={() => setConfirmation(undefined)}>
+      <p>{t('settings.emptyRecoveryNotice')}</p>
+      <div className="scope settings-dialog-actions">
+        <button type="button" data-initial-focus onClick={() => setConfirmation(undefined)}>{t('settings.cancel')}</button>
+        <button type="button" disabled={!canSave} onClick={() => { void save(pendingReplacement.trigger, pendingReplacement); }}>
+          {t('settings.replaceEmptyRecovery')}
+        </button>
+      </div>
+    </SettingsDialog>}
     {pending !== undefined && <SettingsDialog title={t('settings.unsavedChanges')} restoreFocusTo={confirmation?.trigger}
       onCancel={() => setConfirmation(undefined)}>
       <p>{pending === 'reload' ? t('settings.confirmReload', { file })
