@@ -50,6 +50,115 @@ describe('saved settings consultation context', () => {
 });
 
 describe('settings YAML operations', () => {
+  it.each([
+    { body: 'provider: mock # keep\n', path: ['base_branch'], op: 'add', value: 'on',
+      expected: { provider: 'mock', base_branch: 'on' } },
+    { body: 'mcp: { servers: { demo: { command: old } } } # keep\n', path: ['mcp', 'servers', 'demo', 'args'], op: 'add', value: ['yes'],
+      expected: { mcp: { servers: { demo: { command: 'old', args: ['yes'] } } } } },
+    { body: 'submodules:\n  - original # keep\n', path: ['submodules', 0], op: 'add', value: 'on',
+      expected: { submodules: ['on', 'original'] } },
+    { body: 'submodules: [original] # keep\n', path: ['submodules', 0], op: 'add', value: 'yes',
+      expected: { submodules: ['yes', 'original'] } },
+    { body: 'submodules: [original] # keep\n', path: ['submodules', 1], op: 'add', value: 'on',
+      expected: { submodules: ['original', 'on'] } },
+    { body: 'submodules: [original] # keep\n', path: ['submodules'], op: 'replace', value: ['original', 'yes'],
+      expected: { submodules: ['original', 'yes'] } },
+  ] as const)('keeps YAML 1.1 string types when applying $op to $path', ({ body, path, op, value, expected }) => {
+    const patchValue = typeof value === 'string' ? value : [...value];
+    const { content } = applySettingsYamlPatch('%YAML 1.1\n---\n' + body, { op, path, value: patchValue });
+    expect(parse(content)).toEqual(expected);
+    expect(content.match(/^%YAML 1\.1$/gmu)).toEqual(['%YAML 1.1']);
+    expect(content).toContain('# keep');
+  });
+
+  it('keeps an embedded newline inside a replaced YAML scalar', () => {
+    const source = '%YAML 1.1\n---\nmcp:\n  servers:\n    demo:\n      command: old # keep\n';
+    const value = 'a command with long arguments and a line break\nits second line';
+    const { content } = applySettingsYamlPatch(source, { op: 'replace', path: ['mcp', 'servers', 'demo', 'command'], value });
+    expect(parse(content)).toEqual({ mcp: { servers: { demo: { command: value } } } });
+    expect(content).toContain('# keep');
+  });
+
+  it.each([
+    'mcp:\n  servers:\n    42: {command: old, args: [keep]}\n    other: {command: other} # keep\n',
+    'mcp: { servers: { 42: {command: old, args: [keep]}, other: {command: other} } } # keep\n',
+  ])('addresses a numeric map key by its projected string key in %j', (source) => {
+    const path = ['mcp', 'servers', '42'];
+    expect(() => applySettingsYamlPatch(source, { op: 'add', path, value: { command: 'new' } }))
+      .toThrow(expect.objectContaining({ collision: true }));
+    const replaced = applySettingsYamlPatch(source, { op: 'replace', path: [...path, 'command'], value: 'new' });
+    expect(parse(replaced.content)).toEqual({ mcp: { servers: { '42': { command: 'new', args: ['keep'] }, other: { command: 'other' } } } });
+    const removed = applySettingsYamlPatch(source, { op: 'remove', path });
+    expect(parse(removed.content)).toEqual({ mcp: { servers: { other: { command: 'other' } } } });
+    expect(removed.change).toEqual({ op: 'remove', path, before: { command: 'old', args: ['keep'] } });
+    expect(replaced.content).toContain('# keep');
+    expect(removed.content).toContain('# keep');
+  });
+
+  it('uses a scalar alias key without rewriting its anchor or its neighbors', () => {
+    const source = 'provider:\n  profiles:\n    seed: {model: &server_name demo}\nmcp:\n  servers:\n'
+      + '    *server_name : {command: old}\n    other: {command: other} # keep\n';
+    const path = ['mcp', 'servers', 'demo'];
+    const original = parse(source);
+    expect(original.mcp.servers.demo).toEqual({ command: 'old' });
+    expect(() => applySettingsYamlPatch(source, { op: 'add', path, value: { command: 'added' } }))
+      .toThrow(expect.objectContaining({ collision: true }));
+    const replaced = applySettingsYamlPatch(source, { op: 'replace', path: [...path, 'command'], value: 'new' });
+    expect(replaced.content).toBe(source.replace('command: old', 'command: "new"'));
+    expect(parse(replaced.content)).toEqual({
+      provider: original.provider,
+      mcp: { servers: { demo: { command: 'new' }, other: { command: 'other' } } },
+    });
+    const ambiguous = source.replace('    other:', '    demo:');
+    expect(() => applySettingsYamlPatch(ambiguous, { op: 'remove', path }))
+      .toThrow(expect.objectContaining({ collision: true }));
+    expect(() => applySettingsYamlPatch(source, { op: 'replace', path: ['provider', 'profiles', 'seed', 'model'], value: 'changed' }))
+      .toThrow(SettingsPatchError);
+  });
+
+  it('rejects a logical key collision before editing a direct or containing mapping', () => {
+    const source = 'mcp: { servers: { 42: {command: first}, "42": {command: second} } } # keep\n';
+    const path = ['mcp', 'servers', '42'];
+    const edits = [
+      { op: 'add', path, value: { command: 'added' } },
+      { op: 'replace', path: [...path, 'command'], value: 'changed' },
+      { op: 'remove', path },
+      { op: 'replace', path: path.slice(0, -1), value: { 42: { command: 'second' } } },
+    ] as const;
+    for (const edit of edits) {
+      expect(() => applySettingsYamlPatch(source, edit)).toThrow(expect.objectContaining({ collision: true }));
+    }
+  });
+
+  it.each([
+    {
+      body: 'mcp: { servers: { !!bool "on": {command: one}, "off": {command: two} } } # keep\n',
+      removed: '!!bool "on": {command: one}, ',
+    },
+    {
+      body: 'mcp: { servers: { ? !!bool "on": {command: one}, ? !!str "off": {command: two} } } # keep\n',
+      removed: '? !!bool "on": {command: one}, ',
+    },
+    {
+      body: 'mcp:\n  servers:\n    ? !!bool "on"\n    : {command: one}\n    ? !!str "off"\n    : {command: two} # keep\n',
+      removed: '    ? !!bool "on"\n    : {command: one}\n',
+    },
+  ])('removes a tagged mapping entry while preserving the next entry in $body', ({ body, removed }) => {
+    const header = '%YAML 1.1\n---\n';
+    const path = ['mcp', 'servers', 'true'];
+    const result = applySettingsYamlPatch(header + body, { op: 'remove', path });
+    expect(parse(result.content)).toEqual({ mcp: { servers: { off: { command: 'two' } } } });
+    expect(result.content).toBe(header + body.replace(removed, ''));
+    expect(result.change).toEqual({ op: 'remove', path, before: { command: 'one' } });
+  });
+
+  it('inserts a flow sequence item before both the tag and anchor of its neighbor', () => {
+    const source = '%YAML 1.1\n---\nsubmodules: [!!str &entry "on", unchanged] # keep\nreference: *entry\n';
+    const { content } = applySettingsYamlPatch(source, { op: 'add', path: ['submodules', 0], value: 'inserted' });
+    expect(content).toBe(source.replace('[!!str', '[inserted, !!str'));
+    expect(parse(content)).toEqual({ submodules: ['inserted', 'on', 'unchanged'], reference: 'on' });
+  });
+
   it('adds and removes a flow entry while preserving its neighbors and comment', () => {
     const initial = 'version: 1\nloop_analysis: { output: file } # Keep\n';
     const added = applySettingsYamlPatch(initial, { op: 'add', path: ['loop_analysis', 'enabled'], value: true });

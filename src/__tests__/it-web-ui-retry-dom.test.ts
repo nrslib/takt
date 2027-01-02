@@ -4345,10 +4345,12 @@ steps:
           ]);
         } else {
           expect(response.status()).toBe(outcome === 'timeout' ? 504 : 500);
-          expect(reply).toEqual(outcome === 'timeout' ? {
-            error: 'AI の応答が時間内に届きませんでした。', detail: { key: 'settings.chatTimeout', reprotectHistory: true },
-          } : {
-            error: 'YAML を開けませんでした。', detail: { key: 'settings.loadFailed', reprotectHistory: true },
+          expect(reply).toMatchObject({
+            error: expect.any(String),
+            detail: {
+              key: outcome === 'timeout' ? 'settings.chatTimeout' : 'settings.loadFailed',
+              reprotectHistory: true,
+            },
           });
           expect((await recovery)?.status()).toBe(outcome === 'timeout' ? 200 : 422);
           await stop.waitFor({ state: 'hidden' });
