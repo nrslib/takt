@@ -43,6 +43,7 @@ import { RuleDetectionExhaustedError } from '../evaluation/RuleDetectionExhauste
 import { WorkflowCallAbortedError } from './WorkflowCallAbortedError.js';
 import type { PreparedNormalStepExecution } from './StepExecutor.js';
 import type { WorkflowCallExecutionToken } from './WorkflowCallRunner.js';
+import { stepReportExecutionArgs } from '../step-completion.js';
 import { requireWorkflowResumeStackSnapshot } from '../run/resume-point.js';
 import { createRunFailure } from '../run/run-failure.js';
 import {
@@ -868,9 +869,16 @@ async function resolveCommandGateTransition(
   response: AgentResponse,
   stepIteration: number | undefined,
   observabilityEnabled: boolean,
+  pendingReportGateId: string | undefined,
 ): Promise<CommandGateTransitionResult> {
   const transition = deps.resolveDoneTransition(step, response);
+  const confirmReportGate = () => {
+    if (pendingReportGateId !== undefined && !workflowInterruptRequested(deps)) {
+      deps.options.sharedRuntime?.reportExecutions?.confirmReviewGate(pendingReportGateId);
+    }
+  };
   if (transition.commandGates === 'skip') {
+    confirmReportGate();
     return { kind: 'transition', transition };
   }
 
@@ -884,6 +892,7 @@ async function resolveCommandGateTransition(
     workflowName: deps.getWorkflowName(),
   });
   if (qualityGateResult.ok) {
+    confirmReportGate();
     return { kind: 'transition', transition };
   }
 
@@ -908,6 +917,7 @@ export async function runWorkflowToCompletion(deps: WorkflowRunLoopDeps): Promis
 async function runWorkflowToCompletionCore(deps: WorkflowRunLoopDeps): Promise<WorkflowRunResult> {
   let abort: WorkflowAbortResult | undefined;
   let returnValue: string | undefined;
+  let deferredFreshRetryFailure: WorkflowStepFailureSummary | undefined;
 
   while (deps.state.status === 'running') {
     if (workflowInterruptRequested(deps)) {
@@ -916,7 +926,8 @@ async function runWorkflowToCompletionCore(deps: WorkflowRunLoopDeps): Promise<W
     }
 
     const step = deps.getStep(deps.state.currentStep);
-    const consumesIterationBudget = getWorkflowStepKind(step) !== 'workflow_call';
+    const stepKind = getWorkflowStepKind(step);
+    const consumesIterationBudget = stepKind !== 'workflow_call';
     const maxSteps = deps.getMaxSteps();
     if (
       consumesIterationBudget
@@ -1145,6 +1156,12 @@ async function runWorkflowToCompletionCore(deps: WorkflowRunLoopDeps): Promise<W
         );
       }
 
+      const reportStore = deps.options.sharedRuntime?.reportExecutions;
+      const reviewEnabled = consumesIterationBudget && reportStore?.reviewEvidenceEnabled === true;
+      if (reviewEnabled && (response.status !== 'done' || result.qualityGateFailure !== undefined)) {
+        deps.emit('step:reviewable', executionStep, response, instruction, step.name, stepEventWorkflowStack);
+      }
+
       if (response.status === 'rate_limited') {
         const terminalOperation = result.terminalOperation ?? {
           origin: reviewerOperationOrigin(step.name),
@@ -1209,7 +1226,22 @@ async function runWorkflowToCompletionCore(deps: WorkflowRunLoopDeps): Promise<W
         response,
         stepIteration,
         observabilityEnabled,
+        result.pendingReportGate === true ? result.reportExecutionId : undefined,
       );
+      if (reviewEnabled) {
+        const accepted = commandGateTransition.kind === 'transition';
+        const prepared = preparedExecution ?? prebuiltInstruction;
+        deps.emit(
+          'step:reviewable', executionStep, accepted ? response : commandGateTransition.response,
+          instruction, step.name, stepEventWorkflowStack,
+          ...(accepted ? stepReportExecutionArgs(
+            deps.options,
+            result.reportExecutionId,
+            result.declaredReports ?? (prepared === undefined ? undefined : prepared.declaredReports ?? []),
+            step.inputReports !== undefined,
+          ) : []),
+        );
+      }
       if (commandGateTransition.kind === 'quality_gate_failure') {
         deps.setMachineCheckRetryEntry(machineCheckEntry);
         continue;
@@ -1231,6 +1263,11 @@ async function runWorkflowToCompletionCore(deps: WorkflowRunLoopDeps): Promise<W
         deps.emit('step:user_input', step, userInput);
         deps.state.currentStep = step.name;
         continue;
+      }
+
+      // Automatic routing can return a label without replacing the previous review.
+      if (stepKind !== 'system' || response.systemWaitTimeout === true || response.matchedRuleMethod !== 'auto_select') {
+        deferredFreshRetryFailure = result.deferredFreshRetryFailure;
       }
 
       if (transition.returnValue !== undefined) {
@@ -1304,7 +1341,11 @@ async function runWorkflowToCompletionCore(deps: WorkflowRunLoopDeps): Promise<W
 
   return abort
     ? { state: deps.state, abort }
-    : { state: deps.state, ...(returnValue !== undefined ? { returnValue } : {}) };
+    : {
+        state: deps.state,
+        ...(returnValue !== undefined ? { returnValue } : {}),
+        ...(deferredFreshRetryFailure === undefined ? {} : { deferredFreshRetryFailure }),
+      };
 }
 
 export async function runSingleWorkflowIteration(deps: WorkflowRunLoopDeps): Promise<SingleWorkflowIterationResult> {
@@ -1578,6 +1619,7 @@ async function runSingleWorkflowIterationCore(deps: WorkflowRunLoopDeps): Promis
     response,
     stepIteration,
     observabilityEnabled,
+    result.pendingReportGate === true ? result.reportExecutionId : undefined,
   );
   if (commandGateTransition.kind === 'quality_gate_failure') {
     deps.setMachineCheckRetryEntry(machineCheckEntry);

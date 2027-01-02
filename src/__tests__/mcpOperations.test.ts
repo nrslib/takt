@@ -929,7 +929,7 @@ describe('MCP create goal operation', () => {
     vi.spyOn(fsPromises, 'realpath').mockResolvedValue(input.cwd);
     vi.spyOn(fsPromises, 'mkdir').mockResolvedValue(undefined);
     vi.spyOn(lifecycle, 'withManagerLifecycleLock').mockImplementation(async (_directory, _id, signal, action) => {
-      signal.throwIfAborted(); return action();
+      signal.throwIfAborted(); return action((write) => write());
     });
   });
 
@@ -944,7 +944,7 @@ describe('MCP create goal operation', () => {
 
     expect(result.isError).toBeUndefined();
     expect(JSON.parse(firstTextContent(result.content))).toEqual({ goal: goalWriteSummary(goal) });
-    expect(goalServiceDoubles.createGoal).toHaveBeenCalledWith(input, controller.signal);
+    expect(goalServiceDoubles.createGoal).toHaveBeenCalledWith(input, controller.signal, expect.any(Function));
   });
 
   it('forwards the checked Git root when cwd resolves to the root through a symlink and parent segment', async () => {
@@ -954,7 +954,7 @@ describe('MCP create goal operation', () => {
     const result = await createTaktGoal({ ...input, cwd: '/repo/sub/link/..' }, {}, controller.signal);
 
     expect(result.isError).toBeUndefined();
-    expect(goalServiceDoubles.createGoal).toHaveBeenCalledWith(input, controller.signal);
+    expect(goalServiceDoubles.createGoal).toHaveBeenCalledWith(input, controller.signal, expect.any(Function));
   });
 
   it('rejects a subdirectory without calling the creation service', async () => {

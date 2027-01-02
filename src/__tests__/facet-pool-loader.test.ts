@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { invalidateAllResolvedConfigCache, invalidateGlobalConfigCache } from '../infra/config/index.js';
 import { getGlobalFacetPoolsDir, getProjectFacetPoolsDir, getBuiltinLanguageFacetPoolsDir, getBuiltinSharedFacetPoolsDir } from '../infra/config/paths.js';
 import { loadWorkflowFromFile } from '../infra/config/loaders/workflowFileLoader.js';
+import { loadWorkflowByIdentifier, resolveWorkflowCallTarget } from '../infra/config/loaders/workflowLoader.js';
+import { composeDynamicFacets } from '../core/workflow/dynamic-facets/dynamicFacetComposer.js';
 import { inspectWorkflowFile } from '../infra/config/loaders/workflowDoctor.js';
 import { getWorkflowDescription } from '../infra/config/loaders/workflowPreview.js';
 import type { AgentWorkflowStep, MachineCheckEvidence, WorkflowState } from '../core/models/types.js';
@@ -68,6 +70,77 @@ function errorMessage(action: () => unknown): string {
     return error instanceof Error ? error.message : String(error);
   }
   throw new Error('Expected action to throw');
+}
+
+function selectionState(stepName = 'edit', workflowName = 'machine-check-pool'): WorkflowState {
+  return {
+    workflowName,
+    currentStep: stepName,
+    iteration: 1,
+    stepOutputs: new Map(),
+    structuredOutputs: new Map(),
+    systemContexts: new Map(),
+    effectResults: new Map(),
+    userInputs: [],
+    personaSessions: new Map(),
+    stepIterations: new Map([[stepName, 1]]),
+    restoredStepIterationNames: new Set(),
+    dynamicParallelSelections: new Map(),
+    dynamicFacetSelections: new Map(),
+    status: 'running',
+  };
+}
+
+async function selectFacets(
+  workflowInput: string | ReturnType<typeof loadWorkflowFromFile>,
+  projectDir: string,
+  { poolName = 'review', selectedId = 'review', stepName = 'edit', task = 'Review', workflowName = 'machine-check-pool' } = {},
+) {
+  const workflow = typeof workflowInput === 'string'
+    ? loadWorkflowFromFile(workflowInput, projectDir)
+    : workflowInput;
+  const step = workflow.steps.find((candidate) => candidate.name === stepName);
+  const pool = workflow.facetPools?.[poolName];
+  if (step === undefined || pool === undefined || !('dynamicFacets' in step)) {
+    throw new Error('Expected a dynamic facet step and compiled pool');
+  }
+  vi.mocked(executeStructuredAgent).mockResolvedValueOnce({
+    persona: 'selector',
+    status: 'done',
+    content: '',
+    timestamp: new Date(),
+    structuredOutput: { selected_ids: [selectedId], rationale: 'Selected facet is relevant' },
+  });
+  const coordinator = new DynamicFacetSelectorCoordinator({
+    engineOptions: {
+      projectCwd: projectDir,
+      selectorProvider: {
+        provider: 'mock',
+        providerSource: 'step',
+        model: 'mock',
+        modelSource: 'step',
+        providerOptions: {},
+      },
+    } as unknown as WorkflowEngineOptions,
+    failureDir: join(projectDir, '.takt', 'runs', 'run', 'failures'),
+    selectionStore: new DynamicFacetSelectionStore(new Map()),
+    getWorkflowReference: () => workflowName,
+    workflowCallPath: [],
+    commitSelection: vi.fn().mockResolvedValue(undefined),
+    getReportDirectory: () => '.takt/reports',
+    getReportsRootDirectory: () => '.takt/reports',
+    getReportNames: () => [],
+    getCwd: () => projectDir,
+    inputReader: {
+      readInputs: vi.fn().mockResolvedValue({
+        reportDirectory: '.takt/reports',
+        reportNames: [],
+        changedPaths: ['src/input.ts'],
+      }),
+    } as unknown as ConstructorParameters<typeof DynamicFacetSelectorCoordinator>[0]['inputReader'],
+  });
+  const result = await coordinator.resolveDynamicFacets(step, selectionState(stepName, workflowName), task, pool);
+  return { result, step, pool };
 }
 
 const INLINE_POOL_WORKFLOW = `
@@ -271,6 +344,67 @@ describe('facet_pools loader (C-INLINE-POOL, C-EXTERNAL-POOL, C-POOL-NORMALIZE, 
   });
 
   describe('C-EXTERNAL-POOL: external `uses`', () => {
+    it('uses a pool mapping before the same-named local facet and resolves unmapped candidate facets in order', () => {
+      writeProjectPool(projectDir, 'implementation-fix', `policies:
+  review: ./custom/review.md
+candidates:
+  - id: backend
+    description: Review backend changes
+    policy: [review, coding]
+    knowledge: backend
+`);
+      const reviewPath = writeFacet(projectDir, '.takt/facet-pools/custom/review.md', '# Mapped review\n');
+      writeFacet(projectDir, '.takt/facets/policies/review.md', '# Local review\n');
+      const codingPath = writeFacet(projectDir, '.takt/facets/policies/coding.md', '# Local coding\n');
+      const backendPath = writeFacet(projectDir, '.takt/facets/knowledge/backend.md', '# Local backend\n');
+      writeFacet(projectDir, '.takt/facet-pools/facets/knowledge/backend.md', '# Pool directory backend\n');
+
+      const workflowPath = writeWorkflow(
+        projectDir, 'external-pool-local', EXTERNAL_POOL_WORKFLOW.replace('max_selected: 3', 'max_selected: 1'), 'fix',
+      );
+      const candidate = loadWorkflowFromFile(workflowPath, projectDir).facetPools?.fix?.candidates[0];
+
+      expect(candidate?.resolvedPolicyContents).toEqual([
+        { sourcePath: reviewPath, refName: 'review', content: '# Mapped review\n' },
+        { sourcePath: codingPath, refName: 'coding', content: '# Local coding\n' },
+      ]);
+      expect(candidate?.resolvedKnowledgeContents).toEqual([
+        { sourcePath: backendPath, refName: 'backend', content: '# Local backend\n' },
+      ]);
+    });
+
+    it('fails when an explicit mapping points at a missing file even if the local name exists', () => {
+      writeProjectPool(projectDir, 'implementation-fix', `policies:
+  review: ./custom/missing.md
+candidates:
+  - id: review
+    description: Review changes
+    policy: review
+`);
+      writeFacet(projectDir, '.takt/facets/policies/review.md', '# Local review\n');
+      const workflowPath = writeWorkflow(
+        projectDir, 'external-pool-missing-map', EXTERNAL_POOL_WORKFLOW.replace('max_selected: 3', 'max_selected: 1'), 'fix',
+      );
+
+      expect(() => loadWorkflowFromFile(workflowPath, projectDir)).toThrow(/missing\.md/);
+    });
+
+    it('rejects a bare facet that points outside the pool resource root through a symlink', () => {
+      writeProjectPool(projectDir, 'implementation-fix', `candidates:
+  - id: review
+    description: Review changes
+    policy: review
+`);
+      const outsidePath = writeFacet(projectDir, 'facets/policies/review.md', '# Project review\n');
+      mkdirSync(join(projectDir, '.takt/facets/policies'), { recursive: true });
+      symlinkSync(outsidePath, join(projectDir, '.takt/facets/policies/review.md'));
+      const workflowPath = writeWorkflow(
+        projectDir, 'external-pool-link', EXTERNAL_POOL_WORKFLOW.replace('max_selected: 3', 'max_selected: 1'), 'fix',
+      );
+
+      expect(() => loadWorkflowFromFile(workflowPath, projectDir)).toThrow(/pool source layer root/);
+    });
+
     it('should load an external pool resource and resolve candidate facets from the pool file directory', () => {
       // External pool lives in project facet-pools/ with its own facets dir alongside
       writeProjectPool(projectDir, 'implementation-fix', EXTERNAL_POOL_BODY);
@@ -431,10 +565,7 @@ uses: another-pool
       expect(() => loadWorkflowFromFile(workflowPath, projectDir)).toThrow();
     });
 
-    it('should fail-fast when an external pool candidate references a bare name not in the pool section map (S2: no caller capture, no candidateDirs fallback)', () => {
-      // Pool defines candidates that reference a bare name "orphan-policy" with no map entry.
-      // The caller workflow has a "orphan-policy" alias in its policies section pointing to a project facet.
-      // The external pool must NOT capture the caller alias and must fail-fast on the unresolved bare name.
+    it('rejects an unmapped name missing from the pool resource root even when it exists elsewhere', () => {
       const poolBodyWithBare = `policies:
   transaction-correctness: ./facets/policies/transaction-correctness.md
 knowledge:
@@ -452,6 +583,8 @@ candidates:
       writeFacet(projectDir, '.takt/facet-pools/facets/knowledge/backend-api.md', '# ext\n');
       // Caller project facet that the pool must NOT capture.
       writeFacet(projectDir, 'facets/policies/orphan-policy.md', '# caller orphan policy\n');
+      writeFacet(projectDir, '.takt/facet-pools/facets/policies/orphan-policy.md', '# pool directory policy\n');
+      writeFacet(globalConfigDir, 'facets/policies/orphan-policy.md', '# global policy\n');
 
       const callerWorkflow = `
 policies:
@@ -634,19 +767,21 @@ candidates:
       expect(workflow.facetPools?.fix?.candidates.map((c) => c.id)).toEqual(['backend', 'transaction', 'backward-compatibility']);
     });
 
-    it('should resolve a global pool when no project-local pool exists (C-POOL-LOOKUP: global fallback)', () => {
-      writeGlobalPool(globalConfigDir, 'implementation-fix', EXTERNAL_POOL_BODY);
-      mkdirSync(join(globalConfigDir, 'facet-pools/facets/policies'), { recursive: true });
-      mkdirSync(join(globalConfigDir, 'facet-pools/facets/knowledge'), { recursive: true });
-      writeFacet(globalConfigDir, 'facet-pools/facets/policies/transaction-correctness.md', '# global\n');
-      writeFacet(globalConfigDir, 'facet-pools/facets/policies/backward-compatibility.md', '# global\n');
-      writeFacet(globalConfigDir, 'facet-pools/facets/knowledge/backend-api.md', '# global\n');
-      writeFacet(globalConfigDir, 'facet-pools/facets/knowledge/database-transaction.md', '# global\n');
+    it('resolves a global pool candidate from the global resource root even when the project has a matching facet', () => {
+      writeGlobalPool(globalConfigDir, 'implementation-fix', `candidates:
+  - id: backend
+    description: Backend work
+    knowledge: backend-api
+`);
+      const backend = writeFacet(globalConfigDir, 'facets/knowledge/backend-api.md', '# Global backend\n');
+      writeFacet(projectDir, '.takt/facets/knowledge/backend-api.md', '# Project backend\n');
 
-      const workflowPath = writeWorkflow(projectDir, 'ext-global-fallback', EXTERNAL_POOL_WORKFLOW, 'fix');
+      const workflowPath = writeWorkflow(
+        projectDir, 'ext-global-fallback', EXTERNAL_POOL_WORKFLOW.replace('max_selected: 3', 'max_selected: 1'), 'fix',
+      );
       const workflow = loadWorkflowFromFile(workflowPath, projectDir);
 
-      expect(workflow.facetPools?.fix?.candidates.map((c) => c.id)).toEqual(['backend', 'transaction', 'backward-compatibility']);
+      expect(workflow.facetPools?.fix?.candidates[0]?.resolvedKnowledgeContents[0]?.sourcePath).toBe(backend);
     });
 
     it('should reject a symlinked candidate directory (C-POOL-LOOKUP: symlink 拒否)', () => {
@@ -927,18 +1062,122 @@ steps:
     });
   });
 
+  describe('builtin frontend pool composition through implementation call paths', () => {
+    it.each([
+      ['ja', 'default', 'coding-facets'],
+      ['en', 'default', 'coding-facets'],
+      ['ja', 'takt-default', 'takt-coding-facets'],
+      ['en', 'takt-default', 'takt-coding-facets'],
+    ])('resolves and deduplicates every candidate through %s %s', (language, workflowId, poolName) => {
+      writeFile(projectDir, '.takt/config.yaml', `language: ${language}\n`);
+      invalidateGlobalConfigCache();
+      invalidateAllResolvedConfigCache();
+      const parent = loadWorkflowByIdentifier(workflowId, projectDir);
+      const develop = parent?.steps.find((step) => step.name === parent.initialStep);
+      if (!parent || develop?.kind !== 'workflow_call') throw new Error(`Missing ${workflowId} develop call`);
+      const core = resolveWorkflowCallTarget(parent, develop, projectDir);
+      const implementCall = core?.steps.find((step) => step.name === 'implement');
+      if (!core || implementCall?.kind !== 'workflow_call') throw new Error('Missing implementation call');
+      const implementation = resolveWorkflowCallTarget(core, implementCall, projectDir);
+      const implement = implementation?.steps.find((step) => step.name === 'implement');
+      if (!implement || !isNormalAgentWorkflowStep(implement)) throw new Error('Missing implementation step');
+      expect(implement.dynamicFacets?.pool).toBe(poolName);
+      const poolReference = implement.dynamicFacets?.pool;
+      if (!poolReference) throw new Error('Missing implementation pool reference');
+      const pool = implementation?.facetPools?.[poolReference];
+      if (!pool || pool.candidates.length === 0) throw new Error(`Missing compiled ${poolReference} pool`);
+
+      for (const candidate of pool.candidates) {
+        expect(candidate.resolvedPolicyContents).toHaveLength(candidate.policyRefs.length);
+        expect(candidate.resolvedKnowledgeContents).toHaveLength(candidate.knowledgeRefs.length);
+        for (const resolved of [...candidate.resolvedPolicyContents, ...candidate.resolvedKnowledgeContents]) {
+          expect(resolved.content.trim().length).toBeGreaterThan(0);
+          expect(resolved.sourcePath).toEqual(expect.any(String));
+        }
+        if (candidate.resolvedPolicyContents.length === 0 || candidate.resolvedKnowledgeContents.length === 0) continue;
+        const fixedPolicy = candidate.resolvedPolicyContents[0]!;
+        const fixedKnowledge = candidate.resolvedKnowledgeContents[0]!;
+        const composed = composeDynamicFacets(pool, [candidate.id], {
+          policyContents: [fixedPolicy],
+          knowledgeContents: [fixedKnowledge],
+        });
+        expect(composed.policyContents).toHaveLength(candidate.resolvedPolicyContents.length);
+        expect(composed.knowledgeContents).toHaveLength(candidate.resolvedKnowledgeContents.length);
+        expect(composed.policyContents.filter((content) => content === fixedPolicy.content)).toHaveLength(1);
+        expect(composed.knowledgeContents.filter((content) => content === fixedKnowledge.content)).toHaveLength(1);
+        expect(composed.policyContents).toEqual(expect.arrayContaining(
+          candidate.resolvedPolicyContents.map(({ content }) => content),
+        ));
+        expect(composed.knowledgeContents).toEqual(expect.arrayContaining(
+          candidate.resolvedKnowledgeContents.map(({ content }) => content),
+        ));
+      }
+    });
+
+    it('composes selected ui-design policy and knowledge exactly once through the production selector path', async () => {
+      writeFile(projectDir, '.takt/config.yaml', 'language: ja\n');
+      invalidateGlobalConfigCache();
+      invalidateAllResolvedConfigCache();
+      const parent = loadWorkflowByIdentifier('default', projectDir);
+      const develop = parent?.steps.find((step) => step.name === parent.initialStep);
+      if (!parent || develop?.kind !== 'workflow_call') throw new Error('Missing default develop call');
+      const core = resolveWorkflowCallTarget(parent, develop, projectDir);
+      const implementCall = core?.steps.find((step) => step.name === 'implement');
+      if (!core || implementCall?.kind !== 'workflow_call') throw new Error('Missing implementation call');
+      const implementation = resolveWorkflowCallTarget(core, implementCall, projectDir);
+      if (!implementation) throw new Error('Missing implementation workflow');
+
+      const { result, pool } = await selectFacets(implementation, projectDir, {
+        poolName: 'coding-facets',
+        selectedId: 'frontend',
+        stepName: 'implement',
+        task: 'Implement a UI',
+        workflowName: 'development-implement-dynamic',
+      });
+      const frontend = pool.candidates.find((candidate) => candidate.id === 'frontend');
+      const uiDesignPolicy = frontend?.resolvedPolicyContents.find(({ sourcePath }) => sourcePath && basename(sourcePath) === 'ui-design.md');
+      const uiDesignKnowledge = frontend?.resolvedKnowledgeContents.find(({ sourcePath }) => sourcePath && basename(sourcePath) === 'ui-design.md');
+      expect(result.selectedIds).toEqual(['frontend']);
+      expect(uiDesignPolicy).toBeDefined();
+      expect(uiDesignKnowledge).toBeDefined();
+      expect(result.effectivePolicyContents.filter((content) => content === uiDesignPolicy?.content)).toHaveLength(1);
+      expect(result.effectiveKnowledgeContents.filter((content) => content === uiDesignKnowledge?.content)).toHaveLength(1);
+    });
+  });
+
   describe('machine check directives in facet pools', () => {
     const checkId = 'ai-antipattern/redundant-optional-call';
+
+    it.each(['bare', 'mapped'] as const)('expands the same pool-local machine check include through a %s policy reference', (kind) => {
+      const localPath = writeFacet(projectDir, '.takt/facets/policies/review.md', 'Review body\n{{include:policies/common}}\n');
+      writeFacet(projectDir, '.takt/facets/partials/policies/common.md', `Pool partial\n{{machine_check:${checkId}}}\n`);
+      writeFacet(globalConfigDir, 'facets/partials/policies/common.md', 'Global partial\n');
+      const mappings = kind === 'mapped' ? 'policies:\n  review: ../facets/policies/review.md\n' : '';
+      writeProjectPool(projectDir, 'implementation-fix', `${mappings}candidates:
+  - id: review
+    description: Review changes
+    policy: review
+`);
+      const workflowPath = writeWorkflow(
+        projectDir, `external-pool-${kind}-include`, EXTERNAL_POOL_WORKFLOW.replace('max_selected: 3', 'max_selected: 1'), 'fix',
+      );
+
+      const candidate = loadWorkflowFromFile(workflowPath, projectDir).facetPools?.fix?.candidates[0];
+      expect(candidate?.resolvedPolicyContents[0]).toMatchObject({
+        sourcePath: localPath,
+        refName: 'review',
+        machineCheckIds: [checkId],
+      });
+      expect(candidate?.resolvedPolicyContents[0]?.content.trim()).toBe('Review body\nPool partial');
+    });
 
     function writeDirectivePoolWorkflow(kind: 'inline' | 'external', uses = checkId): string {
       const policy = `Rule body\n{{machine_check:${uses}}}\n`;
       if (kind === 'inline') {
         writeFacet(projectDir, 'facets/policies/review.md', policy);
       } else {
-        writeFacet(projectDir, '.takt/facet-pools/facets/policies/review.md', policy);
-        writeProjectPool(projectDir, 'review-pool', `policies:
-  review: ./facets/policies/review.md
-candidates:
+        writeFacet(projectDir, '.takt/facets/policies/review.md', policy);
+        writeProjectPool(projectDir, 'review-pool', `candidates:
   - id: review
     description: Review with machine checks
     policy: review
@@ -965,68 +1204,8 @@ steps:
 `, 'edit');
     }
 
-    function selectionState(): WorkflowState {
-      return {
-        workflowName: 'machine-check-pool',
-        currentStep: 'edit',
-        iteration: 1,
-        stepOutputs: new Map(),
-        structuredOutputs: new Map(),
-        systemContexts: new Map(),
-        effectResults: new Map(),
-        userInputs: [],
-        personaSessions: new Map(),
-        stepIterations: new Map([['edit', 1]]),
-        restoredStepIterationNames: new Set(),
-        dynamicParallelSelections: new Map(),
-        dynamicFacetSelections: new Map(),
-        status: 'running',
-      };
-    }
-
     async function selectDirectiveStep(workflowPath: string): Promise<AgentWorkflowStep> {
-      const workflow = loadWorkflowFromFile(workflowPath, projectDir);
-      const step = workflow.steps[0];
-      const pool = workflow.facetPools?.review;
-      if (step === undefined || pool === undefined || !('dynamicFacets' in step)) {
-        throw new Error('Expected a dynamic facet step and compiled pool');
-      }
-      vi.mocked(executeStructuredAgent).mockResolvedValueOnce({
-        persona: 'selector',
-        status: 'done',
-        content: '',
-        timestamp: new Date(),
-        structuredOutput: { selected_ids: ['review'], rationale: 'Review is relevant' },
-      });
-      const coordinator = new DynamicFacetSelectorCoordinator({
-        engineOptions: {
-          projectCwd: projectDir,
-          selectorProvider: {
-            provider: 'mock',
-            providerSource: 'step',
-            model: 'mock',
-            modelSource: 'step',
-            providerOptions: {},
-          },
-        } as unknown as WorkflowEngineOptions,
-        failureDir: join(projectDir, '.takt', 'runs', 'run', 'failures'),
-        selectionStore: new DynamicFacetSelectionStore(new Map()),
-        getWorkflowReference: () => 'machine-check-pool',
-        workflowCallPath: [],
-        commitSelection: vi.fn().mockResolvedValue(undefined),
-        getReportDirectory: () => '.takt/reports',
-        getReportsRootDirectory: () => '.takt/reports',
-        getReportNames: () => [],
-        getCwd: () => projectDir,
-        inputReader: {
-          readInputs: vi.fn().mockResolvedValue({
-            reportDirectory: '.takt/reports',
-            reportNames: [],
-            changedPaths: ['src/input.ts'],
-          }),
-        } as unknown as ConstructorParameters<typeof DynamicFacetSelectorCoordinator>[0]['inputReader'],
-      });
-      const result = await coordinator.resolveDynamicFacets(step, selectionState(), 'Review', pool);
+      const { result, step } = await selectFacets(workflowPath, projectDir);
       expect(result.machineCheckIds).toEqual([checkId]);
       return {
         ...step,
@@ -1088,6 +1267,7 @@ steps:
         for (const view of [work, report]) {
           expect(view.current_results).toEqual([
             expect.objectContaining({ check_id: checkId, status: 'NOT_RUN', attempts: [] }),
+            expect.objectContaining({ check_id: 'ai-antipattern/empty-catch', status: 'NOT_RUN', attempts: [] }),
           ]);
           if (context === initialContext) {
             expect(view.upstream_results).toBeUndefined();

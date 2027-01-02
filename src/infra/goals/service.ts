@@ -8,6 +8,7 @@ import { TaskRunner } from '../task/runner.js';
 import { getGlobalConfigDir } from '../config/paths.js';
 import { registerProject } from '../config/global/projectRegistry.js';
 import { FileEventStore } from '../daemon/eventStore.js';
+import type { MeasureSaveWrite } from '../daemon/lock.js';
 import { initialQuestionRoute } from './question-routing.js';
 import { TrackingIssueSchema } from './registration-issue-schema.js';
 import { isDeepStrictEqual } from 'node:util';
@@ -23,12 +24,13 @@ const reservedGoalInputSchema = z.union([
   }),
 ]);
 
-export async function createGoal(input: GoalCreateInput, signal?: AbortSignal): Promise<Goal> {
+export async function createGoal(input: GoalCreateInput, signal?: AbortSignal, measureWrite?: MeasureSaveWrite): Promise<Goal> {
   signal?.throwIfAborted();
-  return createRegisteredGoal(GoalCreateInputSchema.parse(input), signal);
+  return createRegisteredGoal(GoalCreateInputSchema.parse(input), signal, measureWrite);
 }
 
-async function createRegisteredGoal(input: z.output<typeof reservedGoalInputSchema>, signal: AbortSignal | undefined): Promise<Goal> {
+async function createRegisteredGoal(input: z.output<typeof reservedGoalInputSchema>, signal: AbortSignal | undefined,
+  measureWrite?: MeasureSaveWrite): Promise<Goal> {
   signal?.throwIfAborted();
   const store = new GoalStore(input.cwd);
   store.assertAbsent(input.id);
@@ -40,6 +42,7 @@ async function createRegisteredGoal(input: z.output<typeof reservedGoalInputSche
     ...(input.creationOrigin === 'director' ? { directorProposal: input.directorProposal } : {}),
     creationOrigin: input.creationOrigin, questionRoute: initialQuestionRoute(input.creationOrigin),
     id: input.id, createdAt: new Date().toISOString(), objective: input.objective, outOfScope: input.outOfScope,
+    ...(input.compatibility === undefined ? {} : { compatibility: input.compatibility }),
     acceptanceCriteria: input.acceptanceCriteria, constraints: input.constraints,
     ...(input.title === undefined ? {} : { title: input.title }),
     ...(input.specifications === undefined ? {} : { specifications: input.specifications }),
@@ -48,12 +51,12 @@ async function createRegisteredGoal(input: z.output<typeof reservedGoalInputSche
     acceptanceCriteriaVersion: 1, ...branches,
   });
   createGoalBranch(input.cwd, goal.branch, commit);
-  try { await store.create(goal); }
+  try { await store.create(goal, measureWrite); }
   catch (error) {
     removeGoalBranch(input.cwd, goal.branch, commit);
     throw error;
   }
-  saveManagerEvent(input.cwd, { kind: 'registered', goalId: goal.id });
+  saveManagerEvent(input.cwd, { kind: 'registered', goalId: goal.id }, measureWrite);
   return goal;
 }
 
@@ -72,7 +75,8 @@ export async function hasGoalRegistrationArtifacts(cwd: string, id: string): Pro
   return hasGoalRegistrationBranch(cwd, id, undefined);
 }
 
-export async function registerReservedGoal(request: z.input<typeof reservedGoalInputSchema>, signal?: AbortSignal): Promise<Goal> {
+export async function registerReservedGoal(request: z.input<typeof reservedGoalInputSchema>, signal?: AbortSignal,
+  measureWrite?: MeasureSaveWrite): Promise<Goal> {
   signal?.throwIfAborted();
   const input = reservedGoalInputSchema.parse(request);
   const existing = new GoalStore(input.cwd).find(input.id);
@@ -83,6 +87,7 @@ export async function registerReservedGoal(request: z.input<typeof reservedGoalI
       || JSON.stringify(existing.outOfScope) !== JSON.stringify(input.outOfScope)
       || JSON.stringify(existing.acceptanceCriteria) !== JSON.stringify(input.acceptanceCriteria)
       || JSON.stringify(existing.specifications) !== JSON.stringify(input.specifications)
+      || existing.compatibility !== input.compatibility
       || JSON.stringify(existing.constraints) !== JSON.stringify(input.constraints)
       || (input.startBranch !== undefined && existing.startBranch !== input.startBranch)
       || (input.integrationBranch !== undefined && existing.integrationBranch !== input.integrationBranch)) {
@@ -100,5 +105,5 @@ export async function registerReservedGoal(request: z.input<typeof reservedGoalI
   if (await hasGoalRegistrationBranch(input.cwd, input.id, signal)) {
     throw new GoalRegistrationRecoveryError('A branch for this reservation requires explicit reconciliation');
   }
-  return createRegisteredGoal(input, signal);
+  return createRegisteredGoal(input, signal, measureWrite);
 }

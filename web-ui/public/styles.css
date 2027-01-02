@@ -3114,3 +3114,25 @@ kbd {
     animation: none;
   }
 }
+
+.summary-media canvas {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+.summary-media canvas[hidden] {
+  display: none;
+}
+
+.chat-voice-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+#chat-voice-button[aria-pressed="true"] {
+  color: var(--accent);
+  border-color: currentColor;
+}

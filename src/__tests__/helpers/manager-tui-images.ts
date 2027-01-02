@@ -9,7 +9,7 @@ import { readClipboardImage } from '../../features/interactive/clipboardImage.js
 import { MAX_INLINE_IMAGE_BYTES } from '../../features/interactive/inlineImagePaste.js';
 import { getLabel } from '../../shared/i18n/index.js';
 import { deferred } from './daemon-turn.js';
-import { ManagerClientDouble, ENTER, promptFrame, waitFor } from './manager-tui-fixtures.js';
+import { ManagerClientDouble, ENTER, ESC, promptFrame, showProposal, waitFor } from './manager-tui-fixtures.js';
 
 const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const imageId = '11111111-1111-4111-8111-111111111111';
@@ -123,6 +123,30 @@ it('routes deferred Ctrl+T then Enter to the epic screen before a rerender', asy
   } finally {
     preparation.resolve({ id: imageId, placeholder: '[Image #1]', path: '/private/manager-images/image-1.png' });
   }
+});
+
+it('clears the Ctrl+P selection before a deferred /verify following Escape', async () => {
+  const context = mountImages();
+  const clipboard = deferred<Awaited<ReturnType<typeof readClipboardImage>>>();
+  vi.mocked(readClipboardImage).mockReturnValueOnce(clipboard.promise);
+  const confirmation = getLabel('manager.summary.confirmation', 'en');
+  await showProposal(context);
+  context.app.stdin.write(ESC);
+  await waitFor(() => expect(context.app.lastFrame()).not.toContain(confirmation));
+  context.app.stdin.write('\x10');
+  await waitFor(() => expect(context.app.lastFrame()).toContain(confirmation));
+
+  try {
+    context.app.stdin.write('\x16');
+    await waitFor(() => expect(readClipboardImage).toHaveBeenCalledOnce());
+    context.app.stdin.write(ESC);
+    context.app.stdin.write('\x1b[200~/verify\x1b[201~');
+    context.app.stdin.write(ENTER);
+    expect(context.client.commands()).toEqual([]);
+    clipboard.reject(new Error('No image on the clipboard'));
+
+    await waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'message', text: '/verify' }]));
+  } finally { clipboard.reject(new Error('No image on the clipboard')); }
 });
 
 it('keeps a prepared image draft on the same mounted screen across disconnect and reconnect', async () => {

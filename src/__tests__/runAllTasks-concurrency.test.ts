@@ -200,6 +200,7 @@ vi.mock('../shared/utils/index.js', async (importOriginal) => ({
     trace: vi.fn(),
     info: vi.fn(),
     debug: vi.fn(),
+    warn: vi.fn(),
     error: vi.fn(),
   }),
   getErrorMessage: vi.fn((e) => e.message),

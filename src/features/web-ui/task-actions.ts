@@ -27,7 +27,9 @@ import {
 } from '../tasks/list/taskActions.js';
 import { collectTaskWorktreeSummary } from '../tasks/list/taskWorktreeSummary.js';
 import { buildTaskPullRequestBody } from '../tasks/list/taskPullRequestActions.js';
-import { summarizeRunReports, type RunReportSummary } from '../tasks/list/runReportSummary.js';
+import { summarizeRunReports } from '../../core/workflow/run/run-report-summary.js';
+import { buildRunPathsFromRunsDirectory } from '../../core/workflow/run/run-paths.js';
+import { savePublishedPrSummary } from '../../infra/pr-summary/service.js';
 import { readRunDetail } from './run-store.js';
 import type { TaskListItem } from '../../infra/task/types.js';
 import { assertValidLocalBranchName } from '../../shared/utils/gitBranchValidation.js';
@@ -469,15 +471,14 @@ function pullRequestTitle(task: CentralTaskRecord): string {
   return firstLine.length > 100 ? `${firstLine.slice(0, 97)}...` : firstLine;
 }
 
-async function readCentralReportSummary(
+async function readCentralTaskRun(
   repository: CentralTaskRepository,
   task: CentralTaskRecord,
-): Promise<RunReportSummary | null> {
+) {
   const runId = task.runId;
   if (runId === undefined) return null;
   try {
-    const detail = await readRunDetail(repository.paths, runId);
-    return summarizeRunReports(detail.reports);
+    return await readRunDetail(repository.paths, runId);
   } catch (error) {
     if (isMissing(error)) return null;
     throw error;
@@ -502,10 +503,10 @@ async function createPullRequest(
   }
   const base = baseBranch(projectDirectory, task);
   const summary = collectTaskWorktreeSummary(worktreePath, base, branch);
-  const reportSummary = await readCentralReportSummary(repository, task);
+  const detail = await readCentralTaskRun(repository, task);
   const body = buildTaskPullRequestBody({
     taskKind: projectCentralTaskStatus(task),
-    reportSummary,
+    reportSummary: detail === null ? null : summarizeRunReports(detail.reports),
     worktreeSummary: summary.text,
   });
   await stageAndCommit(worktreePath, `takt: ${pullRequestTitle(task)}`, resolveAutoCommitOptions(projectDirectory));
@@ -523,6 +524,11 @@ async function createPullRequest(
     throw new CentralTaskActionError('Pull request creation returned no URL', 502);
   }
   await repository.setPullRequestUrl(task.taskId, prUrl);
+  const run = detail === null ? undefined : buildRunPathsFromRunsDirectory(repository.paths.runsDirectory, detail.meta.runSlug);
+  await savePublishedPrSummary({
+    cwd: projectDirectory, executionDirectory: worktreePath, url: prUrl, headBranch: branch, baseBranch: base,
+    run: { task: task.task, runDirectory: run?.runRootAbs, reportDirectory: run?.reportsAbs },
+  });
   return prUrl;
 }
 
@@ -854,7 +860,8 @@ export async function executeCentralTaskAction(
         task,
       );
       const target = asTaskListItem(task, repository);
-      if (!await syncBranchWithRoot(options.projectDirectory, target)) throw new CentralTaskActionError('Sync failed', 409);
+      const result = await syncBranchWithRoot(options.projectDirectory, target);
+      if (!result.success) throw new CentralTaskActionError(result.reason, 409);
       return { action, taskId: task.taskId, status: 'completed', taskStatus: projectCentralTaskStatus(task) };
     }
     case 'pull': {

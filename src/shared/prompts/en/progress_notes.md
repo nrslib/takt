@@ -1,5 +1,7 @@
 ## Progress notes
 
+When TAKT retries a failed attempt in a new session, it supplies previous attempt information separately from agent-authored notes: the failure reason, observed tool names and event counts, and whether notes are available. Tool observations do not prove completion. If notes are absent, the record may be incomplete; check the current state before continuing and do not repeat completed work or side effects.
+
 TAKT can record your ordinary visible text as progress notes, so your progress carries across context compaction and new sessions. It records them only when the instructions name a progress notes location. When no location is named, nothing is recorded: do not write progress notes; do the work and give the requested answer. TAKT saves the notes itself, so they need no tool, file edit, command or special format; do not write files or run commands just to save progress notes. Use normal visible text, not private reasoning, for notes.
 
 Progress notes do not relax any other obligation or restriction. When the instructions require another way of recording (a recording tool, a report or a file), record there as instructed; progress notes do not replace it. When the phase or the instructions forbid or limit tool use or file reads, follow that limit.

@@ -112,7 +112,7 @@ export const updateGoalBranchesInputSchema = goalWriteInputSchema.extend({
 });
 export type UpdateGoalBranchesInput = z.infer<typeof updateGoalBranchesInputSchema>;
 export const getGoalInputSchema = goalWriteInputSchema.extend({
-  path: z.string().max(512).regex(/^(createdAt|title|objective|outOfScope|acceptanceCriteria|specifications|constraints|completion|pullRequest|questions|workLog|notifications|definitionHistory)(\.(\d+|gherkin|quint|alloy|body|summary|humanChecks|number|url|error|goalSha|targetSha|mode|recordedAt|id|recommendation|answer|text|options|instructions|reason|changeSummary|files|path|worktrees|previous|agreement|previousVersion|version|approvedAt|objective|outOfScope|acceptanceCriteria|constraints|specifications|completion))*$/).optional()
+  path: z.string().max(512).regex(/^(createdAt|title|objective|outOfScope|acceptanceCriteria|specifications|compatibility|constraints|completion|pullRequest|questions|workLog|notifications|definitionHistory)(\.(\d+|gherkin|quint|alloy|body|summary|humanChecks|number|url|error|goalSha|targetSha|mode|recordedAt|id|recommendation|answer|text|options|instructions|reason|changeSummary|files|path|worktrees|previous|agreement|previousVersion|version|approvedAt|objective|outOfScope|acceptanceCriteria|compatibility|constraints|specifications|completion))*$/).optional()
     .describe('Saved field path, for example workLog.0.summary or completion.summary. Array indices refer to saved order.'),
   recordId: z.uuid().optional().describe('Select a saved record by ID when path selects questions, workLog or notifications.'),
   limit: goalReadLimitSchema, offset: readOffsetSchema, ...textReadShape,
@@ -153,7 +153,10 @@ export type AnswerGoalQuestionInput = z.input<typeof answerGoalQuestionInputSche
 const goalProposalIdentityInputSchema = z.object({
   cwd: absolutePathSchema.describe('Absolute project path within the MCP scope. The current manager conversation holds its pending goal proposal.'),
 }).strict();
-export const listGoalProposalsInputSchema = goalProposalIdentityInputSchema;
+export const listGoalProposalsInputSchema = goalProposalIdentityInputSchema.extend({
+  limit: goalReadLimitSchema.describe('Maximum proposals to return, from 1 to 50.'),
+  offset: readOffsetSchema.describe('Proposal index at which to continue listing. Use nextOffset from the previous response unless a proposal was approved or rejected, then restart at 0.'),
+});
 const goalProposalRevisionSchema = z.number().int().safe().positive()
   .describe('Revision of the pending goal proposal returned by takt_list_goal_proposals.');
 const goalProposalOwnerSchema = {
@@ -161,7 +164,8 @@ const goalProposalOwnerSchema = {
 };
 export const getGoalProposalInputSchema = goalProposalIdentityInputSchema.extend({
   ...goalProposalOwnerSchema,
-  path: z.string().max(128).regex(/^summary\.(title|objective|startBranch|integrationBranch|(outOfScope|acceptanceCriteria|constraints)(\.\d+)?|specifications\.(gherkin|quint|alloy))$/).optional()
+  revision: goalProposalRevisionSchema.optional(),
+  path: z.string().max(128).regex(/^summary\.(title|objective|compatibility|startBranch|integrationBranch|(outOfScope|acceptanceCriteria|constraints)(\.\d+)?|specifications\.(gherkin|quint|alloy))$/).optional()
     .describe('Proposal field path from the fields list of takt_list_goal_proposals, for example summary.objective or summary.acceptanceCriteria.0. Array indices refer to saved order.'),
   limit: goalReadLimitSchema, offset: readOffsetSchema, ...textReadShape,
 });
@@ -174,7 +178,7 @@ export const rejectGoalProposalInputSchema = goalProposalIdentityInputSchema.ext
   ...goalProposalOwnerSchema,
 });
 export const createGoalProposalInputSchema = goalProposalIdentityInputSchema.extend({
-  summary: GoalSummaryInputSchema.describe('Contents of the goal proposal to create, in the same shape as the summary a manager presents for registration: objective, outOfScope, acceptanceCriteria (at least one), constraints, optional specifications (gherkin, quint, alloy), and optional startBranch and integrationBranch.'),
+  summary: GoalSummaryInputSchema.describe('Contents of the goal proposal to create, in the same shape as the summary a manager presents for registration: objective, outOfScope, acceptanceCriteria (at least one), constraints, optional compatibility (the agreed scope to keep or drop, or not applicable), specifications (gherkin, quint, alloy), and optional startBranch and integrationBranch.'),
 });
 export type ListGoalProposalsInput = z.infer<typeof listGoalProposalsInputSchema>;
 export type GetGoalProposalInput = z.infer<typeof getGoalProposalInputSchema>;

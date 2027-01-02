@@ -7,27 +7,25 @@ import { compareInquiries } from '../../infra/goals/inquiry-order.js';
 import type { WatchTask } from '../../infra/task/taskStateReader.js';
 import type { ConversationClientSnapshot } from '../manager/conversationIpcClient.js';
 import { CLEAR_COMMAND } from '../manager/conversationCommands.js';
-import type { OperationResult } from '../manager/conversationPort.js';
+import { CONVERSATION_PAGE_SIZE } from '../../shared/conversations/history.js';
+import { transcriptResultText } from '../manager/conversationTranscript.js';
 import { formatGoalRevision } from '../manager/summaryDisplay.js';
-import { formatUnconfirmedIssue } from '../manager/registrationIssueOutcome.js';
-import { getLabel } from '../../shared/i18n/index.js';
 import { parseGitHubPullRequestTarget } from '../../infra/github/pull-request-target.js';
 import { goalDeletionVersion } from '../director/deleteGoal.js';
-import { isPreparedGoalPrNotice } from '../daemon/preparedGoalPrNotice.js';
+import { hasPreparedGoalPrNoticeHeading, isPreparedGoalPrNotice, recentPreparedGoalPrNotices } from '../daemon/preparedGoalPrNotice.js';
 import { isPendingHumanQuestion } from '../manager/inquiryAnswer.js';
 import { snapshotItemKey, type SnapshotDisplayItem } from '../manager/snapshotChanges.js';
 import { deriveGoalTitle } from '../../shared/utils/goal-title.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitive-text.js';
 import { displayedConversationMessage, GOAL_DISCUSSION, messageWithAttachment, type MessageAttachment } from '../../shared/conversations/message-attachment.js';
 import { stripAnsi } from '../../shared/utils/text.js';
-import type { DirectorReport } from './director-report-history.js';
+import type { DirectorReport } from '../director/notificationDisplay.js';
 import type { AgentLog, AgentLogEvent, BoardActivity, BoardProposal, ConversationPage, DisplaySpecifications, Goal, GoalAttention, HistoryCursor, HistoryEntry, Inventory, PreparedNotice, Proposal, SavedGoalDetails } from './director-api.js';
 
-export const HISTORY_PAGE_SIZE = 10;
 export type DirectorGoal = Extract<SnapshotDisplayItem, { kind: 'director_goal' }>;
 export type DirectorInquiry = Extract<SnapshotDisplayItem, { kind: 'inquiry' }>;
-type BoardGoalState = Pick<Goal, 'lane' | 'attentionReasons'>;
-export type BoardGoalObservation = BoardGoalState & Pick<Goal, 'preparedPrNumber' | 'title' | 'executionStatus' | 'objective' | 'deletionVersion' | 'acceptanceCriteriaVersion'> & { activity?: BoardActivity; inquiries: readonly DirectorInquiry[] };
+type BoardGoalState = Pick<Goal, 'lane' | 'attentionReasons' | 'preparedPrNumber'>;
+export type BoardGoalObservation = BoardGoalState & Pick<Goal, 'title' | 'executionStatus' | 'objective' | 'deletionVersion' | 'acceptanceCriteriaVersion'> & { activity?: BoardActivity; inquiries: readonly DirectorInquiry[] };
 
 export function dashboardId(key: string): string {
   return createHash('sha256').update(key).digest('hex');
@@ -63,19 +61,22 @@ function inquirySource(target: DirectorInquiry['inquiry']['target'], managers: D
   return sanitizeSensitiveText(stripAnsi(labels.join(' · ')));
 }
 
-export function goalBoardState(item: DirectorGoal, inquiries: readonly DirectorInquiry[], tasks?: readonly WatchTask[]): BoardGoalState {
+export function goalBoardState(item: DirectorGoal, inquiries: readonly DirectorInquiry[],
+  preparedPrNumber: number | undefined, tasks?: readonly WatchTask[]): BoardGoalState {
   const { goal } = item;
   if (isGoalFinished(goal)) return { lane: 'done' };
-  const lane = (tasks === undefined ? goal.awaitingHumanMerge : isGoalAwaitingHumanMerge(goal, tasks)) ? 'merge' : 'work';
+  const ready = preparedPrNumber !== undefined && goal.executionStatus === 'active'
+    && (tasks === undefined ? goal.awaitingHumanMerge : isGoalAwaitingHumanMerge(goal, tasks));
   const attentionReasons: GoalAttention[] = [];
   if (inquiries.some(({ inquiry }) => sameGoal(inquiry.target, goal))) attentionReasons.push('answer');
   if (goal.executionStatus === 'paused') attentionReasons.push('paused');
   if (tasks === undefined ? item.needsAttention === true : hasFailedGoalWork(goal, tasks)) attentionReasons.push('failed');
-  return attentionReasons.length === 0 ? { lane } : { lane, attentionReasons };
+  const state: BoardGoalState = ready ? { lane: 'merge', preparedPrNumber } : { lane: 'work' };
+  return attentionReasons.length === 0 ? state : { ...state, attentionReasons };
 }
 
-function displayTitle(title: string | undefined): string | undefined {
-  return title === undefined ? undefined : sanitizeSensitiveText(stripAnsi(title));
+function displayOptionalText(text: string | undefined): string | undefined {
+  return text === undefined ? undefined : sanitizeSensitiveText(stripAnsi(text));
 }
 
 type SavedProposal = NonNullable<ConversationClientSnapshot['state']>['proposals'][number];
@@ -108,7 +109,7 @@ function displayGoalReference(reference: SavedGoalDetails['pullRequest']): Saved
 export function proposalHeader({ proposalId, repositoryDirectory, summary }: SavedProposal): Pick<Proposal, 'proposalId' | 'title' | 'repository'> {
   return {
     proposalId, repository: sanitizeSensitiveText(stripAnsi(basename(repositoryDirectory))),
-    title: displayTitle(summary.title) ?? deriveGoalTitle(sanitizeSensitiveText(stripAnsi(summary.objective))),
+    title: displayOptionalText(summary.title) ?? deriveGoalTitle(sanitizeSensitiveText(stripAnsi(summary.objective))),
   };
 }
 
@@ -175,10 +176,11 @@ export function displayInventory(inventory: DirectorInventory,
     })),
     goals: goals.map((item) => {
       const observed = board?.get(item);
-      const { lane, attentionReasons } = observed ?? goalBoardState(item, inquiries);
+      const { lane, attentionReasons, preparedPrNumber } = observed ?? goalBoardState(item, inquiries,
+        board === undefined && !incomplete ? item.preparedPr?.number : undefined);
       const unavailable = board !== undefined && observed === undefined && item.goal.executionStatus === 'active' && lane !== 'done';
       const deletionVersion = observed === undefined
-        ? (isGoalFinished(item.goal) ? goalDeletionVersion(item.managerId, item.goal.repositoryDirectory, item.goal) : undefined)
+        ? goalDeletionVersion(item.managerId, item.goal.repositoryDirectory, item.goal)
         : observed.deletionVersion;
       return {
         id: dashboardId(snapshotItemKey(item)),
@@ -186,13 +188,13 @@ export function displayInventory(inventory: DirectorInventory,
         managerId: item.managerId,
         repository: basename(item.goal.repositoryDirectory),
         repositoryId: dashboardId(item.goal.repositoryDirectory),
-        title: displayTitle(observed === undefined ? item.goal.title : observed.title),
+        title: displayOptionalText(observed === undefined ? item.goal.title : observed.title),
         objective: observed?.objective ?? item.goal.objective,
         acceptanceCriteriaVersion: observed?.acceptanceCriteriaVersion ?? item.goal.acceptanceCriteriaVersion,
         lane, attentionReasons,
         executionStatus: observed?.executionStatus ?? item.goal.executionStatus,
         ...(!incomplete && deletionVersion !== undefined ? { deletionVersion } : {}),
-        preparedPrNumber: observed === undefined ? item.preparedPr?.number : observed.preparedPrNumber,
+        preparedPrNumber,
         activity: unavailable ? { status: 'unavailable' as const } : observed?.activity,
       };
     }),
@@ -218,19 +220,6 @@ export function displayInventory(inventory: DirectorInventory,
       };
     }),
   };
-}
-
-export function registrationIssueMessage(result: Extract<OperationResult, { kind: 'goal_registered' }>): string | undefined {
-  if (result.goal.trackingIssue !== undefined) {
-    return getLabel('manager.trackingIssue', 'ja', { url: result.goal.trackingIssue.url });
-  }
-  return result.skippedTrackingIssue === undefined ? undefined : formatUnconfirmedIssue(result.skippedTrackingIssue, 'ja');
-}
-
-function resultText(item: Extract<SnapshotDisplayItem, { kind: 'turn_result' }>): string {
-  if (item.result.kind !== 'goal_registered') return item.result.message;
-  const message = registrationIssueMessage(item.result);
-  return message === undefined ? item.result.goal.objective : `${item.result.goal.objective}\n\n${message}`;
 }
 
 const AGENT_LOG_LIMIT = 100;
@@ -265,8 +254,12 @@ export function conversationLog(snapshot: ConversationClientSnapshot): AgentLog 
       continue;
     }
     if (activities.length === AGENT_LOG_LIMIT) continue;
-    if (item.kind === 'user_message') addMessage('あなた', displayedConversationMessage(item.message).text);
-    else if (item.kind === 'turn_result') addMessage(item.result.kind === 'reply' ? '応答' : '処理結果', resultText(item));
+    if (item.kind === 'user_message') {
+      if (item.goalProposalRequest === undefined) addMessage('あなた', displayedConversationMessage(item.message).text);
+      else activities.push({ type: '操作',
+        message: [item.goalProposalRequest.comment, ...(item.proposalImages ?? [])].filter(Boolean).join(' '),
+        goalProposalMode: item.goalProposalRequest.mode });
+    } else if (item.kind === 'turn_result') addMessage(item.result.kind === 'reply' ? '応答' : '処理結果', transcriptResultText(item.result));
     else if (item.kind === 'tool_history') {
       const entries = item.history.history.entries;
       for (let toolIndex = entries.length - 1; toolIndex >= 0 && activities.length < AGENT_LOG_LIMIT; toolIndex--) {
@@ -286,33 +279,17 @@ export function conversationLog(snapshot: ConversationClientSnapshot): AgentLog 
   };
 }
 
-const PREPARED_NOTICE_LIMIT = 5;
-
-function hasPreparedNoticeHeading(message: string): boolean {
-  const heading = stripAnsi(message.split('\n', 1)[0] ?? '');
-  // An escape sequence can cross the first newline.
-  const normalized = heading.includes('\u001b') ? stripAnsi(message).split('\n', 1)[0] ?? '' : heading;
-  return normalized.trim() !== '';
-}
-
 export function preparedNotices(snapshot: ConversationClientSnapshot): PreparedNotice[] {
-  const seen = new Set<string>();
-  const recent: Array<{ id: string; recordedAt: string; timestamp: number; message: string }> = [];
-  for (let index = snapshot.items.length - 1; index >= 0; index--) {
-    const item = snapshot.items[index];
-    if (item?.kind !== 'display_event' || item.directorNotificationRecordedAt === undefined) continue;
-    const { id, message } = item.event;
-    if (!isPreparedGoalPrNotice(id) || seen.has(id) || !hasPreparedNoticeHeading(message)) continue;
-    seen.add(id);
-    const recordedAt = item.directorNotificationRecordedAt;
-    const timestamp = Date.parse(recordedAt);
-    const position = recent.findIndex((notice) => timestamp > notice.timestamp
-      || timestamp === notice.timestamp && id.localeCompare(notice.id) > 0);
-    if (position >= 0) recent.splice(position, 0, { id, recordedAt, timestamp, message });
-    else if (recent.length < PREPARED_NOTICE_LIMIT) recent.push({ id, recordedAt, timestamp, message });
-    if (recent.length > PREPARED_NOTICE_LIMIT) recent.pop();
+  function* notices() {
+    for (let index = snapshot.items.length - 1; index >= 0; index--) {
+      const item = snapshot.items[index];
+      if (item?.kind === 'display_event' && item.directorNotificationRecordedAt !== undefined
+        && isPreparedGoalPrNotice(item.event.id) && hasPreparedGoalPrNoticeHeading(item.event.message)) {
+        yield { ...item.event, recordedAt: item.directorNotificationRecordedAt };
+      }
+    }
   }
-  return recent.map(preparedNoticeDisplay);
+  return recentPreparedGoalPrNotices(notices()).map(preparedNoticeDisplay);
 }
 
 export function preparedNoticeDisplay({ id, recordedAt, message }: { id: string; recordedAt: string; message: string }): PreparedNotice {
@@ -346,31 +323,32 @@ function historyMessage(message: string, goals: readonly DirectorGoal[]): Pick<H
 export function interruptibleResponse(snapshot: ConversationClientSnapshot) {
   const state = snapshot.state;
   const running = state?.running;
-  if (snapshot.readStatus !== 'complete' || running?.generation === undefined
-    || !snapshot.items.some((item) => item.kind === 'user_message' && item.operationId === running.operationId)) return undefined;
+  if (snapshot.readStatus !== 'complete' || running?.generation === undefined) return undefined;
+  const web = snapshot.items.find((item) => item.kind === 'web_history');
+  if (web === undefined ? !snapshot.items.some((item) => item.kind === 'user_message' && item.operationId === running.operationId)
+    : web.interruptibleOperationId !== running.operationId) return undefined;
   return { operationId: running.operationId, generation: running.generation };
 }
 
 export function conversationPage(snapshot: ConversationClientSnapshot, before: HistoryCursor | undefined,
   goals: readonly DirectorGoal[], notices: readonly PreparedNotice[] | undefined,
   directorReports?: ReadonlyMap<string, DirectorReport>): ConversationPage {
-  const clearRequests = new Map<string, number>();
-  for (const item of snapshot.items) {
-    if (item.kind === 'user_message' && item.message.trim() === CLEAR_COMMAND) clearRequests.set(item.operationId, item.acceptedSequence);
-  }
-  let clearedThrough: number | undefined;
-  for (const item of snapshot.items) {
-    if (item.kind === 'turn_result' && item.result.kind === 'notice'
-      && clearRequests.get(item.operationId) === item.acceptedSequence
-      && (clearedThrough === undefined || item.acceptedSequence > clearedThrough)) clearedThrough = item.acceptedSequence;
-  }
+  const webPage = snapshot.items.find((item) => item.kind === 'web_history')?.page;
+  const clearedThrough = webPage === undefined ? legacyClearBoundary(snapshot.items) : webPage.clearedThrough;
   const entries = snapshot.items.flatMap((item): HistoryEntry[] => {
     if (item.kind === 'user_message') {
+      if (item.goalProposalRequest !== undefined) {
+        const { mode, comment } = item.goalProposalRequest;
+        const { proposalImages } = item;
+        return [{ id: item.operationId, sequence: item.acceptedSequence, role: 'user', text: '',
+          goalProposalRequest: { mode, ...(comment === undefined ? {} : { comment: sanitizeSensitiveText(comment) }) },
+          ...(proposalImages === undefined ? {} : { proposalImages }) }];
+      }
       return [{ id: item.operationId, sequence: item.acceptedSequence, role: 'user', text: item.message }];
     }
     if (item.kind !== 'turn_result') return [];
-    const report = directorReports?.get(item.operationId);
-    let text = resultText(item);
+    const report = item.directorReport ?? directorReports?.get(item.operationId);
+    let text = transcriptResultText(item.result);
     if (report !== undefined) {
       const result = stripAnsi(text).trim();
       text = [report.context, report.body, result === report.body ? '' : result].filter(Boolean).join('\n\n');
@@ -382,16 +360,17 @@ export function conversationPage(snapshot: ConversationClientSnapshot, before: H
     && (before === undefined || item.sequence < before.sequence
       || item.sequence === before.sequence && before.reply && item.role === 'user'))
     .sort((a, b) => a.sequence - b.sequence || Number(a.role === 'assistant') - Number(b.role === 'assistant'));
-  const messages = entries.slice(-HISTORY_PAGE_SIZE).map((entry): HistoryEntry =>
-    entry.role === 'user' ? { ...entry, ...historyMessage(entry.text, goals) }
+  const messages = entries.slice(-CONVERSATION_PAGE_SIZE).map((entry): HistoryEntry =>
+    entry.goalProposalRequest !== undefined ? entry : entry.role === 'user' ? { ...entry, ...historyMessage(entry.text, goals) }
       : { ...entry, text: sanitizeSensitiveText(entry.text) });
   const oldest = messages[0];
-  const next = entries.length > HISTORY_PAGE_SIZE && oldest !== undefined
+  const next = (webPage?.hasOlder ?? entries.length > CONVERSATION_PAGE_SIZE) && oldest !== undefined
     ? { sequence: oldest.sequence, reply: oldest.role === 'assistant' } : null;
   return {
     messages,
     next,
     ...(clearedThrough === undefined ? {} : { clearedThrough }),
+    ...(webPage === undefined || webPage.status === 'ready' ? {} : { historyStatus: webPage.status }),
     ...(notices === undefined ? {} : { preparedNotices: notices }),
     running: snapshot.state?.running != null,
     queuedMessages: snapshot.state?.queuedMessageCount ?? 0,
@@ -404,6 +383,7 @@ export function conversationPage(snapshot: ConversationClientSnapshot, before: H
       return {
         ...proposalHeader(proposal), revision: proposal.revision,
         objective: proposal.summary.objective, acceptanceCriteria: proposal.summary.acceptanceCriteria,
+        compatibility: displayOptionalText(proposal.summary.compatibility),
         constraints: proposal.summary.constraints, outOfScope: proposal.summary.outOfScope,
         ...(specifications === undefined ? {} : { specifications }),
         ...(proposal.goalRevision === undefined ? {} : { goalRevisionDetails: sanitizeSensitiveText(formatGoalRevision(proposal, 'ja')) }),
@@ -411,4 +391,18 @@ export function conversationPage(snapshot: ConversationClientSnapshot, before: H
       };
     }) ?? [],
   };
+}
+
+function legacyClearBoundary(items: readonly SnapshotDisplayItem[]): number | undefined {
+  const clearRequests = new Map<string, number>();
+  for (const item of items) {
+    if (item.kind === 'user_message' && item.message.trim() === CLEAR_COMMAND) clearRequests.set(item.operationId, item.acceptedSequence);
+  }
+  let clearedThrough: number | undefined;
+  for (const item of items) {
+    if (item.kind === 'turn_result' && item.result.kind === 'notice'
+      && clearRequests.get(item.operationId) === item.acceptedSequence
+      && (clearedThrough === undefined || item.acceptedSequence > clearedThrough)) clearedThrough = item.acceptedSequence;
+  }
+  return clearedThrough;
 }

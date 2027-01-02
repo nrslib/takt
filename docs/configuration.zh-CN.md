@@ -97,14 +97,7 @@ assistant:
 #   claude-sdk:
 #     default_permission_mode: edit
 
-# API key 配置（可选）
-# 可由 TAKT_ANTHROPIC_API_KEY / TAKT_OPENAI_API_KEY / TAKT_OPENCODE_API_KEY / TAKT_CURSOR_API_KEY / TAKT_COPILOT_GITHUB_TOKEN / TAKT_KIRO_API_KEY 覆盖。DeepSeek Harness 使用官方 credential store（$DSH_HOME/.credentials.yaml，默认 ~/.dsh/.credentials.yaml）或 DEEPSEEK_API_KEY，可选 DEEPSEEK_BASE_URL，而不是 YAML API key 字段。
-# anthropic_api_key: sk-ant-...  # Claude（Anthropic）
-# openai_api_key: sk-...         # Codex（OpenAI）
-# opencode_api_key: ...          # OpenCode
-# cursor_api_key: ...            # Cursor Agent（可选；也支持登录 session）
-# copilot_github_token: ...      # Copilot（GitHub token）
-# kiro_api_key: ...              # Kiro CLI
+# 请将 TAKT 凭据存放在项目的 `.takt/credentials.yaml` 或全局的 `~/.takt/credentials.yaml`。可以使用 `.takt/credentials.sample.yaml` 作为模板。请勿将填入实际值的凭据文件提交到 Git。
 
 # CLI 路径覆盖（可选）
 # 覆盖 provider CLI 二进制文件（必须是可执行文件的绝对路径）
@@ -314,7 +307,7 @@ daemon:
 
 使用 `port: 0` 时，可在 `~/.takt/daemon-logs/*.json` 的启动 info 记录的 `message` 中查看实际监听端口。设置 `TAKT_CONFIG_DIR` 后，保存位置为 `$TAKT_CONFIG_DIR/daemon-logs/*.json`。请将 `Daemon started (12345), worker port: 49152` 中的 PID 与当前 daemon 的 PID 核对。手动启动（`takt daemon --resident`）和自动启动都会写入此记录。使用监听主机和记录的端口组成 worker URL，例如主机 `127.0.0.1` 和端口 `49152` 对应 `http://127.0.0.1:49152`。连接 localhost 以外的地址必须使用 HTTPS。使用反向代理时，worker 应连接代理的公开 HTTPS URL，由代理转发到 daemon 内部的监听主机和端口；公开端口可能与日志记录的内部端口不同。
 
-认证值仅接受 `${ENV_NAME}` 引用，不接受明文秘密值。引用在 daemon 环境中解析，变量为空、未设置或超过8192字节时，分发失败。不会自动分发未配置的环境变量。
+使用 `${ENV_NAME}` 引用指定 daemon 要分发的字段。TAKT 优先查找 daemon 环境变量，再查找分配项目和全局凭据文件中 `daemon.remote_worker.credentials` 下的对应字段。如果变量为空或未设置，TAKT 会先查找分配到的项目中的凭据文件，再查找 daemon 的全局凭据文件。缺少凭据或凭据超过 8192 字节时，分发失败。仅分发 daemon 配置中指定的字段。
 
 | `providers` 键 | 任务子进程变量 |
 |----------------|----------------|
@@ -584,6 +577,57 @@ provider 优先使用 `vcs_provider`（项目覆盖全局），否则根据 `ori
 大多数配置 key 都可以通过 `TAKT_` 加上大写、下划线连接的 key 路径覆盖：`logging.debug` 变成 `TAKT_LOGGING_DEBUG`，`telemetry.routing_decisions` 变成 `TAKT_TELEMETRY_ROUTING_DECISIONS`。常见例子包括 `TAKT_PROVIDER`、`TAKT_MODEL`、`TAKT_CONCURRENCY`、`TAKT_LOGGING_DEBUG`、`TAKT_TELEMETRY_ROUTING_DECISIONS` 和 `TAKT_OBSERVABILITY_ENABLED`。环境变量优先于对应文件值，并在拥有该 key 的配置层解析。
 
 除了配置 key 覆盖外，`TAKT_NOTIFY_WEBHOOK` 设置 Slack Incoming Webhook URL。设置后，TAKT 会在 pipeline 完成和 `takt run` 任务批次结束时发送 Slack 通知。
+
+## 结果摘要
+
+可在 `~/.takt/config.yaml` 或项目的 `.takt/config.yaml` 中设置 `pr_summary`。如果项目定义了这一配置块，则优先使用项目配置。省略的字段采用以下默认值。
+
+```yaml
+pr_summary:
+  enabled: true
+  publish: text
+```
+
+TAKT 会为创建的 PR 和成功完成且未创建 PR 的 `takt run` 运行生成 HTML 摘要，保存在 `.takt/summaries/` 中。可通过 Web UI 或直接从该目录打开。目标 PR 的摘要也可从目标详情打开。设置 `enabled: false` 可停止生成。
+
+| `publish` | PR 正文 |
+|-----------|---------|
+| `text` | 验收条件的结果和本地摘要的打开方式 |
+| `text_and_diagram` | 文本和 Mermaid 图 |
+| `text_diagram_and_images` | 发布文本和 Mermaid 图。支持附件时，也会发布截取的屏幕截图。 |
+| `none` | 仅保存在本地。下次更新摘要时会删除 PR 正文中已有的 TAKT 摘要。 |
+
+要采集证据，请在原项目的 `.takt/config.yaml` 中配置。`screenshot` 和 `recording` 均为可选项。必须在该项目中设置 `custom_scripts: true` 才能执行指定命令。命令在已验证提交的工作副本或成功运行的本地工作副本中执行。
+
+```yaml
+pr_summary:
+  custom_scripts: true
+  publish: text_diagram_and_images
+  screenshot:
+    command: { executable: sh, args: [scripts/preview-for-summary.sh] }
+    ready_url: http://127.0.0.1:4173/
+    pages:
+      - url: http://127.0.0.1:4173/
+        mask: ["[data-private]"]
+  recording:
+    cli: { executable: node, args: [examples/cli-demo.mjs] }
+    tui: { executable: node, args: [examples/tui-demo.mjs] }
+```
+
+采集 PR 截图时，TAKT 会从已验证的提交创建新的分离 worktree。原工作副本中未纳入 Git 的依赖和构建产物不会被继承。请提交一个负责准备依赖并启动预览的脚本，并在上面的配置中指定它。下例使用 npm 的 `build` 和 `preview` 脚本。
+
+```sh
+set -e
+npm ci
+npm run build
+exec npm run preview
+```
+
+准备依赖和构建所需的时间也计入 20 秒的就绪等待期限。
+
+截图需要 Playwright 和 Chromium。TAKT 使用系统工具 `ps` 和 `lsof` 确认就绪检查和页面的连接来自本次启动的应用。无法确认时会跳过截图并记录原因。TAKT 等待 `ready_url` 响应，遮盖 `mask` 指定的元素后保存 PNG，并停止应用。录制需要 asciinema 3 和能够自动结束的演示命令。下载本地 `.cast` 文件后，可以用 `asciinema play` 播放。工具缺失和采集失败会显示在保存的摘要中。采集命令使用受限环境和临时主目录。
+
+请选择适合读者查看的页面和演示输出。录制文件保存在本地摘要中。图片发布模式将遮盖后的截图共享给目标 PR 或 MR 的读者。GitHub 需要支持 PR 附件的 `gh`。GitLab 私有或内部项目需要启用上传文件的授权检查。
 
 ## Goal PR 推送认证
 
@@ -897,14 +941,16 @@ export TAKT_CURSOR_API_KEY=...
 # GitHub Copilot CLI
 export TAKT_COPILOT_GITHUB_TOKEN=ghp_...
 
-# Kiro CLI（当 TAKT_KIRO_API_KEY 和 kiro_api_key 未设置时，也接受 KIRO_API_KEY）
+# Kiro CLI（优先级见下文）
 export TAKT_KIRO_API_KEY=...
 ```
 
-### 配置文件
+### 凭据文件
+
+请将 TAKT 凭据存放在项目的 `.takt/credentials.yaml` 或全局的 `~/.takt/credentials.yaml`。可以使用 `.takt/credentials.sample.yaml` 作为模板。请勿将填入实际值的凭据文件提交到 Git。
 
 ```yaml
-# ~/.takt/config.yaml
+# ~/.takt/credentials.yaml
 anthropic_api_key: sk-ant-...  # Claude
 openai_api_key: sk-...         # Codex
 opencode_api_key: ...          # OpenCode
@@ -915,7 +961,7 @@ kiro_api_key: ...              # Kiro CLI
 
 ### 优先级
 
-环境变量优先于 `config.yaml`。
+查找顺序为环境变量、项目凭据文件、全局凭据文件。当前版本仍会读取 `config.yaml` 和 `runtime.yaml` 中的旧凭据，并在警告中说明迁移位置。下一个版本会将这些文件中的明文凭据视为错误。
 
 | Provider | 环境变量 | 配置 key |
 |----------|----------|----------|
@@ -926,10 +972,10 @@ kiro_api_key: ...              # Kiro CLI
 | DeepSeek Harness | 官方 store `$DSH_HOME/.credentials.yaml`（默认 `~/.dsh/.credentials.yaml`）或 `DEEPSEEK_API_KEY`（可选 `DEEPSEEK_BASE_URL`） | - |
 | Cursor Agent | `TAKT_CURSOR_API_KEY` | `cursor_api_key` |
 | GitHub Copilot CLI | `TAKT_COPILOT_GITHUB_TOKEN` | `copilot_github_token` |
-| Kiro CLI | `TAKT_KIRO_API_KEY`（`KIRO_API_KEY` fallback） | `kiro_api_key` |
+| Kiro CLI | `TAKT_KIRO_API_KEY`、`KIRO_API_KEY`（见下文） | `kiro_api_key` |
 | Devin CLI | `devin auth login` 凭据存储 | - |
 
-如果将 API key 写入配置文件，请勿将该文件 commit 到 Git；更推荐环境变量，并可将 `~/.takt/config.yaml` 加入全局 `.gitignore`。
+如果任一 `credentials.yaml` 中有 Kiro 密钥，优先顺序为 `TAKT_KIRO_API_KEY`、`KIRO_API_KEY`、项目凭据文件、全局凭据文件。如果两个凭据文件都没有 Kiro 密钥，则按 `TAKT_KIRO_API_KEY`、`config.yaml` 中原有的 `kiro_api_key`、`KIRO_API_KEY` 的顺序查找。TAKT 将选定的密钥作为 `KIRO_API_KEY` 传递给子进程。
 
 ### 安全
 
@@ -1350,6 +1396,18 @@ runtime 与旧版 provider 设置不能混用：
 
 ## `runtime.yaml` 中的 Runtime MCP 配置
 
+在 `runtime.yaml` 的认证字段中保留 `Bearer ${MCP_TOKEN}` 等引用。将值存放在环境变量 `MCP_TOKEN` 或凭据文件的 `mcp.servers.<server>.MCP_TOKEN` 中。`<server>` 对应 `runtime.yaml` 中的服务器名。
+
+OpenCode 的远程 MCP 服务器只要有一个认证请求头从 `credentials.yaml` 解析出值，该服务器的所有请求头都会经过中继。例如，若 `Authorization` 来自认证文件，而 `X-Provider-Key` 来自环境变量，两个请求头都会经过中继。TAKT 保留文件中的值，并通过回环中继将获准的 MCP 请求发送至配置的目标。回环目标也可以使用 HTTP，其他目标必须使用 HTTPS。OpenCode 的启动插件只接收中继所需的授权信息。文件中的值不会进入 OpenCode 的启动配置或工具的 Shell 环境。仅允许 Shell 的调用不会分配中继。中继支持 Streamable HTTP 的 SSE 响应，并禁用重定向和自动 OAuth。
+
+调用至少授权一个中继目标时，才会应用受保护启动的限制。仅通过环境变量进行认证的服务器可以直接连接，即使同一分配中包含未获授权且使用文件凭据的服务器。
+
+此中继支持 OpenCode 2.0.18 和 2.2.5。TAKT 检查 `OPENCODE_CONFIG_DIR` 中的 `opencode.json` 和 `opencode.jsonc` 后，将设置交给 OpenCode。提供商设置和已有的 MCP 定义仍然可用。目录的相对路径以启动 OpenCode 时的工作目录为基准，配置中的相对文件引用以原来的配置目录为基准。`model` 可以是 `provider/model` 格式的字符串，也可以是包含 `providerID` 和 `model` 的对象。TAKT 中显式指定的模型优先。`runtime.yaml` 和配置目录中定义的本地 MCP 服务器接收的 OpenCode 服务器密码和中继启动标记均为空值。
+
+如果配置目录中的 MCP 与已获授权的中继目标同名，则优先使用 `runtime.yaml` 中的定义。中继仅向 `runtime.yaml` 中配置的 HTTP(S) 目标发送来自凭据文件的认证请求头。
+
+如果配置目录中配置了在 OpenCode 进程内运行的插件、工具扩展或外部提供商软件包，TAKT 会拒绝启动。受保护启动时，OpenCode 会跳过项目配置。TAKT 也会在启动中继前拒绝 `OPENCODE_CONFIG`、`OPENCODE_CLI_CONFIG_CONTENT`、OpenCode 全局配置或扩展以及已保存的外部集成。无法检查保存的数据或确认旧版认证迁移完成时，TAKT 也会拒绝启动。中继拒绝显式的 `type: sse`、含用户信息或片段的 URL、无效或重复的请求头，以及 `Content-Length` 和 `Accept` 等保留请求头。
+
 `runtime.yaml` 的顶层 `mcp` 部分定义 MCP server，并将其分配给 agent。它与 `provider` 并列，也可以在没有 `provider` 部分时单独启用。此时 provider/model 仍通过旧版 `config.yaml` 解析，同时向 agent 提供 MCP server。
 
 ### 配置示例
@@ -1470,15 +1528,15 @@ mcp:
 | Provider / 执行方式 | Runtime header 变量引用 |
 |---------------------|-------------------------|
 | Codex，包括仅使用 MCP 的执行（已验证 CLI 0.162.1） | 支持：`Authorization: "Bearer ${env:X}"` 使用 `bearer_token_env_var`；整个 header 值为 `${env:X}` 时使用 `env_http_headers`。 |
-| OpenCode v2（已验证 CLI 2.0.18） | 支持：在 `OPENCODE_CONFIG_CONTENT` 中转换为 `{env:X}`，可包含周围文本。 |
+| OpenCode v2 | 认证请求头仅来自环境变量的服务器在 `OPENCODE_CONFIG_CONTENT` 中使用 `{env:X}` 并直接连接。若已授权的服务器至少有一个认证请求头来自文件，该服务器的所有请求头都经过中继，并应用受保护启动的限制。 |
 | Claude SDK / Headless / Terminal | TAKT 的 inline/file/terminal 执行方式尚未验证，受影响的 server 会被排除。 |
 | Cursor / Copilot / 其他 provider | 尚未验证，受影响的 server 会被排除。 |
 
 Codex 无法表达 `Token ${env:X}` 等其他周围文本，也无法在一个 header 中使用多个引用。TAKT 会显示包含 provider、server 和原因的警告，并在本次执行中排除整个 server。未验证的 provider 也遵循此规则。其他 server 和后续 workflow step 继续执行。TAKT 不会回退到明文；需要立即插值时请显式使用 `${NAME}`。变量未定义时，会在排除警告或 provider 启动前失败，不支持该引用的 provider 也一样。已定义但为空的变量可以使用。`${env:NAME}` 在 URL 或 stdio 字段中没有新增含义；`${NAME}` 插值生成的文本也不会被再次解释为 provider 变量引用。
 
-Codex 通过 `shell_environment_policy.filters` 自动从 AI 工具的 shell 中排除被引用的变量，同时保留通常的 PATH 设置。若引用的是 PATH，不会将其重新复制到 shell 配置中。普通执行和仅使用 MCP 的执行都适用。TAKT 不会为其他 provider 提供相同的 shell 排除控制；OpenCode 的 shell 工具仍可能继承这些变量。
+Codex 通过 `shell_environment_policy.filters` 自动从 AI 工具的 shell 中排除被引用的变量，同时保留通常的 PATH 设置。若引用的是 PATH，不会将其重新复制到 shell 配置中。普通执行和仅使用 MCP 的执行都适用。TAKT 不会为其他 provider 提供相同的 shell 排除控制；OpenCode 的 Shell 工具仍可能继承仅使用环境变量直接连接时引用的变量。
 
-使用 `${NAME}` 时，当前会复制到的启动材料包括：Codex 和 Claude SDK 的 argv，Claude Headless/Terminal、Cursor、Copilot 的临时文件，以及 OpenCode 的 `OPENCODE_CONFIG_CONTENT` JSON。`${env:NAME}` 在上述受支持方式中可避免这些复制，但不会从 provider 自身进程环境中移除值。
+使用 `${NAME}` 时，当前会复制到的启动材料包括：Codex 和 Claude SDK 的 argv，Claude Headless/Terminal、Cursor、Copilot 的临时文件，以及 OpenCode 仅使用环境变量直接连接时的 `OPENCODE_CONFIG_CONTENT` JSON。`${env:NAME}` 在上述受支持方式中可避免这些复制，但不会从 provider 自身进程环境中移除值。
 
 ### Provider 支持的 transport
 
@@ -1756,11 +1814,11 @@ runtime 在运行且支持的配置未改变时，可在同一 session 中执行
 
 为避免 provider 错误正文回显 credential 后被保存或上传到 session 日志，TAKT 会禁用 runtime 的 JSONL session-persistence plugin 和 `dsh_session_log` API 上传。同一 runtime 内的 turn 仍保存在内存中并可继续执行。TAKT 不读取或删除已有的 DeepSeek session 文件。
 
-官方 SDK 的文件操作、搜索、shell、subagent/fork 和 workflow 工具保持启用。与其他本地 coding provider 一样，只应在可信 workspace 中运行；这不保证模型工具无法读取 credential。SDK 的 workspace-write 边界控制写入，而不是 secret 文件读取隔离。认证配置仍只传递 store path/reference，并将 credential binding 与 runtime home 分开。显式要求但不支持的 TAKT 控制仍在启动前拒绝，绝不静默忽略。
+官方 SDK 的文件操作、搜索、shell、subagent/fork 和 workflow 工具保持启用。与其他本地 coding provider 一样，只应在可信 workspace 中运行；这不保证模型工具无法读取 credential。SDK 的 workspace-write 边界控制写入，而不是 secret 文件读取隔离。认证配置仍只传递 store path/reference，并将 credential binding 与 runtime home 分开。TAKT 将 `readonly`/`edit`/`full` 权限模式（以及 `bypassPermissions`）按 step 映射到 SDK 的 permission preset `read-only`/`workspace-write`/`danger-full-access`，不同权限级别不会共享 process 或 session；只有显式指定 `full` 或 `bypassPermissions` 时才使用 `danger-full-access`。非交互运行不会等待 approval，sandbox 之外的操作会被拒绝。`allowedTools` 和只读文件引用因 SDK 无法强制执行而返回带解决方法的错误，`maxTurns` 因 SDK 没有 turn 上限而不会转发。与上一步 system prompt 不同的 step 会新建 session，不复用旧的 runtime。report phase 和 status phase 在只读的新 session 中运行：runtime 在创建 process 时安装 phase 的 prompt，因此不会复用 Phase 1 的 process。structured output 和 image attachment 仍不受支持。
 
 初始化 timeout 固定为 30 秒，与 turn 的 `request_timeout_ms` 和 shutdown 的 `shutdown_timeout_ms` 相互独立。SDK runtime 在 supervisor 下启动，该 supervisor 丢弃 stderr 并跟踪 process group。若无法确认 cleanup，所有后续 runtime 启动（包括新 session）都会被阻止，直到旧 process group 确认退出。SDK error 转换为固定诊断；不显示或分类 raw exception message、cause、data 或 stderr。
 
-持有共享 runtime-state lock 的进程被强制终止后，也可能继续阻止启动。lock 不会自动恢复。手动清理 TAKT config directory 中 `deepseek-harness/state/` 下的 `.runtime-state-lock` 和 `cleanup-blocked` 前，必须先确认旧 runtime、supervisor 和工具进程全部退出。不得仅为绕过 cleanup 失败而删除它们。
+持有者进程已退出的 `.runtime-state-lock` 会自动回收。cleanup barrier 在其记录的所有 runtime 都确认退出后会自动清除；只要记录的 runtime 可能仍存活或状态无法判定，就会保持 fail-closed。retained lock、旧格式的单行 lock 和回收用 claim 仍保持 fail-closed。手动清理 TAKT config directory 中 `deepseek-harness/state/` 下的 `.runtime-state-lock`、`.runtime-state-lock.reclaim`（如存在）和 `cleanup-blocked` 前，必须先确认旧 runtime、supervisor、工具进程以及使用同一 state directory 的其他 TAKT 进程全部退出，并在手动清理完成前不要重启它们。不得仅为绕过 cleanup 失败而删除它们。
 
 **旧环境的手动清理：** 先停止所有 TAKT/DeepSeek runtime、supervisor 和工具。检查 TAKT config directory（默认 `~/.takt`）中的 `deepseek-harness/venv/`、`deepseek-harness/pyproject.toml` 和 `deepseek-harness/uv.lock`，备份需要的旧数据后，仅删除确认为 Python 安装产物的文件。当前安装程序仍使用 `deepseek-harness/install.lock` 和 `sdk`，provider 也使用 `dsh-home/` 和 `state/`，不要删除整个 `deepseek-harness/`。旧 profile、plugin 和 session 历史不会导入；需要时请单独归档。若不打算更改认证，保留 `$DSH_HOME/.credentials.yaml` 和 `settings.yaml`，运行安装命令后再启动新的 TAKT session/run。
 
@@ -1768,11 +1826,11 @@ runtime 在运行且支持的配置未改变时，可在同一 session 中执行
 
 source maintainer 可运行 `node scripts/verify-deepseek-sdk-lock.mjs --pack`，检查管理侧 lock 和 npm pack 中的 manifest 与 lock。
 
-SDK 不提供此 provider 所需的 permission control，因此请求 permission mode/callback、`bypassPermissions` 或显式 allowed-tools list 的调用会在启动 runtime 前失败。非空 MCP server map、`maxTurns`、structured output 和 image attachment 也无法应用，因此会被拒绝。provider setup 时提供的 agent-level `systemPrompt` 会通过 SDK plugin 应用到 runtime。需要未支持的控制功能时，请使用兼容的 provider。SDK notification/result 会转换为既有的 text、thinking、tool、completion 和 error event。
+SDK 自身没有 permission mode/callback；TAKT 将 `readonly`/`edit`/`full` permission mode（以及 `bypassPermissions`）映射为 SDK permission preset `read-only`/`workspace-write`/`danger-full-access`，按 step 应用，不同权限级别不会共享 process/session。非交互运行不会等待 approval，sandbox 外的操作会被拒绝。`allowedTools` 和只读文件引用因 SDK 无法强制而返回错误，`maxTurns` 因 SDK 没有 turn 上限而不会转发。report phase 与 status phase 在只读的新 session 中执行：runtime 在创建 process 时安装 phase 的 prompt，因此不会复用 Phase 1 的 process。structured output 与 image attachment 仍不支持。provider setup 时提供的 agent-level `systemPrompt` 会通过 SDK plugin 应用到 runtime。需要未支持的控制功能时，请使用兼容的 provider。SDK notification/result 会转换为既有的 text、thinking、tool、completion 和 error event。
 
 旧版 Python/uv 管理文件和 `takt deepseek-harness install` 不再使用。TAKT 不会迁移或删除用户文件。如需删除旧 managed environment，请先检查再手动处理；`~/.dsh` credential store 仍由用户管理。
 
-默认交互会话使用 SDK 标准工具；显式 allowlist（包括 `[]`）仍不受支持。report phase 使用只读工具，status phase 使用禁用工具的空 allowlist；这些限制在 resume、新 session 重试及 DeepSeek fallback 路径中均会在 SDK 启动前拒绝。这是在执行前防止工具副作用，而不是执行后才检测。请为这些 phase 使用兼容的 provider。
+report phase 与 status phase 以只读方式执行；`allowedTools` 和只读文件引用会被拒绝而非静默忽略，`maxTurns` 因 SDK 没有 turn 上限而不会转发。
 
 persona 的 first-step 信息将未声明工具保留为 `undefined`，与显式 `[]` 区分；空和非空的显式列表都会传到 DeepSeek guard。DeepSeek 交互失败不使用通用 stale-session retry。拒绝限制时可保留仍运行的 session；遇到 `session_continuation_unsupported` 时则清除保存 ID，并说明下一个用户 turn 将创建没有旧历史的新 SDK session。历史恢复仍等待 SDK 支持，因此允许 ID 改变。不会静默重跑被拒绝的 turn，也不会放宽限制；workflow 继续执行仍需新的 TAKT session/run。
 

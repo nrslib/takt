@@ -9,6 +9,12 @@ import { runSyncConflictResolver } from '../../service/runSyncConflictResolver.j
 import { captureSyncConflictFiles } from '../../service/syncConflictFiles.js';
 import { getCommandErrorDetail } from './system-git-context.js';
 import { runGitCommandAbortable } from '../../task/clone-exec.js';
+import { savePublishedPrSummary, type WorkflowPrSummary } from '../../pr-summary/service.js';
+import { observeRemoteHeadBeforePush } from '../../goals/git-command.js';
+
+export type SystemStepServicesWithPrSummary = SystemStepServicesOptions & {
+  readonly publishPrSummary?: WorkflowPrSummary['publish'];
+};
 
 function requirePrClone(options: SystemStepServicesOptions, pr: number) {
   const context = options.prExecutionContext;
@@ -33,15 +39,21 @@ function hasMergeHead(git: (args: string[]) => string): boolean {
 }
 
 export async function commitAndPushEffect(
-  options: SystemStepServicesOptions,
+  options: SystemStepServicesWithPrSummary,
   payload: { pr: number },
 ): Promise<Record<string, unknown>> {
   try {
     const context = requirePrClone(options, payload.pr);
+    const summaryUrl = context.reviewPrUrl ?? context.prUrl;
     await stageAndCommit(options.cwd, 'fix: apply TAKT PR review changes', options);
-    const refspec = `HEAD:${toLocalBranchRef(context.headBranch)}`;
+    const ref = toLocalBranchRef(context.headBranch);
+    const refspec = `HEAD:${ref}`;
+    let previousHead: string | undefined;
     if (options.prGitOperations) {
-      await options.prGitOperations.push(refspec);
+      const pushedFrom = summaryUrl === undefined
+        ? await options.prGitOperations.push(refspec)
+        : await options.prGitOperations.push(refspec, { observePreviousHead: true });
+      previousHead = pushedFrom ?? undefined;
     } else {
       const urls = context.headRepositoryPushUrls;
       if (urls.length === 0 || urls.some((url) => !isAbsolute(url)
@@ -49,6 +61,9 @@ export async function commitAndPushEffect(
         throw new Error('Explicit PR head push URLs are required');
       }
       const env = await buildSafeGitEnvironment(options.cwd, options);
+      if (summaryUrl !== undefined) {
+        previousHead = await observeRemoteHeadBeforePush(options.cwd, urls, ref, { signal: options.abortSignal, env });
+      }
       for (const url of urls) {
         await runGitCommandAbortable(options.cwd, ['push', url, refspec], options.abortSignal, env);
       }
@@ -57,6 +72,15 @@ export async function commitAndPushEffect(
     const headSha = execFileSync('git', ['rev-parse', 'HEAD'], {
       cwd: options.cwd, encoding: 'utf8', stdio: 'pipe', env,
     }).trim();
+    const shouldSummarize = previousHead === undefined ? context.reviewPrUrl === undefined : headSha !== previousHead;
+    if (summaryUrl !== undefined && shouldSummarize) {
+      const publish = options.publishPrSummary ?? savePublishedPrSummary;
+      await publish({ cwd: options.projectCwd, executionDirectory: options.cwd, url: summaryUrl,
+        selection: { number: context.prNumber, publishedUrl: context.selectedPrUrl },
+        head: headSha, previousHead, waitForPreviousHead: previousHead === undefined ? undefined : true,
+        headBranch: context.headBranch, baseBranch: context.baseBranch,
+        signal: options.abortSignal });
+    }
     return { success: true, failed: false, headSha };
   } catch (error) {
     return { success: false, failed: true, error: getCommandErrorDetail(error) };

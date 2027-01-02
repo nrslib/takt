@@ -24,12 +24,13 @@ function toKiroOptions(options: ProviderCallOptions, systemPrompt?: string): Kir
     cwd: options.cwd,
     abortSignal: options.abortSignal,
     sessionId: options.sessionId,
+    sessionDispatchGuard: options.sessionDispatchGuard,
     model: options.model,
     systemPrompt,
     permissionMode: options.permissionMode,
     onStream: options.onStream,
     onActivity: options.onActivity,
-    kiroApiKey: options.kiroApiKey ?? resolveKiroApiKey(),
+    kiroApiKey: options.kiroApiKey ?? resolveKiroApiKey(options.projectCwd ?? options.cwd),
     kiroCliPath: resolveKiroCliPath(),
     agent: options.providerOptions?.kiro?.agent,
     effort: options.providerOptions?.kiro?.effort,
@@ -40,6 +41,7 @@ function toKiroOptions(options: ProviderCallOptions, systemPrompt?: string): Kir
 }
 
 export class KiroProvider implements Provider {
+  readonly validatesSessionAtDispatch = true;
   readonly supportsStructuredOutput = false;
   readonly supportsNativeImageInput = false;
   // kiro-cli には MCP 設定を実行時に注入する CLI フラグが無い。V3 は cwd の

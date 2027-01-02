@@ -34,11 +34,6 @@ vi.mock('../infra/config/global/globalConfig.js', () => ({
   })),
 }));
 
-vi.mock('../infra/config/resolveWorkflowConfigValue.js', async (importOriginal) => ({
-  ...await importOriginal<typeof import('../infra/config/resolveWorkflowConfigValue.js')>(),
-  resolveWorkflowConfigValue: vi.fn(() => 'en'),
-}));
-
 import { loadWorkflowFromFile } from '../infra/config/loaders/workflowFileLoader.js';
 import { resolveWorkflowCallTarget } from '../infra/config/loaders/workflowCallResolver.js';
 import { loadWorkflow } from '../infra/config/loaders/workflowLoader.js';
@@ -50,6 +45,7 @@ import { getGlobalConfigDir, getGlobalConfigPath, getProjectConfigPath } from '.
 import { MachineCheckOverrideResolutionError } from '../infra/config/loaders/machineCheckOverrides.js';
 
 const roots: string[] = [];
+const emptyCatchCheckId = 'ai-antipattern/empty-catch';
 
 function createProject(): string {
   const root = mkdtempSync(join(tmpdir(), 'takt-machine-check-loader-'));
@@ -98,6 +94,26 @@ ${stepFields}
   return path;
 }
 
+function writeTeamLeaderWorkflow(root: string, options: {
+  partEdit: boolean;
+  edit?: true;
+  machineChecks?: string;
+}): string {
+  const path = join(root, '.takt', 'workflows', 'team.yaml');
+  writeFileSync(path, `
+name: team-check-test
+steps:
+  - name: implement
+    instruction: Edit the source
+    team_leader:
+      part_edit: ${options.partEdit}
+${options.edit === true ? '    edit: true' : ''}
+${options.machineChecks === undefined ? '' : `    machine_checks: ${options.machineChecks}`}
+    rules: [{condition: when(true), next: COMPLETE}]
+`);
+  return path;
+}
+
 function writeUnsupportedStepWorkflow(root: string, kind: 'system' | 'workflow_call'): string {
   const stepName = kind === 'system' ? 'wait' : 'delegate';
   const path = join(root, '.takt', 'workflows', `${kind}.yaml`);
@@ -120,8 +136,9 @@ afterEach(() => {
 });
 
 describe('machine check definition loading', () => {
-  it('expands a shipped policy directive using the shipped check definition', () => {
+  it.each(['en', 'ja'] as const)('resolves machine check directives in the shipped %s policy', (language) => {
     const root = createProject();
+    writeFileSync(join(root, '.takt', 'config.yaml'), `language: ${language}\n`);
     const path = join(root, '.takt', 'workflows', 'policy.yaml');
     writeFileSync(path, `
 name: machine-check-policy-test
@@ -137,7 +154,10 @@ steps:
     const config = loadWorkflowFromFile(path, root);
 
     const policy = config.steps[0]?.policyContents?.[0];
+    const shippedPolicy = fileURLToPath(new URL(`../../builtins/${language}/facets/policies/ai-antipattern.md`, import.meta.url));
+    expect(policy?.sourcePath).toBe(shippedPolicy);
     expect(policy?.machineCheckIds).toContain('ai-antipattern/redundant-optional-call');
+    expect(policy?.machineCheckIds).toContain(emptyCatchCheckId);
     expect(policy?.content).not.toContain('{{machine_check:');
   });
 
@@ -158,7 +178,7 @@ steps:
       const config = loadWorkflowFromFile(workflowPath, root);
 
       expect(config.steps[0]?.policyContents?.[0]?.machineCheckIds).toEqual([uses]);
-      expect(config.steps[0]?.machineChecks).toEqual([]);
+      expect(config.steps[0]?.machineChecks?.map(({ uses }) => uses)).toEqual([emptyCatchCheckId]);
     },
   );
 
@@ -308,6 +328,14 @@ defaults: {scope: task_diff, enforcement: required, max_attempts: 7, on_exhauste
     writeFileSync(join(root, '.takt', 'config.yaml'), 'workflow_machine_checks:\n  custom_scripts: false\n');
 
     expect(() => loadWorkflowFromFile(workflowPath, root)).toThrow('workflow_machine_checks.custom_scripts');
+  });
+
+  it('requires opt-in for an explicit project command sharing the default check ID', () => {
+    const root = createProject();
+    writeDefinition(root, emptyCatchCheckId);
+    const path = writeWorkflow(root, `[{uses: ${emptyCatchCheckId}}]`);
+
+    expect(() => loadWorkflowFromFile(path, root)).toThrow('workflow_machine_checks.custom_scripts');
   });
 
   it('rejects unknown checks and duplicate bindings at load time', () => {
@@ -671,7 +699,7 @@ steps:
     try {
       const config = loadWorkflowFromFile(workflow, root);
 
-      expect(config.steps[0]?.machineChecks?.map((check) => check.uses)).toEqual(['custom/shared']);
+      expect(config.steps[0]?.machineChecks?.map((check) => check.uses)).toEqual(['custom/shared', emptyCatchCheckId]);
     } finally {
       vi.unstubAllEnvs();
     }
@@ -705,18 +733,35 @@ steps:
     expect(registry.resolve({ uses: 'custom/shared' }).definition.name).toBe('custom/shared');
   });
 
-  it('rejects duplicate names from distinct global and project checks directories', () => {
-    const root = createProject();
-    const globalRoot = createProject();
-    writeDefinition(root, 'custom/shared');
-    writeDefinition(globalRoot, 'custom/shared');
-    const registry = new MachineCheckRegistry({
-      projectRoot: root,
-      globalChecksDir: join(globalRoot, '.takt', 'checks'),
-      customCommandsAllowed: true,
-    });
+  it.each(['custom/shared', emptyCatchCheckId])(
+    'rejects duplicate definitions of %s from distinct global and project checks directories',
+    (name) => {
+      const root = createProject();
+      const globalRoot = createProject();
+      writeDefinition(root, name);
+      writeDefinition(globalRoot, name);
+      const registry = new MachineCheckRegistry({
+        projectRoot: root,
+        globalChecksDir: join(globalRoot, '.takt', 'checks'),
+        customCommandsAllowed: true,
+      });
 
-    expect(() => registry.resolve({ uses: 'custom/shared' })).toThrow(/Duplicate machine check name "custom\/shared"/);
+      const globalDefinition = join(globalRoot, '.takt', 'checks', `${name}.yaml`);
+      const projectDefinition = join(root, '.takt', 'checks', `${name}.yaml`);
+      expect(() => registry.resolve({ uses: name })).toThrow(
+        `Duplicate machine check name "${name}" in ${globalDefinition} and ${projectDefinition}`,
+      );
+    },
+  );
+
+  it('still rejects a custom definition of another bundled check', () => {
+    const root = createProject();
+    const name = 'ai-antipattern/redundant-optional-call';
+    writeDefinition(root, name);
+    writeFileSync(join(root, '.takt', 'config.yaml'), 'workflow_machine_checks: {custom_scripts: true}\n');
+    const path = writeWorkflow(root, `[{uses: ${name}}]`);
+
+    expect(() => loadWorkflowFromFile(path, root)).toThrow(`Duplicate machine check name "${name}"`);
   });
 
   it('rejects a definition whose name does not match its namespace path', () => {
@@ -788,6 +833,7 @@ steps:
       expect(parallel[0]?.machineChecks?.map((check) => check.uses)).toEqual([
         'custom/global',
         'custom/project',
+        emptyCatchCheckId,
       ]);
     }
   });
@@ -821,9 +867,201 @@ steps:
     writeFileSync(overriddenPath, readFileSync(directPath, 'utf8').replace('    machine_checks: [{uses: ai-antipattern/redundant-optional-call}]\n', ''));
     expect(() => loadWorkflowFromFile(overriddenPath, root)).toThrow('machine_checks is not supported');
   });
+
+  it('registers the default check for dynamic parallel children with an edit permission floor', () => {
+    const root = createProject();
+    const path = join(root, '.takt', 'workflows', 'parallel-dynamic.yaml');
+    writeFileSync(path, `
+name: dynamic-parallel-default-check
+steps:
+  - name: work
+    parallel:
+      fixed:
+        - name: implement
+          required_permission_mode: edit
+          instruction: Edit the source.
+          rules: [{condition: done}]
+      pool:
+        - name: revise
+          description: Update the source when revisions are needed.
+          required_permission_mode: edit
+          instruction: Revise the source.
+          rules: [{condition: done}]
+    rules: [{condition: all("done"), next: COMPLETE}]
+`);
+
+    const [parent] = loadWorkflowFromFile(path, root).steps;
+
+    expect(parent?.machineChecks).toBeUndefined();
+    expect(parent?.parallel).toMatchObject({
+      fixed: [{ name: 'implement', machineChecks: [{ uses: emptyCatchCheckId, enforcement: 'advisory' }] }],
+      pool: [{ name: 'revise', machineChecks: [{ uses: emptyCatchCheckId, enforcement: 'advisory' }] }],
+    });
+  });
 });
 
 describe('machine check override and fragment resolution', () => {
+  it('omits the default when the active bundled definitions do not contain it', () => {
+    const root = createProject();
+    writeDefinition(root, emptyCatchCheckId);
+    const registry = new MachineCheckRegistry({
+      projectRoot: root,
+      builtinChecksDir: join(root, 'historical-checks'),
+      customCommandsAllowed: true,
+    });
+
+    expect(registry.resolve({ uses: emptyCatchCheckId }).definition.source).toBe('project');
+    expect(registry.resolveDefaultEditCheck()).toBeUndefined();
+  });
+
+  it('adds the advisory builtin to an edit step with an unreferenced invalid custom definition', () => {
+    const root = createProject();
+    const path = join(root, '.takt', 'workflows', 'default-check.yaml');
+    writeFileSync(path, `
+name: default-check
+steps:
+  - name: edit
+    edit: true
+    instruction: Edit the source
+    rules: [{condition: when(true), next: COMPLETE}]
+`);
+    const customChecksDir = join(root, '.takt', 'checks', 'custom');
+    mkdirSync(customChecksDir, { recursive: true });
+    writeFileSync(join(customChecksDir, 'unreferenced.yaml'), 'not a check definition\n');
+    writeFileSync(join(root, '.takt', 'config.yaml'), 'workflow_machine_checks: {custom_scripts: true}\n');
+
+    const { steps } = loadWorkflowFromFile(path, root);
+
+    expect(steps[0]?.machineChecks).toMatchObject([
+      { uses: emptyCatchCheckId, enforcement: 'advisory', definition: { source: 'builtin' } },
+    ]);
+  });
+
+  it.each([
+    { partEdit: false, edit: undefined, expected: undefined },
+    { partEdit: true, edit: undefined, expected: [emptyCatchCheckId] },
+    { partEdit: true, edit: true, expected: ['ai-antipattern/redundant-optional-call', emptyCatchCheckId] },
+    { partEdit: false, edit: true, expected: ['ai-antipattern/redundant-optional-call', emptyCatchCheckId] },
+  ] as const)('resolves Team Leader checks with part_edit=$partEdit and parent edit=$edit', ({ partEdit, edit, expected }) => {
+    const root = createProject();
+    writeFileSync(join(root, '.takt', 'config.yaml'), `
+workflow_overrides:
+  machine_checks_edit_only: true
+  machine_checks: [{uses: ai-antipattern/redundant-optional-call}]
+`);
+    const path = writeTeamLeaderWorkflow(root, { partEdit, edit });
+
+    const [step] = loadWorkflowFromFile(path, root).steps;
+
+    expect(step).toMatchObject({ name: 'implement', teamLeader: { partEdit } });
+    expect(step?.edit).toBe(edit);
+    expect(step?.machineChecks?.map(({ uses }) => uses)).toEqual(expected);
+    if (expected !== undefined) {
+      expect(step?.machineChecks?.at(-1)).toMatchObject({ enforcement: 'advisory', definition: { source: 'builtin' } });
+    }
+  });
+
+  it('honors an explicit check on Team Leader and still rejects duplicate explicit bindings', () => {
+    const root = createProject();
+    const binding = `[{uses: ${emptyCatchCheckId}, enforcement: required, max_attempts: 2, on_exhausted: continue}]`;
+    writeFileSync(join(root, '.takt', 'config.yaml'), `workflow_overrides:\n  machine_checks: ${binding}\n`);
+    const path = writeTeamLeaderWorkflow(root, { partEdit: true });
+
+    const [step] = loadWorkflowFromFile(path, root).steps;
+
+    expect(step?.machineChecks).toMatchObject([
+      { uses: emptyCatchCheckId, enforcement: 'required', maxAttempts: 2, onExhausted: 'continue' },
+    ]);
+    writeTeamLeaderWorkflow(root, { partEdit: true, machineChecks: binding });
+    expect(() => loadWorkflowFromFile(path, root)).toThrow(expect.objectContaining({
+      path: ['steps', 0, 'machine_checks', 0],
+      message: expect.stringContaining(`duplicate machine check "${emptyCatchCheckId}" after applying overrides (first declared in project workflow_overrides.machine_checks.0)`),
+    }));
+  });
+
+  it.each([
+    { partPermission: 'inherited', partModeField: '', expected: [emptyCatchCheckId] },
+    { partPermission: 'readonly override', partModeField: '      part_permission_mode: readonly\n', expected: [] },
+  ])('resolves the Team Leader default with a parent edit permission floor and $partPermission', ({
+    partModeField, expected,
+  }) => {
+    const root = createProject();
+    writeFileSync(join(root, '.takt', 'config.yaml'), `
+workflow_overrides:
+  machine_checks_edit_only: true
+  machine_checks: [{uses: ai-antipattern/redundant-optional-call}]
+`);
+    const path = join(root, '.takt', 'workflows', 'team.yaml');
+    writeFileSync(path, `
+name: team-permission-check
+steps:
+  - name: implement
+    required_permission_mode: edit
+    instruction: Edit the source
+    team_leader:
+      max_parts: 1
+${partModeField}    rules: [{condition: when(true), next: COMPLETE}]
+`);
+
+    const [step] = loadWorkflowFromFile(path, root).steps;
+
+    expect(step?.name).toBe('implement');
+    expect(step?.machineChecks?.map(({ uses }) => uses) ?? []).toEqual(expected);
+  });
+
+  it('does not register a default check when edit is explicitly disabled with an edit permission floor', () => {
+    const root = createProject();
+    const path = join(root, '.takt', 'workflows', 'readonly-step.yaml');
+    writeFileSync(path, `
+name: readonly-step
+steps:
+  - name: inspect
+    edit: false
+    required_permission_mode: edit
+    instruction: Inspect the source
+    rules: [{condition: when(true), next: COMPLETE}]
+`);
+
+    const [step] = loadWorkflowFromFile(path, root).steps;
+
+    expect(step?.name).toBe('inspect');
+    expect(step?.machineChecks ?? []).toEqual([]);
+  });
+
+  it.each(['global', 'project', 'workflow'] as const)('uses a single explicit %s binding for the default check', (source) => {
+    const root = createProject();
+    const binding = `{uses: ${emptyCatchCheckId}, enforcement: required, max_attempts: 1, on_exhausted: continue}`;
+    if (source === 'global') {
+      globalState.config = {
+        workflowOverrides: {
+          machineChecks: [{ uses: emptyCatchCheckId, enforcement: 'required', maxAttempts: 1, onExhausted: 'continue' }],
+        },
+      };
+    }
+    if (source === 'project') {
+      writeFileSync(join(root, '.takt', 'config.yaml'), `workflow_overrides:\n  machine_checks: [${binding}]\n`);
+    }
+    const path = writeWorkflow(root, source === 'workflow' ? `[${binding}]` : '[]');
+
+    const { steps } = loadWorkflowFromFile(path, root);
+
+    expect(steps[0]?.machineChecks).toMatchObject([
+      { uses: emptyCatchCheckId, enforcement: 'required', maxAttempts: 1, onExhausted: 'continue' },
+    ]);
+  });
+
+  it('still reports both locations when a workflow binding duplicates an explicit project binding for the default check', () => {
+    const root = createProject();
+    const bindings = `[{uses: ${emptyCatchCheckId}}]`;
+    writeFileSync(join(root, '.takt', 'config.yaml'), `workflow_overrides:\n  machine_checks: ${bindings}\n`);
+    const path = writeWorkflow(root, bindings);
+
+    expect(() => loadWorkflowFromFile(path, root)).toThrow(expect.objectContaining({
+      path: ['steps', 0, 'machine_checks', 0],
+      message: expect.stringContaining(`duplicate machine check "${emptyCatchCheckId}" after applying overrides (first declared in project workflow_overrides.machine_checks.0)`),
+    }));
+  });
+
   it.each([
     { language: 'en', docName: 'configuration.md', lineEnding: '\n', insertComment: false },
     { language: 'ja', docName: 'configuration.ja.md', lineEnding: '\r\n', insertComment: false },
@@ -859,6 +1097,11 @@ describe('machine check override and fragment resolution', () => {
         }));
         expect(checks, name).toContainEqual(expect.objectContaining({
           uses: 'ai-antipattern/redundant-optional-call',
+          definition: expect.objectContaining({ source: 'builtin' }),
+        }));
+        expect(checks, name).toContainEqual(expect.objectContaining({
+          uses: emptyCatchCheckId,
+          enforcement: 'advisory',
           definition: expect.objectContaining({ source: 'builtin' }),
         }));
       }
@@ -999,9 +1242,9 @@ steps:
 
     const config = loadWorkflowFromFile(path, root);
 
-    expect(config.steps[0]?.machineChecks?.map((check) => check.uses)).toEqual(ids);
+    expect(config.steps[0]?.machineChecks?.map((check) => check.uses)).toEqual([...ids, emptyCatchCheckId]);
     expect(config.steps[0]?.machineChecks?.map((check) => check.enforcement)).toEqual([
-      'required', 'required', 'required', 'advisory', 'required', 'required',
+      'required', 'required', 'required', 'advisory', 'required', 'required', 'advisory',
     ]);
     expect(config.steps[0]?.machineChecks?.[1]?.maxAttempts).toBe(1);
   });
@@ -1063,7 +1306,7 @@ steps:
     const config = loadWorkflowFromFile(path, root);
 
     expect(config.steps.map((step) => [step.name, step.machineChecks?.map((check) => check.uses)])).toEqual([
-      ['edit', ['custom/shared']],
+      ['edit', ['custom/shared', emptyCatchCheckId]],
       ['review', ['custom/review']],
     ]);
   });

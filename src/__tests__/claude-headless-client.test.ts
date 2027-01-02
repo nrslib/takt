@@ -1,8 +1,9 @@
+import { SessionDiscardedBeforeDispatch } from '../shared/types/session-dispatch.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import type { ChildProcess } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -564,6 +565,37 @@ describe('callClaudeHeadless', () => {
     expect(res.rateLimitInfo?.resetAtRaw).toBe('Aug 16 at 1am (Asia/Tokyo)');
   });
 
+  it('redacts a registered credential from the rate limit diagnostic and reset time', async () => {
+    const anthropicApiKey = 'fixture-claude-value-abcdef';
+    const resetTime = 'Aug 16 at 1am (Asia/Tokyo)';
+    stubSpawn({
+      stderrChunks: [`You've hit your weekly limit · resets ${resetTime} ${anthropicApiKey}`],
+      closeCode: 1,
+    });
+
+    const res = await callClaudeHeadless('agent', 'hi', { cwd: '/tmp', anthropicApiKey });
+
+    expect(res).toMatchObject({ status: 'rate_limited', errorKind: 'rate_limit', rateLimitInfo: { source: 'sdk_error' } });
+    expect(res.error).toContain('weekly limit');
+    expect(res.error).not.toContain(anthropicApiKey);
+    expect(res.rateLimitInfo?.resetAtRaw).toContain(resetTime);
+    expect(res.rateLimitInfo?.resetAtRaw).not.toContain(anthropicApiKey);
+  });
+
+  it('redacts a credential before truncating an unparsable stdout diagnostic', async () => {
+    const anthropicApiKey = 'fixture-claude-value-abcdef';
+    stubSpawn({
+      stdoutChunks: [`${'x'.repeat(480)}${anthropicApiKey} trailing output`],
+      closeCode: 0,
+    });
+
+    const res = await callClaudeHeadless('agent', 'hi', { cwd: '/tmp', anthropicApiKey });
+
+    expect(res.status).toBe('error');
+    expect(res.error).toContain('[REDACTED]');
+    expect(res.error).not.toContain(anthropicApiKey.slice(0, 20));
+  });
+
   it('CLI stdout の subscription limit は stderr の通常診断と混在しても本文を保持する', async () => {
     const limitText = "You've hit your weekly limit · resets Aug 16 at 1am (Asia/Tokyo)";
     const onStream = vi.fn();
@@ -965,6 +997,18 @@ describe('callClaudeHeadless', () => {
     stubSpawn({ stderrChunks: ['HTTP 429: Too Many Requests'], closeCode: 1 });
     const result = await callClaudeHeadless('manager', 'private text', { cwd: '/tmp', callerManagedSession: true });
     expect(result.status).toBe('rate_limited'); expect(spawn).toHaveBeenCalledOnce();
+  });
+
+  it('does not retry a Phase 1 handoff after a transient CLI failure', async () => {
+    vi.useFakeTimers();
+    stubSpawn({ stderrChunks: ['HTTP 429: Too Many Requests'], closeCode: 1 });
+    const { call } = new ClaudeHeadlessProvider().setup({ name: 'reviewer' });
+    const pending = call('Continue from the handoff.', { cwd: '/tmp', sessionRetryPolicy: 'single_attempt' });
+
+    await vi.runAllTimersAsync();
+
+    expect(await pending).toMatchObject({ status: 'rate_limited' });
+    expect(spawn).toHaveBeenCalledOnce();
   });
 
   it('失敗resultの429は8回の待機後に error_text source で返す', async () => {
@@ -2069,6 +2113,34 @@ describe('callClaudeHeadless', () => {
     expect(lastSpawnEnv?.ANTHROPIC_API_KEY).toBe('sk-ant-from-config');
   });
 
+  it('uses the project credential for a Claude CLI launched in a different working directory', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'takt-claude-project-credential-'));
+    const projectCwd = join(root, 'project');
+    const cwd = join(root, 'worktree');
+    const projectCredential = 'fixture-claude-project-value';
+    vi.stubEnv('TAKT_CONFIG_DIR', join(root, 'global'));
+    vi.stubEnv('TAKT_ANTHROPIC_API_KEY', undefined);
+    vi.stubEnv('ANTHROPIC_API_KEY', undefined);
+    vi.stubEnv('TAKT_CLAUDE_CLI_PATH', undefined);
+    try {
+      for (const [dir, value] of [[projectCwd, projectCredential], [cwd, 'fixture-claude-worktree-value']] as const) {
+        mkdirSync(join(dir, '.takt'), { recursive: true });
+        writeFileSync(join(dir, '.takt', 'credentials.yaml'), `anthropic_api_key: ${value}\n`);
+      }
+      stubSpawn({ stdoutChunks: [`${JSON.stringify({ type: 'result', subtype: 'success', result: 'ok' })}\n`] });
+
+      const agent = new ClaudeHeadlessProvider().setup({ name: 'conflict-resolver' });
+      const result = await agent.call('Resolve conflicts', { cwd, projectCwd });
+
+      expect(result.status).toBe('done');
+      expect(vi.mocked(spawn).mock.calls[0]?.[2]).toMatchObject({ cwd });
+      expect(lastSpawnEnv?.ANTHROPIC_API_KEY).toBe(projectCredential);
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('baseUrl を ANTHROPIC_BASE_URL として subprocess env に注入し childProcessEnv より優先する', async () => {
     stubSpawn({
       stdoutChunks: [`${JSON.stringify({ type: 'result', subtype: 'success', result: 'ok' })}\n`],
@@ -2168,6 +2240,22 @@ describe('callClaudeHeadless', () => {
     } finally {
       rmSync(configDirectory, { recursive: true, force: true });
     }
+  });
+
+  it('rejects a resume discarded during the skills capability check', async () => {
+    const sessionId = 'claude-old';
+    let discarded = false;
+    const markDispatched = vi.fn();
+    assertClaudeSkillsDisableSupportedMock.mockImplementationOnce(async () => { discarded = true; });
+    await expect(callClaudeHeadless('coder', 'prompt', {
+      cwd: '/repo', sessionId, skillsEnabled: false,
+      sessionDispatchGuard: {
+        validate(id) { if (discarded && id === sessionId) throw new SessionDiscardedBeforeDispatch(id); },
+        markDispatched,
+      },
+    })).rejects.toBeInstanceOf(SessionDiscardedBeforeDispatch);
+    expect(spawn).not.toHaveBeenCalled();
+    expect(markDispatched).not.toHaveBeenCalled();
   });
 
   it('keeps explicitly enabled skills without adding unrelated restrictions', async () => {

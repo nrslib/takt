@@ -5,6 +5,7 @@ import { epicEvents } from '../features/daemon/epicEvents.js';
 import { createDaemonStateRequests } from '../features/daemon/stateRequests.js';
 import type { DaemonIngress } from '../core/daemon/ports.js';
 import { conversationId } from '../infra/conversations/identity.js';
+import { DaemonNotifications } from '../infra/daemon/notifications.js';
 import { startEpicWatcher } from '../features/daemon/epicWatcher.js';
 import { epicRecord } from './helpers/epic-fixtures.js';
 import { buildTurnBusinessContext } from '../features/daemonTurn/turnContext.js';
@@ -47,11 +48,12 @@ describe('Epic persisted state watcher', () => {
     const store = { apply: vi.fn(),
       read: vi.fn(async () => ({ state: { assignment: { kind: 'workspace', workspaceId: epic.workspaceId }, revision: 0, proposals: [], approvals: [] } })) };
     const routing = { directory: '/config', permits: vi.fn(async () => true) };
-    const save = vi.fn(async () => true);
+    const notifications = new DaemonNotifications(routing.directory);
+    const save = vi.spyOn(notifications, 'save').mockResolvedValue(true);
     const outputs: PortOutput[] = [];
     const onError = vi.fn();
     const conversations = new DaemonConversations(store as unknown as ConstructorParameters<typeof DaemonConversations>[0],
-      routing as unknown as ConstructorParameters<typeof DaemonConversations>[1], { save } as unknown as ConstructorParameters<typeof DaemonConversations>[2],
+      routing as unknown as ConstructorParameters<typeof DaemonConversations>[1], notifications,
       async (_id, output) => { outputs.push(output); }, onError, { readTurns: async () => [] });
     await conversations.apply({ conversationId: id, operationId: verificationRunId, generation: 1,
       event: { ...event, operationId: verificationRunId, acceptedSequence: 1, lane: 'other' },

@@ -1,6 +1,7 @@
 import { resolveTaskOrderContent } from '../tasks/orderRevision.js';
 import { appendGoalWorkLog } from '../../infra/goals/workLog.js';
 import { GoalStore } from '../../infra/goals/store.js';
+import { withDaemonStorageDiagnostics } from '../../infra/daemon/diagnostics.js';
 import { createGoal } from '../../infra/goals/service.js';
 import { getGlobalConfigDir } from '../../infra/config/paths.js';
 import { conversationId } from '../../infra/conversations/identity.js';
@@ -31,12 +32,12 @@ export async function enqueueTaktGoalTask(input: EnqueueGoalTaskInput, deps: Mcp
         const store = new GoalStore(input.cwd);
         const goal = await store.get(input.goalId);
         const runner = new TaskRunner(input.cwd);
-        const allTasks = input.workKey === undefined ? runner.listAllTaskItems() : [];
-        const existing = runner.listTaskStateItems().find((task) => {
+        const { states, items } = await runner.readTaskSnapshotForSave(signal, input.workKey === undefined);
+        const existing = states.find((task) => {
           if (task.goalId !== goal.id) return false;
           if (input.workKey !== undefined) return task.goalWorkKey === input.workKey;
           if (task.goalPurpose !== input.purpose || task.workflow !== input.workflow) return false;
-          const saved = allTasks.find((item) => item.name === task.name);
+          const saved = items.find((item) => item.name === task.name);
           if (saved === undefined || resolveTaskOrderContent(input.cwd, saved.taskDir, saved.content) !== taskContent.trim()) return false;
           const savedImages = saved.taskDir === undefined ? undefined : readManagerImageTask(join(input.cwd, saved.taskDir));
           const savedPaths = new Set(savedImages?.images.map((image) => image.path) ?? []);
@@ -108,8 +109,9 @@ export async function createTaktGoal(input: GoalCreateInput, deps: McpOperationD
     const configDirectory = getGlobalConfigDir();
     await mkdir(configDirectory, { recursive: true, mode: 0o700 });
     const managerId = conversationId({ kind: 'repository', repositoryDirectory: root });
-    const goal = await withManagerLifecycleLock(configDirectory, managerId, signal,
-      () => createGoal({ ...input, cwd: root }, signal));
+    const goal = await withDaemonStorageDiagnostics(() => configDirectory, (diagnosticWriter) =>
+      withManagerLifecycleLock(configDirectory, managerId, signal,
+        (measureWrite) => createGoal({ ...input, cwd: root }, signal, measureWrite), { daemonSave: true, diagnosticWriter }));
     return jsonResult({ goal: goalWriteSummary(goal) });
   } catch (error) { return errorResult('Goal creation failed', error); }
 }

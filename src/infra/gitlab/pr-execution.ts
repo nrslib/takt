@@ -5,6 +5,7 @@ import { PR_STATUS_TIMEOUT_MS, PrStatusTimeoutError,
 import { isTaktManagedPrBody } from '../git/format.js';
 import type { PrListItem, PrSelectionData } from '../git/types.js';
 import { observePrCi } from '../git/pr-ci-observation.js';
+import { GIT_TRACE2_DISABLED } from '../task/git-environment-settings.js';
 import { PR_CI_OBSERVATION_WINDOW_MS } from '../../core/workflow/system/pr-ci-policy.js';
 
 const Id = z.number().int().positive().safe();
@@ -85,7 +86,9 @@ function runCommand(command: 'git' | 'glab', args: string[], cwd: string,
   return new Promise((resolve, reject) => {
     let terminationError: unknown;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const child = execFile(command, args, { cwd, encoding: 'utf-8', maxBuffer: MAX_RESPONSE_BYTES }, (error, stdout) => {
+    const child = execFile(command, args, { cwd, encoding: 'utf-8', maxBuffer: MAX_RESPONSE_BYTES,
+      env: { ...process.env, ...GIT_TRACE2_DISABLED },
+    }, (error, stdout) => {
       clearTimeout(timer);
       signal?.removeEventListener('abort', abort);
       if (terminationError !== undefined) reject(terminationError);
@@ -144,7 +147,7 @@ function headUrl(remote: Remote, source: string, target: string): string {
 
 export async function fetchMrDetails(number: number, cwd: string, signal?: AbortSignal): Promise<PrDetails> {
   const origin = await readOrigin(cwd, signal, undefined);
-  const mr = MrIdentity.parse(await readApi(origin, mrEndpoint(origin, number), cwd, signal, undefined));
+  const mr = MrIdentity.extend({ web_url: z.url().optional() }).parse(await readApi(origin, mrEndpoint(origin, number), cwd, signal, undefined));
   assertMrIdentity(mr, number);
   if (mr.source_project_id === null) throw new Error('Merge request source project is unavailable');
   const target = Project.parse(await readApi(origin, `projects/${mr.target_project_id}`, cwd, signal, undefined));
@@ -161,7 +164,7 @@ export async function fetchMrDetails(number: number, cwd: string, signal?: Abort
   }
   return { number: mr.iid, headBranch: mr.source_branch, baseBranch: mr.target_branch, headSha: mr.sha,
     sameRepository: source.id === target.id, headRepositoryUrl: headUrl(origin, source.path_with_namespace, target.path_with_namespace),
-    headRepositoryPushUrls: pushUrls };
+    headRepositoryPushUrls: pushUrls, ...(mr.web_url === undefined ? {} : { prUrl: mr.web_url }) };
 }
 
 export async function fetchMrStatus(number: number, cwd: string, options?: PrStatusFetchOptions): Promise<PrStatus> {

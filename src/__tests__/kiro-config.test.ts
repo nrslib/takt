@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { chmodSync, mkdirSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, openSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,6 +17,11 @@ import {
   providerSupportsMcpServers,
   providerSupportsStructuredOutput,
 } from '../infra/providers/provider-capabilities.js';
+
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return { ...actual, openSync: vi.fn(actual.openSync) };
+});
 
 const testId = randomUUID();
 const testDir = join(tmpdir(), `takt-kiro-config-test-${testId}`);
@@ -198,7 +203,7 @@ describe('Kiro global config', () => {
     expect(config.kiroApiKey).toBe('kiro-from-yaml');
   });
 
-  it('Given Kiro fields in config object, When saved and reloaded, Then YAML round-trips canonical snake_case keys', () => {
+  it('round-trips the Kiro CLI path without writing a resolved API key to config.yaml', () => {
     writeFileSync(configPath, 'language: en\nprovider: kiro\n', 'utf-8');
 
     const config = loadGlobalConfig();
@@ -209,11 +214,11 @@ describe('Kiro global config', () => {
 
     const raw = readFileSync(configPath, 'utf-8');
     expect(raw).toContain('kiro_cli_path:');
-    expect(raw).toContain('kiro_api_key: kiro-saved');
+    expect(raw).not.toContain('kiro_api_key:');
 
     const reloaded = loadGlobalConfig();
     expect(reloaded.kiroCliPath).toBe(config.kiroCliPath);
-    expect(reloaded.kiroApiKey).toBe('kiro-saved');
+    expect(reloaded.kiroApiKey).toBeUndefined();
   });
 
   it('Given TAKT_KIRO_API_KEY, When resolver runs, Then env wins over YAML', () => {
@@ -259,6 +264,67 @@ describe('Kiro global config', () => {
     );
 
     expect(resolveKiroApiKey()).toBe('kiro-from-official-env');
+  });
+
+  it.each([
+    ['kiro_api_key: [\n', /credentials\.yaml/],
+    ['kiro_api_key: 123\n', /Expected a string/],
+  ] as const)('uses Kiro native auth when a lower-priority file is invalid (%#)', (yaml, diagnostic) => {
+    writeFileSync(join(taktDir, 'credentials.yaml'), yaml);
+    process.env.KIRO_API_KEY = 'fixture-kiro-auth';
+    expect(resolveKiroApiKey() === 'fixture-kiro-auth').toBe(true);
+    delete process.env.KIRO_API_KEY;
+    expect(() => resolveKiroApiKey()).toThrow(diagnostic);
+  });
+
+  it('preserves native, project, and global precedence with readable credential files', () => {
+    const projectCwd = join(testDir, 'project');
+    const projectTaktDir = join(projectCwd, '.takt');
+    mkdirSync(projectTaktDir, { recursive: true });
+    writeFileSync(join(taktDir, 'credentials.yaml'), 'kiro_api_key: fixture-kiro-global-value\n');
+    const projectCredentialPath = join(projectTaktDir, 'credentials.yaml');
+    writeFileSync(projectCredentialPath, 'kiro_api_key: fixture-kiro-project-value\n');
+
+    process.env.KIRO_API_KEY = 'fixture-kiro-native-value';
+    expect(resolveKiroApiKey(projectCwd)).toBe('fixture-kiro-native-value');
+    delete process.env.KIRO_API_KEY;
+    expect(resolveKiroApiKey(projectCwd)).toBe('fixture-kiro-project-value');
+    rmSync(projectCredentialPath);
+    expect(resolveKiroApiKey(projectCwd)).toBe('fixture-kiro-global-value');
+  });
+
+  it.each([false, true])('handles an oversized credential file (native key set: %s)', (hasNativeKey) => {
+    writeFileSync(join(taktDir, 'credentials.yaml'), `# ${'x'.repeat(256 * 1024)}\n`);
+
+    if (hasNativeKey) {
+      process.env.KIRO_API_KEY = 'fixture-kiro-native-value';
+      expect(resolveKiroApiKey()).toBe('fixture-kiro-native-value');
+    } else {
+      expect(() => resolveKiroApiKey()).toThrow(/oversized credentials file/i);
+    }
+  });
+
+  it.each([false, true])('handles a credential file permission error (native key set: %s)', async (hasNativeKey) => {
+    const credentialsPath = join(taktDir, 'credentials.yaml');
+    writeFileSync(credentialsPath, 'kiro_api_key: fixture-kiro-file-value\n');
+    const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
+    const open = vi.mocked(openSync).mockImplementation((path, flags, mode) => {
+      if (path === credentialsPath) {
+        throw Object.assign(new Error('EACCES: permission denied opening credentials.yaml'), { code: 'EACCES' });
+      }
+      return actual.openSync(path, flags, mode);
+    });
+
+    try {
+      if (hasNativeKey) {
+        process.env.KIRO_API_KEY = 'fixture-kiro-native-value';
+        expect(resolveKiroApiKey()).toBe('fixture-kiro-native-value');
+      } else {
+        expect(() => resolveKiroApiKey()).toThrow(/permission denied/i);
+      }
+    } finally {
+      open.mockReset();
+    }
   });
 
   it('Given TAKT_KIRO_CLI_PATH, When resolver runs, Then env executable path wins over YAML', () => {

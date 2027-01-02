@@ -30,28 +30,30 @@ export async function sendSavedStandaloneQuestionNotification(cwd: string, quest
 }
 
 export async function sendSavedGoalNotifications(
-  cwd: string, previous: Goal, current: Goal, webhookUrl: string | undefined, reconciledPr = false,
+  cwd: string, previous: Goal, current: Goal, webhookUrl: string | undefined, reconciledPr = false, signal?: AbortSignal,
 ): Promise<void> {
-  if (!webhookUrl) return;
+  if (!webhookUrl || signal?.aborted) return;
   const language = resolveConfigValue(cwd, 'language');
   const project = basename(cwd);
   const sent = new Set(previous.notifications?.map((notification) => notification.id));
   const notices = (current.notifications ?? []).filter((notice) => !sent.has(notice.id));
   const hasFailure = notices.some((notice) => notice.prFailure !== undefined);
+  const changedPr = previous.pullRequest?.url !== current.pullRequest?.url && current.pullRequest !== undefined;
   if (previous.status === 'awaiting_merge' && current.status !== 'awaiting_merge'
-    || previous.pullRequest?.url !== current.pullRequest?.url && current.pullRequest !== undefined && !hasFailure
-    || notices.some((notice) => notice.source === 'goal_pr_published')
-    || reconciledPr && !hasFailure) {
-    await deliverSlackPrState(cwd, current.id, webhookUrl, null);
+    || current.completion?.pendingPullRequestBody === undefined && (
+      changedPr && !hasFailure || notices.some((notice) => notice.source === 'goal_pr_published') || reconciledPr && !hasFailure
+    )) {
+    await deliverSlackPrState(cwd, current.id, webhookUrl, null, signal);
   }
   const existingPr = current.pullRequest !== undefined && previous.pullRequest?.url === current.pullRequest.url;
   for (const notification of notices) {
+    if (signal?.aborted) return;
     if (notification.kind === 'awaiting_merge' && notification.source !== 'goal_pr_published' && (hasFailure || existingPr)) continue;
     const message = escapeSlackMentions(slackLinks(formatGoalNotification(current, notification, language, project)));
     if (notification.prFailure !== undefined) {
-      await deliverSlackPrState(cwd, current.id, webhookUrl, { fingerprint: notification.prFailure.fingerprint, message });
+      await deliverSlackPrState(cwd, current.id, webhookUrl, { fingerprint: notification.prFailure.fingerprint, message }, signal);
     } else {
-      await sendSlackNotification(webhookUrl, message);
+      await sendSlackNotification(webhookUrl, message, signal);
     }
   }
 }

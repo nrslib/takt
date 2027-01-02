@@ -107,9 +107,17 @@ export function useDashboardData(conversation: { target: string } | GoalChat | n
       setSnapshot((current) => {
         const unavailableManager = feedback.conversationUnavailable && current?.target === target;
         const incompleteBoard = observingBoard && data.inventory.incomplete && data.conversation === undefined && current?.key === requestKey;
-        return current !== null && (unavailableManager || incompleteBoard)
-          ? { ...current, data: { ...data, conversation: current.data.conversation } }
-          : { key: requestKey, target, data };
+        const preparedNotices = data.preparedNotices ?? current?.data.preparedNotices;
+        if (current !== null && (unavailableManager || incompleteBoard)) {
+          return { ...current, data: { ...data, preparedNotices, conversation: current.data.conversation } };
+        }
+        const previous = current?.key === requestKey ? current.data.conversation : undefined;
+        const page = data.conversation;
+        const conversation = previous !== undefined && page?.historyStatus !== undefined
+          && (page.clearedThrough ?? 0) <= (previous.clearedThrough ?? 0)
+          ? { ...page, messages: previous.messages, next: previous.next, clearedThrough: previous.clearedThrough }
+          : page;
+        return { key: requestKey, target, data: { ...data, preparedNotices, conversation } };
       });
       setFeedback({ version, feedback });
     } catch (error) {
@@ -142,6 +150,7 @@ export function useDashboardData(conversation: { target: string } | GoalChat | n
     goalExecutionAvailable: snapshot?.data.goalExecutionUnavailable !== true,
     goalDeletionAvailable: snapshot?.data.directorGoalDeletion === true,
     preparedNotices: snapshot?.data.preparedNotices ?? EMPTY_NOTICES,
+    preparedNoticesReady: snapshot?.data.preparedNotices !== undefined,
     boardReadStatus,
     page: feedback.retry && page !== null ? { ...page, running: false } : page,
     workers: workers.version === version ? workers : { ...workers, availability: 'loading' as const },

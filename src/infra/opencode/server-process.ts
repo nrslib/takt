@@ -1,16 +1,22 @@
+import { executionSecretRepresentations, getExecutionSecrets, withExecutionSecrets } from '../../shared/utils/execution-secrets.js';
 import type { ChildProcess } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import { randomBytes } from 'node:crypto';
 import { getErrorMessage } from '../../shared/utils/error.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
+import { addSensitiveValue, maskSensitiveRanges, sensitiveTextRanges, substringSensitiveRanges } from '../../shared/utils/sensitive-text.js';
 import { crossSpawn } from '../../shared/utils/spawn.js';
 import { buildEnvWithNestedObservabilitySnapshot } from '../../shared/telemetry/index.js';
+import { isMcpCredentialKey } from '../config/runtime-provider/mcp-credential-fields.js';
 import type { OpenCodeRuntime } from './runtime.js';
 import type { ManagedOpenCodeTransport } from './transport.js';
 import { createV2Transport } from './v2-transport.js';
+import type { ProtectedMcpStorage } from './protected-mcp-environment.js';
+import { TAKT_MCP_RELAY_INPUT, type OpenCodeMcpRelayInput } from './v2-contract.js';
 
 const OPENCODE_SERVER_HOSTNAME = '127.0.0.1';
 const CHILD_TERMINATION_GRACE_MS = 500;
+const OUTPUT_TAIL_MAX_CHARS = 2000;
 
 export interface OpenCodeServerStartOptions {
   runtime: OpenCodeRuntime;
@@ -18,17 +24,20 @@ export interface OpenCodeServerStartOptions {
   timeoutMs: number;
   config: Record<string, unknown>;
   mcpServerNames?: readonly string[];
+  mcpEnvironment?: Readonly<Record<string, string>>;
   childProcessEnv?: Readonly<Record<string, string>>;
   executionEnvironmentSnapshot?: NodeJS.ProcessEnv;
+  protectedMcp?: { configHome: string; storage: ProtectedMcpStorage; input: OpenCodeMcpRelayInput };
 }
 
 export interface OpenCodeServerProcess {
   client: ManagedOpenCodeTransport;
   close: () => Promise<void>;
-  onError: (listener: (error: Error) => void) => () => void;
+  onError: (listener: ServerErrorListener) => () => void;
 }
 
-type ServerErrorListener = (error: Error) => void;
+type ServerErrorArgs = [error: Error, pendingSessionCreations?: Promise<void>];
+type ServerErrorListener = (...args: ServerErrorArgs) => void;
 
 class OpenCodeServerStopError extends Error {
   constructor(cause: unknown) {
@@ -120,9 +129,22 @@ function stopChild(child: ChildProcess): Promise<void> {
   });
 }
 
-function formatServerExitError(output: string, code: number | null, signal: NodeJS.Signals | null): Error {
+function formatServerExitError(
+  output: string,
+  secretRepresentations: readonly string[],
+  cookieRepresentations: ReadonlySet<string>,
+  code: number | null,
+  signal: NodeJS.Signals | null,
+): Error {
   const cause = code === null ? String(signal) : String(code);
-  const detail = output.trim() === '' ? '' : `\nServer output: ${sanitizeSensitiveText(output)}`;
+  const tailStart = Math.max(0, output.length - OUTPUT_TAIL_MAX_CHARS);
+  const ranges = [
+    ...sensitiveTextRanges(output, cookieRepresentations),
+    ...substringSensitiveRanges(output, secretRepresentations),
+  ].filter(({ end }) => end > tailStart)
+    .map(({ start, end }) => ({ start: Math.max(0, start - tailStart), end: end - tailStart }));
+  const tail = maskSensitiveRanges(output.slice(tailStart), ranges).slice(-OUTPUT_TAIL_MAX_CHARS);
+  const detail = tail.trim() === '' ? '' : `\nServer output: ${tail}`;
   return new Error(`OpenCode server exited with code ${cause}${detail}`);
 }
 
@@ -130,30 +152,80 @@ function formatStreamError(stream: string, error: unknown): Error {
   return new Error(`OpenCode server ${stream} stream failed: ${sanitizeSensitiveText(getErrorMessage(error))}`);
 }
 
-export async function startOpenCodeServer(
-  options: OpenCodeServerStartOptions,
-): Promise<OpenCodeServerProcess> {
+export function startOpenCodeServer(options: OpenCodeServerStartOptions): Promise<OpenCodeServerProcess> {
+  return withExecutionSecrets(Object.values(options.mcpEnvironment ?? {}), () => spawnOpenCodeServer(options));
+}
+
+function collectMcpHeaderSecrets(
+  config: OpenCodeServerStartOptions['config'],
+  secrets: Set<string>,
+  headerValuesAndCookieComponents: Set<string>,
+): void {
+  const mcp = config.mcp;
+  if (typeof mcp !== 'object' || mcp === null || !('servers' in mcp)) return;
+  const { servers } = mcp;
+  if (typeof servers !== 'object' || servers === null) return;
+
+  const entries: unknown[] = Object.values(servers);
+  for (const server of entries) {
+    if (typeof server !== 'object' || server === null || !('type' in server) || server.type !== 'remote' || !('headers' in server)) continue;
+    const { headers } = server;
+    if (typeof headers !== 'object' || headers === null) continue;
+    for (const [name, value] of Object.entries(headers)) {
+      if (typeof value === 'string' && isMcpCredentialKey(name)) {
+        addSensitiveValue(secrets, value);
+        addSensitiveValue(headerValuesAndCookieComponents, value, name);
+      }
+    }
+  }
+}
+
+async function spawnOpenCodeServer(options: OpenCodeServerStartOptions): Promise<OpenCodeServerProcess> {
   const password = randomBytes(32).toString('base64url');
+  const secrets = new Set([...getExecutionSecrets(), password]);
+  const protection = options.protectedMcp;
+  if (protection !== undefined) secrets.add(protection.input.token);
+  const headerValuesAndCookieComponents = new Set<string>();
+  collectMcpHeaderSecrets(options.config, secrets, headerValuesAndCookieComponents);
+  const secretRepresentations = executionSecretRepresentations([...secrets]);
+  const cookieComponents = [...headerValuesAndCookieComponents].filter((value) => !secrets.has(value));
+  const cookieRepresentations = executionSecretRepresentations(cookieComponents);
+  const cookieSensitiveValues = new Set(cookieRepresentations);
+  // A value that straddles the display boundary must still be present in full for matching.
+  const longestRepresentation = Math.max(secretRepresentations[0]!.length, cookieRepresentations[0]?.length ?? 0);
+  const outputCaptureLength = OUTPUT_TAIL_MAX_CHARS + longestRepresentation - 1;
   const child = crossSpawn(
     options.runtime.command,
     ['serve', `--hostname=${OPENCODE_SERVER_HOSTNAME}`, `--port=${options.port}`],
     {
       env: {
         ...buildEnvWithNestedObservabilitySnapshot(process.env, options.childProcessEnv, options.executionEnvironmentSnapshot),
+        ...options.mcpEnvironment,
         OPENCODE_CONFIG_CONTENT: JSON.stringify(options.config),
         OPENCODE_PASSWORD: password,
+        [TAKT_MCP_RELAY_INPUT]: protection === undefined ? undefined : '1',
+        ...(protection === undefined ? {} : {
+          XDG_CONFIG_HOME: protection.configHome,
+          XDG_DATA_HOME: protection.storage.dataHome,
+          OPENCODE_DB: protection.storage.databasePath,
+          OPENCODE_CONFIG: undefined,
+          OPENCODE_CONFIG_DIR: undefined,
+          OPENCODE_CLI_CONFIG_CONTENT: undefined,
+          OPENCODE_CONFIG_PROJECT_DISABLE: '1',
+          OPENCODE_DISABLE_AUTOUPDATE: 'true',
+          OPENCODE_SERVER_PASSWORD: undefined,
+        }),
       },
     },
   );
 
   let output = '';
-  const OUTPUT_TAIL_MAX_CHARS = 2000;
   const stdoutDecoder = new StringDecoder('utf8');
   const stderrDecoder = new StringDecoder('utf8');
   let stdoutDecoderEnded = false;
   let stderrDecoderEnded = false;
   const appendOutput = (text: string): void => {
-    output = (output + text).slice(-OUTPUT_TAIL_MAX_CHARS);
+    output = (output + text).slice(-outputCaptureLength);
   };
   const finishStdoutOutput = (): void => {
     if (stdoutDecoderEnded) return;
@@ -171,14 +243,14 @@ export async function startOpenCodeServer(
   };
   let started = false;
   let closing = false;
-  let runtimeError: Error | undefined;
+  let runtimeError: ServerErrorArgs | undefined;
   const errorListeners = new Set<ServerErrorListener>();
   let removeProcessListeners: () => void = () => {};
 
-  const notifyRuntimeError = (error: Error): void => {
+  const notifyRuntimeError: ServerErrorListener = (...args) => {
     if (runtimeError !== undefined || closing) return;
-    runtimeError = error;
-    for (const listener of errorListeners) listener(error);
+    runtimeError = args;
+    for (const listener of errorListeners) listener(...args);
   };
 
   const url = await new Promise<string>((resolve, reject) => {
@@ -262,7 +334,7 @@ export async function startOpenCodeServer(
     const onChildExit = (code: number | null, signal: NodeJS.Signals | null): void => {
       if (started) {
         if (!closing) {
-          notifyRuntimeError(formatServerExitError(output, code, signal));
+          notifyRuntimeError(formatServerExitError(output, secretRepresentations, cookieSensitiveValues, code, signal));
           closing = true;
         }
         // `exit` is not stdio EOF; keep the data/end listeners so bytes that
@@ -270,7 +342,7 @@ export async function startOpenCodeServer(
         removeProcessEventHandlers();
         return;
       }
-      fail(formatServerExitError(output, code, signal));
+      fail(formatServerExitError(output, secretRepresentations, cookieSensitiveValues, code, signal));
     };
     const onChildClose = (): void => {
       finishOutput();
@@ -310,10 +382,15 @@ export async function startOpenCodeServer(
     child.stderr?.on('data', onStderrData);
     child.stdout?.once('end', onStdoutEnd);
     child.stderr?.once('end', onStderrEnd);
+    if (protection !== undefined) {
+      if (child.stdin == null) fail(new Error('OpenCode MCP relay requires a private startup input pipe'));
+      else child.stdin.end(JSON.stringify(protection.input));
+    }
   });
 
   try {
-    const client = await createV2Transport(url, password, options.mcpServerNames);
+    const protectionArgs: [] | [ServerErrorListener] = protection === undefined ? [] : [notifyRuntimeError];
+    const client = await createV2Transport(url, password, options.mcpServerNames, ...protectionArgs);
     let closePromise: Promise<void> | undefined;
     return {
       client,
@@ -327,7 +404,7 @@ export async function startOpenCodeServer(
       },
       onError: (listener) => {
         if (runtimeError !== undefined) {
-          listener(runtimeError);
+          listener(...runtimeError);
           return () => {};
         }
         errorListeners.add(listener);

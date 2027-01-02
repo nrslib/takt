@@ -13,6 +13,7 @@ import {
   type WorkflowDirEntry,
   type WorkflowSource,
 } from '../../infra/config/index.js';
+import { saveCompletedArtifactRunSummary } from '../../infra/pr-summary/service.js';
 import { createAssistantConversationPlan, type ConversationPlan } from '../interactive/conversationPlan.js';
 import { UndeliveredMessages } from '../interactive/undeliveredMessages.js';
 import type { ConversationMessage } from '../interactive/interactiveApplication.js';
@@ -326,6 +327,16 @@ export async function runWorkflowMakerTui(options: RunWorkflowMakerTuiOptions): 
               path: plan.artifactRoot,
               reason: sanitizeTerminalText(execution.reason ?? execution.lastMessage ?? 'unknown'),
               ...(report === undefined ? {} : { report }),
+            });
+          }
+          if (execution.runDirectory !== undefined) {
+            await saveCompletedArtifactRunSummary({
+              cwd: options.projectDir,
+              artifactRoot: plan.artifactRoot,
+              baseline: plan.files,
+              task: result.task,
+              runDirectory: execution.runDirectory,
+              reportDirectory: execution.reportDirectory,
             });
           }
           return getLabel(

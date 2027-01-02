@@ -456,6 +456,15 @@ describe('TUI conversation layer', () => {
     });
   });
 
+  it('shows a pending Grill Me decision as a reply when creating instructions directly', async () => {
+    const conversation = createConversation({ plan: createPlan('grill-me', 'readonly') });
+    mockCallAIWithRetry.mockResolvedValueOnce({ result: { content: 'Keep the alias?', success: true } });
+    const outcome = await conversation.createInstruction({
+      text: 'Rename the flag', abortSignal: new AbortController().signal, onAssistantChunk: () => {},
+    });
+    expect(outcome).toMatchObject({ kind: 'assistant_response', content: 'Keep the alias?' });
+  });
+
   it('should build a task instruction directly, skipping the chat turn', async () => {
     const conversation = createConversation({ userMessage: 'ship the login page' });
     mockCallAIWithRetry.mockResolvedValueOnce({

@@ -161,6 +161,8 @@ loop_monitors:
           reports: [fix-plan.md, fix-report.md, fix-verification.md]
           history: {previous: 2}
         - from_step: review-adjudication
+          fallback_from_step: final-gate
+          select_latest: true
           reports: [review-resolution.md]
           history: {previous: 2}
       persona: supervisor
@@ -180,6 +182,27 @@ loop_monitors:
             the option that stops repeating the loop.
           next: ABORT
         - condition: No feasible action can satisfy the requirements
+          next: ABORT
+  - cycle:
+      - remediation
+      - final-gate
+    threshold: 2
+    judge:
+      input_reports:
+        - from_step: remediation
+          reports:
+            - fix-plan.md
+          history: {previous: 1}
+        - from_step: final-gate
+          reports:
+            - review-resolution.md
+          history: {previous: 1}
+      persona: supervisor
+      instruction: loop-monitor-reviewers-fix
+      rules:
+        - condition: New evidence identifies concrete repair, investigation or verification that can proceed within scope
+          next: remediation
+        - condition: Rejection and no repair needed repeat on unchanged evidence, or no action can proceed
           next: ABORT
 steps:
   - name: initial-reviewers
@@ -217,8 +240,9 @@ steps:
           - fix-report.md
           - fix-verification.md
       - from_step: review-adjudication
+        fallback_from_step: final-gate
+        select_latest: true
         reports: [review-resolution.md]
-        previous_only: true
     uses: peer-review-suite-call
     vars:
       review_mode: follow_up
@@ -269,6 +293,11 @@ steps:
       - condition: The entire task must be replanned, including decisions about protection obligations or repair scope
         return: need_replan
   - name: final-gate
+    input_reports:
+      - from_step: remediation
+        reports:
+          - fix-plan.md
+        optional_if_unrun: true
     uses: peer-review-final-gate
     with:
       review_knowledge:
@@ -287,6 +316,8 @@ steps:
   - name: remediation
     input_reports:
       - from_step: review-adjudication
+        fallback_from_step: final-gate
+        select_latest: true
         reports: [review-resolution.md]
         history: {previous: 2}
     description: Plan repairs for issues selected by adjudication and resolve them through repeated implementation and independent verification.
@@ -319,6 +350,9 @@ steps:
     rules:
       - condition: COMPLETE
         next: reviewers
+      - condition: no_fix
+        optional_child_result: true
+        next: final-gate
       - condition: need_replan
         return: need_replan
       - condition: ABORT

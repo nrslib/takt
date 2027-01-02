@@ -1,4 +1,6 @@
+import { withProviderCredentialRedaction } from '../provider-credential-redaction.js';
 import { randomUUID } from 'node:crypto';
+import { SessionDiscardedBeforeDispatch } from '../../shared/types/session-dispatch.js';
 import type { AgentResponse, PermissionMode } from '../../core/models/index.js';
 import { createLogger, getErrorMessage } from '../../shared/utils/index.js';
 import { prepareClaudeMcpConfig } from '../claude/mcp-config.js';
@@ -254,7 +256,7 @@ function classifyError(
   };
 }
 
-export async function callClaudeHeadless(
+async function runClaudeHeadless(
   agentName: string,
   prompt: string,
   options: ClaudeHeadlessCallOptions,
@@ -264,7 +266,7 @@ export async function callClaudeHeadless(
   let cleanup: (() => Promise<void>) | undefined = options.preparedMcp === undefined || options.callerManagedMcp
     ? undefined
     : () => options.preparedMcp!.dispose();
-  let response: AgentResponse;
+  let response: AgentResponse | undefined;
   let terminalContent = '';
 
   try {
@@ -294,6 +296,10 @@ export async function callClaudeHeadless(
         });
         terminalContent = response.status === 'rate_limited' ? '' : parsed.content;
       } catch (raw) {
+        if (raw instanceof SessionDiscardedBeforeDispatch) {
+          if (response !== undefined) break;
+          throw raw;
+        }
         terminalContent = '';
         const error = raw as ExecError;
         toolExecutionObserved ||= hasToolExecutionEvent(error.stdout);
@@ -304,18 +310,15 @@ export async function callClaudeHeadless(
       await waitForRateLimitRetry(++retries, options.abortSignal);
     }
   } catch (raw) {
+    if (raw instanceof SessionDiscardedBeforeDispatch) throw raw;
     terminalContent = '';
     response = buildHeadlessErrorResponse(agentName, raw as ExecError, options);
-  }
-
-  try {
-    await cleanup?.();
-  } catch (raw) {
-    const cleanupError = raw as Error;
-    log.error('Failed to clean up Claude MCP config', {
-      agentName,
-      error: getErrorMessage(cleanupError),
-    });
+  } finally {
+    try {
+      await cleanup?.();
+    } catch (raw) {
+      log.error('Failed to clean up Claude MCP config', { agentName, error: getErrorMessage(raw) });
+    }
   }
 
   options.onStream?.({ type: 'result', data: {
@@ -342,4 +345,8 @@ function buildHeadlessErrorResponse(agentName: string, error: ExecError, options
       : { status: 'error' as const, content: classified.message, error: classified.message,
         ...(rejectedResume ? { failureCategory: 'session_continuation_unsupported' as const } : {}) }),
   };
+}
+
+export function callClaudeHeadless(agentName: string, prompt: string, options: ClaudeHeadlessCallOptions): Promise<AgentResponse> {
+  return withProviderCredentialRedaction([options.anthropicApiKey], options, (resolved) => runClaudeHeadless(agentName, prompt, resolved));
 }

@@ -1,0 +1,3 @@
+Start with the current decision and acceptance criteria. For each obligation, identify the smallest observation that would disprove completion. Trace it through the current code and recorded evidence. Reuse a checked path across obligations when the inputs and assumptions match. Record any missing path in the plan.
+
+Before another search, identify the unresolved question and how the answer could change the verdict. Reopen a settled finding when a changed requirement, dependency or counterexample undermines its evidence. After compaction, continue from the first unresolved obligation. Once every required check has a supported verdict or an explicit evidence gap, return the required report.

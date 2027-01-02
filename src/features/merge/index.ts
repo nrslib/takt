@@ -4,6 +4,8 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import type { MergeSettings } from '../../core/models/config-types.js';
 import type { WorkflowPrListWhere } from '../../core/models/workflow-system-input-types.js';
+import type { PrCiRerun } from '../../core/workflow/system/pr-ci.js';
+import { acceptsPrStatus, isMergeStatePending } from '../../core/workflow/system/pr-ci-policy.js';
 import { matchesPrWhere } from '../../core/workflow/system/pr-matcher.js';
 import { createPullRequestContext } from '../../core/workflow/pr-context.js';
 import { getGitProvider } from '../../infra/git/index.js';
@@ -42,6 +44,8 @@ import { isGoalCompletedWithoutPullRequest } from '../../infra/goals/state.js';
 import { GoalBranchSyncError, synchronizeGoalBranch } from '../../infra/goals/branch-sync.js';
 import { hasUnpublishedPrWork } from '../../infra/goals/git-command.js';
 import type { GoalPrClonePushIdentity } from '../../infra/goals/repository-push.js';
+import { resolveManagerConfig } from '../../infra/config/managerConfig.js';
+import { createManagerFinalReview } from './managerFinalReview.js';
 import { GoalStore } from '../../infra/goals/store.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
 import { synchronizeRetryPrHead } from './retry-sync.js';
@@ -71,6 +75,7 @@ interface MergeOptions {
 }
 
 interface PrWorkflowRequest {
+  readonly ciSlot?: WorkflowExecutionOptions['ciSlot'];
   readonly until?: 'prepare' | 'merge';
   readonly projectCwd: string;
   readonly prNumber: number;
@@ -140,13 +145,25 @@ async function createPrMergeTask(request: PrWorkflowRequest, runner: TaskRunner,
   request.abortSignal?.throwIfAborted();
   return goal === undefined
     ? runner.startPrMergeTask({ ...input, parentTaskName: request.parentTaskName })
-    : withGoalAgreementLock(request.projectCwd, goal.id, request.abortSignal, async () =>
-      runner.enqueuePrMergeTask({ ...input, goalId: goal.id }));
+    : withGoalAgreementLock(request.projectCwd, goal.id, request.abortSignal, (measureWrite) =>
+      runner.enqueuePrMergeTask({ ...input, goalId: goal.id }, request.abortSignal, measureWrite), true);
+}
+
+function readMergeGoal(projectCwd: string, goalId: string, task: TaskInfo) {
+  const data = task.data!;
+  const goal = withGoalExecutionLock(projectCwd, () => new GoalStore(projectCwd).getSync(goalId));
+  if (goal.status !== 'awaiting_merge' || goal.executionStatus !== 'active'
+    || goal.branch !== data.branch || goal.integrationBranch !== data.base_branch
+    || goal.pullRequest === undefined || goal.pullRequest.number !== data.pr_number || task.prUrl === undefined
+    || parseGitHubPullRequestTarget(goal.pullRequest.url).url !== parseGitHubPullRequestTarget(task.prUrl).url) {
+    throw new Error('Goal is no longer available for this PR merge task');
+  }
+  return goal;
 }
 
 export async function executePersistedPrMergeTask(
   task: TaskInfo, runner: TaskRunner, projectCwd: string,
-  abortSignal?: AbortSignal, display?: MergeDisplayOptions,
+  abortSignal?: AbortSignal, display?: MergeDisplayOptions, ciSlot?: WorkflowExecutionOptions['ciSlot'],
 ): Promise<PrMergeResult> {
   const data = task.data;
   const worktreePath = task.worktreePath;
@@ -175,13 +192,7 @@ export async function executePersistedPrMergeTask(
     if (goalId !== undefined) {
       // A retry can publish its running record without the goal lock. Read the goal only after
       // that record exists, under the same execution lock used to save a non-PR completion.
-      const goal = withGoalExecutionLock(projectCwd, () => new GoalStore(projectCwd).getSync(goalId));
-      if (goal.status !== 'awaiting_merge' || goal.executionStatus !== 'active'
-        || goal.branch !== data.branch || goal.integrationBranch !== data.base_branch
-        || goal.pullRequest?.number !== data.pr_number || task.prUrl === undefined
-        || parseGitHubPullRequestTarget(goal.pullRequest.url).url !== parseGitHubPullRequestTarget(task.prUrl).url) {
-        throw new Error('Goal is no longer available for this PR merge task');
-      }
+      readMergeGoal(projectCwd, goalId, task);
     }
     const settings = resolveMergeSettings(resolveConfigValue(projectCwd, 'merge'));
     const request: PrWorkflowRequest = {
@@ -190,7 +201,7 @@ export async function executePersistedPrMergeTask(
       settings: { ...settings, method: data.merge_method,
         concurrency: data.merge_concurrency ?? settings.concurrency,
         threatCheckMaxDiffBytes: data.merge_threat_check_max_diff_bytes ?? settings.threatCheckMaxDiffBytes },
-      abortSignal: signal, display,
+      abortSignal: signal, display, ciSlot,
     };
     const run = (account: string | undefined) => runPrMergeWorkflow(request, runningTask, runner, runSlug, account);
     const useRepositoryPush = data.goal_id !== undefined && loadProjectConfig(projectCwd).manager?.goalPrPushAuth === 'repository';
@@ -387,7 +398,7 @@ async function runPrMergeWorkflow(
     })
     : (await git(['rev-parse', 'HEAD'])).stdout.trim();
   if (!isRetry && headSha !== details.headSha) throw new Error('PR head changed since clone preparation');
-  if (!isRetry) runner.recordPrMergeClonePrepared(task.name, task.executionId);
+  if (!isRetry) runner.recordPrMergeClonePrepared(task.name, task.executionId, headSha);
   else runner.recordPrMergeKnownRemoteHead(task.name, details.headSha, task.executionId);
   if (!details.sameRepository) {
     const check = await checkForkThreats({
@@ -428,7 +439,37 @@ async function runPrMergeWorkflow(
       },
     };
   }
+  const prUrl = request.pullRequest?.url ?? details.prUrl;
+  const fetchStatus = provider.fetchPrStatus.bind(provider);
+  const fetchDetails = provider.fetchPrDetails.bind(provider);
+  const fetchCurrentHead = async () => {
+    const latest = await fetchDetails(request.prNumber, request.projectCwd, request.abortSignal);
+    assertSavedPrMergeIdentity(data, latest, request.prNumber);
+    return latest.headSha;
+  };
+  const goalId = data.goal_id;
+  let preparation: { head: string; rerun?: PrCiRerun } | undefined;
+  const reviewConfig = goalId === undefined ? undefined : resolveManagerConfig(request.projectCwd).finalReview;
+  const finalReview = goalId !== undefined && reviewConfig?.enabled
+    ? createManagerFinalReview({
+      config: reviewConfig, goalId, prNumber: request.prNumber,
+      onPreparationComment: data.merge_until === 'prepare' ? (head, rerun) => { preparation = { head, rerun }; } : undefined,
+      projectCwd: request.projectCwd, git, abortSignal: request.abortSignal,
+      readGoal: () => readMergeGoal(request.projectCwd, goalId, task),
+      preparedHead: reusePreparedHead ? headSha : undefined,
+      refreshTarget: async () => {
+        await cloneGit.operations.fetch('base', toLocalBranchRef(details.baseBranch));
+        return fetchCurrentHead();
+      },
+      status: () => fetchStatus(request.prNumber, request.projectCwd,
+        { signal: request.abortSignal, ci: request.settings.ci }),
+    }) : undefined;
+  const executionId = task.executionId;
   const result = await runWorkflowExecution({
+    ...(goalId === undefined || executionId === undefined ? {} : {
+      assertExecutionCurrent: () => runner.assertCurrentTaskExecution(task.name, executionId),
+    }),
+    ...(finalReview && { finalReview }),
     ...request.display,
     eventSink: (event) => {
       if (event.type === 'progress' && event.level === 'warn') {
@@ -454,10 +495,12 @@ async function runPrMergeWorkflow(
       ...(task.sourceRunSlug === undefined ? {} : { sourceRunSlug: task.sourceRunSlug }),
       resumeMode: task.resumeMode,
     } }),
+    ciSlot: request.ciSlot,
     prContext, prExecutionContext: {
       ci: request.settings.ci,
       prNumber: request.prNumber, headBranch: details.headBranch, baseBranch: details.baseBranch,
-      ...(request.pullRequest === undefined ? {} : { prUrl: request.pullRequest.url }),
+      ...(prUrl === undefined ? {} : { prUrl }),
+      ...(request.pullRequest === undefined ? {} : { selectedPrUrl: request.pullRequest.url }),
       headSha,
       headRepositoryUrl: cloneGit.headRepositoryUrl, headRepositoryPushUrls: cloneGit.headRepositoryPushUrls,
       ...(reusePreparedHead ? { preparedHeadSha: headSha } : {}),
@@ -479,10 +522,40 @@ async function runPrMergeWorkflow(
     skipWorktreeRuntimeProtection: true,
   }, ...(request.pullRequest === undefined ? [] : [{ gitProvider: provider }]));
   if (!result.success) log.error('PR workflow failed', { prNumber: request.prNumber });
-  const { merged, headSha: publishedHeadSha } = await provider.fetchPrStatus(request.prNumber, request.projectCwd,
-    { signal: request.abortSignal });
+  const notifiedHead = preparation?.head;
+  // A custom comment can complete its workflow without producing a reusable prepared head.
+  async function readCompletionStatus() {
+    const current = await fetchStatus(request.prNumber, request.projectCwd,
+      { signal: request.abortSignal, ...(preparation && { ci: request.settings.ci, rerun: preparation.rerun }) });
+    if (notifiedHead && !current.merged) {
+      if (current.headSha !== notifiedHead || await fetchCurrentHead() !== notifiedHead) {
+        throw new Error('PR head changed after the preparation comment');
+      }
+      if (result.preparedPrHeadSha !== undefined && (!acceptsPrStatus(current) || isMergeStatePending(current))) {
+        throw new Error('PR checks no longer pass after the preparation comment');
+      }
+    }
+    return current;
+  }
+  const status = await readCompletionStatus().catch((error: unknown) => {
+    if (notifiedHead && !request.abortSignal?.aborted) {
+      try {
+        const correction = provider.commentOnPr(request.prNumber,
+          `TAKT could not confirm preparation for head ${notifiedHead}. Disregard the earlier preparation notice and recheck this PR before merging.`,
+          request.projectCwd);
+        if (!correction.success) throw new Error(correction.error);
+      } catch (failure) {
+        throw new Error(`${getErrorMessage(error)}. Could not post correction: ${sanitizeSensitiveText(getErrorMessage(failure))}`);
+      }
+    }
+    throw error;
+  });
+  const { merged, headSha: publishedHeadSha } = status;
   const preparedPrHeadSha = data.goal_id !== undefined && data.merge_until === 'prepare' && result.success && !merged
     && result.preparedPrHeadSha === publishedHeadSha ? result.preparedPrHeadSha : undefined;
+  if (result.success && !merged && finalReview && !notifiedHead) {
+    await finalReview.run(request.prNumber, result.preparedPrHeadSha ?? publishedHeadSha, head => head);
+  }
   return { success: result.success, merged, headSha: publishedHeadSha,
     ...(preparedPrHeadSha === undefined ? {} : { preparedPrHeadSha }),
     ...(!result.success && result.reason !== undefined ? { failureReason: sanitizeSensitiveText(result.reason) } : {}),

@@ -301,7 +301,7 @@ steps:
         - unit-testing
         - e2e-testing
       review_instruction:
-        simple-review-coding
+        simple-follow-up-coding-review
     dynamic_facets:
       pool: coding-facets
     rules:
@@ -355,6 +355,8 @@ steps:
       from_step: remediation
       reports:
         - review-resolution.md
+        - name: fix-plan.md
+          optional: true
       optional_if_unrun: true
     tags:
       - review

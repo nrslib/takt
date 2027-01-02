@@ -16,7 +16,9 @@ import { Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
-import { loadProjectConfig } from '../infra/config/project/projectConfig.js';
+import { parse } from 'yaml';
+import { WorkflowOverridesSchema } from '../core/models/config-schemas.js';
+import { normalizeWorkflowOverrides } from '../infra/config/configNormalizers.js';
 import { describe, expect, it, vi } from 'vitest';
 import type { JsonTestResults } from 'vitest/reporters';
 import {
@@ -48,6 +50,7 @@ import {
 
 interface PackageManifest {
   scripts: Record<string, string>;
+  overrides?: { 'adm-zip'?: string };
 }
 
 const manifest = JSON.parse(
@@ -155,7 +158,7 @@ if (reportArg !== undefined && !['empty', 'fail'].includes(mode)) {
     writeFileSync(reportArg.slice('--outputFile.json='.length), JSON.stringify({
       success: true,
       testResults: [{
-        name: process.cwd() + '/' + args[2],
+        name: process.cwd() + '/' + args.find((arg) => arg.endsWith('.test.ts')),
         status: 'passed',
         assertionResults: [
           { status: 'passed', title: 'a completed case' },
@@ -617,33 +620,30 @@ describe('release verification wiring', () => {
   });
 
   it.each([
+    { npmBehavior: 'pass', status: 0, message: '' },
     { npmBehavior: 'empty', status: 1, message: 'without a test report' },
     { npmBehavior: 'fail', status: 23, message: '' },
-  ] as const)('propagates a classification failure when npm returns $npmBehavior', ({ npmBehavior, status, message }) => {
+    { npmBehavior: 'partial', status: 1, message: 'did not pass' },
+    { npmBehavior: 'windows-skips', status: process.platform === 'win32' ? 0 : 1, message: '' },
+  ] as const)('runs only the classified suite for an IT change and handles $npmBehavior', ({ npmBehavior, status, message }) => {
+    const testFile = 'src/__tests__/it-classification-fixture.test.ts';
     withChangedInputFixture({
-      'package.json': JSON.stringify({ scripts: { test: 'node scripts/run-npm-test.mjs' } }),
+      [testFile]: 'export const fixture = false;',
     }, ({ write, run }) => {
-      write('package.json', JSON.stringify({ scripts: { test: 'node --version' } }));
+      write(testFile, 'export const fixture = true;');
 
       const execution = run('check-changed-it-wiring.mjs', [], npmBehavior);
       expect(execution.status, execution.stderr).toBe(status);
-      expect(readChangedInputRun(execution.stdout).invocation.slice(0, 3)).toEqual(['test', '--', wiringTestPath]);
+      const { record, invocation } = readChangedInputRun(execution.stdout);
+      expect(record).toMatchObject({
+        changedClassificationInputs: [],
+        integrationTests: [testFile],
+      });
+      expect(invocation).toEqual([
+        'run', 'test:it:heavy:parallel', '--ignore-scripts', '--',
+        '--reporter=dot', '--reporter=json', expect.stringMatching(/^--outputFile\.json=/), wiringTestPath,
+      ]);
       if (message.length > 0) expect(execution.stderr).toContain(message);
-    });
-  });
-
-  it.each([
-    { npmBehavior: 'partial', exitCode: 1 },
-    { npmBehavior: 'windows-skips', exitCode: process.platform === 'win32' ? 0 : 1 },
-  ] as const)('validates classification coverage for $npmBehavior', ({ npmBehavior, exitCode }) => {
-    withChangedInputFixture({
-      'package.json': JSON.stringify({ scripts: { 'test:types': 'tsc -p tsconfig.tests.json' } }),
-    }, ({ write, run }) => {
-      write('package.json', JSON.stringify({ scripts: { 'test:types': 'node --version' } }));
-
-      const execution = run('check-changed-it-wiring.mjs', [], npmBehavior);
-      expect(execution.status, execution.stderr).toBe(exitCode);
-      expect(readChangedInputRun(execution.stdout).invocation.slice(0, 3)).toEqual(['test', '--', wiringTestPath]);
     });
   });
 
@@ -663,12 +663,16 @@ describe('release verification wiring', () => {
     { check: 'build', input: 'src/added file.ts', withBaseline: false },
     { check: 'lint', input: 'scripts/daemon-lint-rules.mjs', withBaseline: true },
     { check: 'build', input: 'src/shared/prompts/ja/perform_phase1_message.md', withBaseline: true },
+    { check: 'build', input: 'src/shared/prompts/ja/director/knowledge/conversation.md', withBaseline: true },
     { check: 'lint', input: 'package-lock.json', withBaseline: false },
     { check: 'build', input: 'web-ui/src/features/conversation/conversation.tsx', withBaseline: true },
     { check: 'lint', input: 'web-ui/src/features/conversation/conversation.tsx', withBaseline: false },
     { check: 'build', input: 'web-ui/public/markdown-view.js', withBaseline: true },
     { check: 'lint', input: 'web-ui/public/markdown-view.js', withBaseline: true },
     { check: 'build', input: 'web-ui/public/markdown-view.d.ts', withBaseline: true },
+    { check: 'build', input: 'web-ui/public/speech-input.js', withBaseline: true },
+    { check: 'lint', input: 'web-ui/public/speech-input.js', withBaseline: true },
+    { check: 'build', input: 'web-ui/public/speech-input.d.ts', withBaseline: true },
   ])('runs $check for the changed input $input', ({ check, input, withBaseline }) => {
     withChangedInputFixture({
       'docs/README.md': 'Baseline',
@@ -760,7 +764,10 @@ describe('release verification wiring', () => {
   });
 
   it('loads the project completion gates for every editing step that requires build and lint', () => {
-    const overrides = loadProjectConfig(process.cwd()).workflowOverrides?.steps;
+    const configFile = new URL('../../.takt/config.yaml', import.meta.url);
+    // A synced project config can also contain settings for the TAKT version driving the run.
+    const config = parse(readFileSync(configFile, 'utf8')) as { workflow_overrides?: unknown } | null;
+    const overrides = normalizeWorkflowOverrides(WorkflowOverridesSchema.parse(config?.workflow_overrides))?.steps;
     for (const step of ['implement', 'reimplement', 'fix', 'fix-retry', 'ai-antipattern-fix']) {
       const gates = overrides?.[step]?.qualityGates;
       for (const check of ['build', 'lint']) {
@@ -973,6 +980,17 @@ describe('release verification wiring', () => {
     expect(packageJson.scripts.test).toContain('test:types');
   });
 
+  it('locks adm-zip to the version specified by the root override', () => {
+    const packageLock = JSON.parse(
+      readFileSync(new URL('../../package-lock.json', import.meta.url), 'utf-8'),
+    ) as { packages?: Record<string, { version?: string }> };
+    const override = manifest.overrides?.['adm-zip'];
+    const lockedVersion = packageLock.packages?.['node_modules/adm-zip']?.version;
+
+    expect(override, 'package.json overrides.adm-zip').toEqual(expect.stringMatching(/\S/));
+    expect(lockedVersion, 'package-lock.json adm-zip version').toBe(override);
+  });
+
   it.each([
     ['path boundary', ['canonical-path-boundary.test.ts', 'pathBoundary.test.ts']],
     ['MCP path scope', ['mcp-path-scope.test.ts']],
@@ -1028,6 +1046,16 @@ ${invocation};`;
       target: 'statusLine.test.ts',
       script: 'test:it:light',
       normalized: 'src/__tests__/statusLine.test.ts',
+    },
+    {
+      target: 'src/__tests__/it-opencode-v2-assistant-mcp.test.ts',
+      script: 'test:it:light',
+      normalized: 'src/__tests__/it-opencode-v2-assistant-mcp.test.ts',
+    },
+    {
+      target: 'src/__tests__/it-opencode-v2-workflow-recovery.test.ts',
+      script: 'test:it:heavy:parallel',
+      normalized: 'src/__tests__/it-opencode-v2-workflow-recovery.test.ts',
     },
     {
       target: 'src/__tests__/taskDeleteActions.test.ts',

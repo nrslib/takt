@@ -7,7 +7,8 @@
  * The helper does not terminate the process; routing the error to the
  * caller's existing failure path is the callback's responsibility.
  *
- * Returns a teardown function that removes every listener it registered. The
+ * Each emitter releases its own guard on close, even if the SDK removes the
+ * child process listeners first. The returned function removes all guards. The
  * teardown function is idempotent and safe to call multiple times.
  */
 
@@ -17,18 +18,11 @@ export type ChildProcessStreamSource = 'process' | 'stdin' | 'stdout' | 'stderr'
 
 type ChildProcessStreamErrorHandler = (error: Error, source: ChildProcessStreamSource) => void;
 
-type RegisteredListener = {
-  emitter: NodeJS.EventEmitter;
-  handler: (error: Error) => void;
-};
-
 export function guardChildProcessStreams(
   child: ChildProcess,
   onError: ChildProcessStreamErrorHandler,
 ): () => void {
-  let tornDown = false;
-
-  const listeners: RegisteredListener[] = [];
+  const cleanups: Array<() => void> = [];
 
   const register = (
     emitter: NodeJS.EventEmitter | null | undefined,
@@ -40,8 +34,13 @@ export function guardChildProcessStreams(
     const handler = (error: Error): void => {
       onError(error, source);
     };
+    const cleanup = (): void => {
+      emitter.removeListener('error', handler);
+      emitter.removeListener('close', cleanup);
+    };
     emitter.on('error', handler);
-    listeners.push({ emitter, handler });
+    emitter.once('close', cleanup);
+    cleanups.push(cleanup);
   };
 
   register(child, 'process');
@@ -50,13 +49,9 @@ export function guardChildProcessStreams(
   register(child.stderr, 'stderr');
 
   return function teardown(): void {
-    if (tornDown) {
-      return;
+    for (const cleanup of cleanups) {
+      cleanup();
     }
-    tornDown = true;
-    for (const { emitter, handler } of listeners) {
-      emitter.removeListener('error', handler);
-    }
-    listeners.length = 0;
+    cleanups.length = 0;
   };
 }

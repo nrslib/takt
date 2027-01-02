@@ -1,7 +1,13 @@
 import type { SessionMessageInfo, FormInfo } from '@opencode/client';
 import { loadManagedSdk } from '../managed-providers/loader.js';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { ManagedOpenCodeTransport, OpenCodeMessage, OpenCodeResolvedModel } from './transport.js';
+import {
+  OpenCodeCancelledSessionCleanupError,
+  OpenCodeMcpConnectionError,
+  type ManagedOpenCodeTransport,
+  type OpenCodeMessage,
+  type OpenCodeResolvedModel,
+} from './transport.js';
 import type { OpenCodeStreamEvent } from './OpenCodeStreamHandler.js';
 import { TAKT_V2_METADATA_KEY, TAKT_V2_PLUGIN_ID, toV2Tools } from './v2-contract.js';
 import { v2EventTranslator } from './v2-events.js';
@@ -40,16 +46,61 @@ function messageFromV2(message: SessionMessageInfo): OpenCodeMessage {
   };
 }
 
-export async function createV2Transport(baseUrl: string, password: string, mcpServerNames: readonly string[] = []): Promise<ManagedOpenCodeTransport> {
+export async function createV2Transport(
+  baseUrl: string,
+  password: string,
+  mcpServerNames: readonly string[] = [],
+  onProtectedInitializationError?: (error: Error, pendingSessionCreations?: Promise<void>) => void,
+): Promise<ManagedOpenCodeTransport> {
   const { modules, directory, stale } = await loadManagedSdk('opencode');
   const [{ OpenCode }] = modules;
   const client = OpenCode.make({ baseUrl, headers: { Authorization: `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}` } });
   const forms = new Map<string, FormInfo>();
+  const pendingSessionCreations = new Set<Promise<void>>();
+
+  function trackSessionCreation(): () => void {
+    let complete!: () => void;
+    const creation = new Promise<void>((resolve) => { complete = resolve; });
+    pendingSessionCreations.add(creation);
+    return () => {
+      pendingSessionCreations.delete(creation);
+      complete();
+    };
+  }
+
+  async function awaitSessionPlugin(
+    location: { directory: string },
+    signal?: AbortSignal,
+    initializeLocation = false,
+  ): Promise<void> {
+    const activationSignal = signal === undefined ? AbortSignal.timeout(10_000) : AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
+    try {
+      if (initializeLocation) await client.location.get({ location }, { signal: activationSignal });
+      while (true) {
+        const plugins = await client.plugin.list({ location }, { signal: activationSignal });
+        const plugin = plugins.data.find((item) => item.id === TAKT_V2_PLUGIN_ID);
+        if (plugin?.state.status === 'active') return;
+        if (plugin?.state.status === 'failed' || activationSignal.aborted
+          || (onProtectedInitializationError === undefined && plugins.data.length > 0)) {
+          throw new Error('The TAKT OpenCode v2 session plugin is not active; refusing to send an unrestricted prompt');
+        }
+        await delay(50, undefined, { signal: activationSignal });
+      }
+    } catch (error) {
+      if (onProtectedInitializationError === undefined || signal?.aborted) throw error;
+      const failure = new Error('The TAKT OpenCode MCP relay protection did not initialize');
+      const pendingArgs: [] | [Promise<void>] = pendingSessionCreations.size === 0 ? []
+        : [Promise.all(pendingSessionCreations).then(() => undefined)];
+      onProtectedInitializationError(failure, ...pendingArgs);
+      throw failure;
+    }
+  }
 
   return {
     sdkState: { directory, stale },
     async resolveModel(input, options): Promise<OpenCodeResolvedModel> {
       const location = { directory: input.directory };
+      if (onProtectedInitializationError !== undefined) await awaitSessionPlugin(location, options?.signal, true);
       if (input.agent !== undefined) {
         const agents = await client.agent.list({ location }, options);
         const agent = agents.data.find((item) => item.name === input.agent || item.id === input.agent);
@@ -63,6 +114,7 @@ export async function createV2Transport(baseUrl: string, password: string, mcpSe
         }
       }
       if (input.sessionID !== undefined) {
+        input.validateSession?.();
         const session = await client.session.get({ sessionID: input.sessionID }, options);
         if (session.location.directory !== input.directory) throw new Error('OpenCode v2 session belongs to a different directory');
         if (session.model !== undefined) {
@@ -79,8 +131,27 @@ export async function createV2Transport(baseUrl: string, password: string, mcpSe
     },
     session: {
       async create(input, options) {
-        const session = await client.session.create({ location: { directory: input.directory }, agent: 'takt' }, options);
-        return { data: { id: session.id } };
+        const location = { directory: input.directory };
+        const completeCreation = onProtectedInitializationError === undefined ? undefined : trackSessionCreation();
+        try {
+          const session = await client.session.create({ location, agent: 'takt' }, options);
+          if (completeCreation !== undefined) {
+            try {
+              await awaitSessionPlugin(location, options?.signal);
+              options?.signal?.throwIfAborted();
+            } catch (error) {
+              try {
+                await client.session.remove({ sessionID: session.id }, { signal: AbortSignal.timeout(5_000) });
+              } catch {
+                throw new OpenCodeCancelledSessionCleanupError();
+              }
+              throw error;
+            }
+          }
+          return { data: { id: session.id } };
+        } finally {
+          completeCreation?.();
+        }
       },
       async get(input, options) {
         return { data: await client.session.get({ sessionID: input.sessionID }, options) };
@@ -89,6 +160,7 @@ export async function createV2Transport(baseUrl: string, password: string, mcpSe
         const messages: OpenCodeMessage[] = [];
         let cursor: string | undefined;
         do {
+          input.validateSession?.();
           const page = await client.message.list({ sessionID: input.sessionID, limit: 100, ...(cursor === undefined ? { order: 'asc' as const } : { cursor }) }, options);
           messages.push(...page.data.filter((message) => !sessionStateMessageTypes.has(message.type)).map(messageFromV2));
           cursor = page.cursor.next ?? undefined;
@@ -98,34 +170,28 @@ export async function createV2Transport(baseUrl: string, password: string, mcpSe
       async promptAsync(input, options) {
         const location = { directory: input.directory };
         // The v2 inventory does not await cold-location plugin activation.
-        const activationSignal = options?.signal === undefined ? AbortSignal.timeout(10_000) : AbortSignal.any([options.signal, AbortSignal.timeout(10_000)]);
-        while (true) {
-          const plugins = await client.plugin.list({ location }, { ...options, signal: activationSignal });
-          const plugin = plugins.data.find((item) => item.id === TAKT_V2_PLUGIN_ID);
-          if (plugin?.state.status === 'active') break;
-          if (plugins.data.length > 0 || activationSignal.aborted) {
-            throw new Error('The TAKT OpenCode v2 session plugin is not active; refusing to send an unrestricted prompt');
-          }
-          await delay(50, undefined, { signal: activationSignal });
-        }
+        await awaitSessionPlugin(location, options?.signal);
         const tools = toV2Tools(input.tools);
         const expectedMcpTools = Object.entries(input.tools).filter(([name, enabled]) => enabled && !managedTools.has(name)).map(([name]) => name);
         const approvedServers = input.allowedMcpServers ?? [];
-        if (expectedMcpTools.length > 0 || input.allowConfiguredMcpTools === true || approvedServers.length > 0) {
+        const configuredServers = input.allowConfiguredMcpTools === true ? mcpServerNames : [];
+        const observedServers = new Set([...configuredServers, ...approvedServers, ...(input.allowedMcpToolServers ?? [])]);
+        const checkMcpStatus = input.allowConfiguredMcpTools === true || observedServers.size > 0;
+        if (expectedMcpTools.length > 0 || checkMcpStatus) {
           // v2 connects MCP asynchronously and debounces tool registration after discovery.
           // Wait for the actual registry, not merely the server's connected status.
           const readySignal = options?.signal === undefined ? AbortSignal.timeout(30_000) : AbortSignal.any([options.signal, AbortSignal.timeout(30_000)]);
           while (true) {
             const inventory = await client.rpc.call({ rpcID: TAKT_V2_PLUGIN_ID, method: 'tools', location, input: null }, { signal: readySignal });
             const registered = toolInventory(inventory.output);
-            const servers = input.allowConfiguredMcpTools === true ? (await client.mcp.list({ location }, { signal: readySignal })).data : [];
-            const enabled = servers.filter((server) => mcpServerNames.includes(server.name) && server.status.status !== 'disabled');
-            const failed = enabled.find((server) => server.status.status === 'failed' || server.status.status === 'needs_auth');
-            if (failed !== undefined) throw new Error(`OpenCode v2 MCP server ${failed.name} is ${failed.status.status}`);
-            const configuredServers = input.allowConfiguredMcpTools === true
-              ? mcpServerNames.filter((name) => !servers.some((server) => server.name === name && server.status.status === 'disabled'))
-              : [];
-            const namespaces = [...configuredServers, ...approvedServers].map((name) => name.replace(/[^a-zA-Z0-9_-]/g, '_'));
+            const servers = checkMcpStatus ? (await client.mcp.list({ location }, { signal: readySignal })).data : [];
+            const failed = servers.find((server) => observedServers.has(server.name)
+              && (server.status.status === 'failed' || server.status.status === 'needs_auth'));
+            if (failed !== undefined) {
+              throw new OpenCodeMcpConnectionError(`OpenCode v2 MCP server ${failed.name} is ${failed.status.status}`);
+            }
+            const enabledConfiguredServers = configuredServers.filter((name) => !servers.some((server) => server.name === name && server.status.status === 'disabled'));
+            const namespaces = [...enabledConfiguredServers, ...approvedServers].map((name) => name.replace(/[^a-zA-Z0-9_-]/g, '_'));
             if (expectedMcpTools.every((name) => registered.some((tool) => tool.id === name)) && namespaces.every((namespace) => registered.some((tool) => tool.namespace === namespace))) {
               for (const tool of registered) {
                 if (tool.namespace !== undefined && namespaces.includes(tool.namespace)) tools[tool.id] = true;
@@ -140,8 +206,10 @@ export async function createV2Transport(baseUrl: string, password: string, mcpSe
         const deniedActions = new Set(Object.keys(tools).filter((tool) => tool !== 'skill')
           .map((tool) => tool === 'write' || tool === 'patch' ? 'edit' : tool)
           .filter((action) => !actions.has(action)));
+        input.validateSession?.();
         const session = await client.session.get({ sessionID: input.sessionID }, options);
         if (session.location.directory !== input.directory) throw new Error('OpenCode v2 session belongs to a different directory');
+        input.validateSession?.();
         await client.session.update({
           sessionID: input.sessionID,
           permissions: [
@@ -163,12 +231,17 @@ export async function createV2Transport(baseUrl: string, password: string, mcpSe
             }),
           } },
         }, options);
+        input.validateSession?.();
         await client.session.switchAgent({ sessionID: input.sessionID, agent: input.agent }, options);
+        input.validateSession?.();
         await client.session.switchModel({ sessionID: input.sessionID, model: {
           providerID: input.model.providerID, id: input.model.modelID, ...(input.variant === undefined ? {} : { variant: input.variant }),
         } }, options);
         const text = input.parts.map((part) => part.text).join('\n');
-        await client.session.prompt({ sessionID: input.sessionID, text }, options);
+        input.validateSession?.();
+        const sent = client.session.prompt({ sessionID: input.sessionID, text }, options);
+        input.onPromptDispatch?.();
+        await sent;
       },
       async abort(input, options) {
         await client.session.interrupt({ sessionID: input.sessionID }, options);
@@ -176,7 +249,9 @@ export async function createV2Transport(baseUrl: string, password: string, mcpSe
         return { data: true };
       },
       async summarize(input, options) {
+        input.validateSession?.();
         await client.session.switchModel({ sessionID: input.sessionID, model: { providerID: input.providerID, id: input.modelID } }, options);
+        input.validateSession?.();
         await client.session.compact({ sessionID: input.sessionID }, options);
       },
     },

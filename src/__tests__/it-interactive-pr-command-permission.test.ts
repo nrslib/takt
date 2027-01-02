@@ -48,7 +48,7 @@ describe('interactive PR command permission', () => {
     cwd = mkdtempSync(join(tmpdir(), 'takt-interactive-pr-'));
     harness.cwd = cwd;
     mkdirSync(join(cwd, '.takt', 'workflows'), { recursive: true });
-    writeFileSync(getGlobalConfigPath(), stringify({ workflow_system_commands: { custom_scripts: false } }));
+    writeFileSync(getGlobalConfigPath(), stringify({ workflow_system_commands: { custom_scripts: false }, pr_summary: { enabled: false } }));
     invalidateGlobalConfigCache();
     invalidateAllResolvedConfigCache();
     process.stdin.isTTY = true;

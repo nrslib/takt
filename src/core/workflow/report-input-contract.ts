@@ -77,10 +77,24 @@ export function reportInputNames(
       const fallback = workflow.steps.find((step) => step.name === input.fallbackFromStep);
       if (fallback === undefined || fallback.kind === 'system' || fallback.name === consumer.name
         || fallback.name === source.name) throw new Error(`Invalid report input fallback source "${input.fallbackFromStep}"`);
-      const fallbackPaths = [...new Set(collect(fallback, workflow, [getWorkflowReference(workflow)], selected))];
       const names = (values: readonly string[]) => values.map((path) => basename(path)).sort();
-      if (JSON.stringify(names(paths)) !== JSON.stringify(names(fallbackPaths))) {
-        throw new Error(`Report input fallback "${input.fallbackFromStep}" has a different report contract`);
+      if (input.selectLatest) {
+        for (const producer of [source, fallback]) {
+          if (producer.kind === 'workflow_call' || producer.parallel !== undefined || !selected) {
+            throw new Error('select_latest requires explicit reports from two direct report producers');
+          }
+          const outputs = names(getReportFiles(producer.outputContracts));
+          for (const report of selected) {
+            if (outputs.filter((name) => name === report).length !== 1) {
+              throw new Error(`Report "${report}" must match exactly one output of "${producer.name}"`);
+            }
+          }
+        }
+      } else {
+        const fallbackPaths = [...new Set(collect(fallback, workflow, [getWorkflowReference(workflow)], selected))];
+        if (JSON.stringify(names(paths)) !== JSON.stringify(names(fallbackPaths))) {
+          throw new Error(`Report input fallback "${input.fallbackFromStep}" has a different report contract`);
+        }
       }
     }
     if (selected !== undefined) {

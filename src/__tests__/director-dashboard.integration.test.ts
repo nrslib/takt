@@ -1,18 +1,26 @@
+import { RED_PIXEL_PNG, TIMED_RECORDING } from './helpers/summary-media-fixture.js';
+import { summaryBrowserFixture } from './helpers/summary-browser.js';
 import * as agentUsecases from '../agents/agent-usecases.js';
 import { createElement } from 'react';
 import { render } from 'ink-testing-library';
 import { DirectorView } from '../features/director/DirectorView.js';
 import { directorNotificationTargetPrefix } from '../features/director/notificationDisplay.js';
+import { ManagerView } from '../features/manager/ManagerView.js';
+import * as directorNoticeDisplay from '../features/director/notificationDisplay.js';
 import type { AssistantCliOverrides } from '../core/config/provider-resolution.js';
 import type { TurnResult } from '../core/daemon/messages.js';
 import { buildRunPaths, buildRunPathsFromRunsDirectory } from '../core/workflow/run/run-paths.js';
+import { displayedConversationMessage } from '../shared/conversations/message-attachment.js';
 import { MAX_INLINE_IMAGE_BYTES } from '../shared/types/image-attachments.js';
+import { GoalProposalRequestSchema, type GoalProposalRequest } from '../shared/types/goal-proposal-request.js';
+import { makeGoalRequest } from '../features/manager/goalProposalRequest.js';
 import { stripAnsi } from '../shared/utils/text.js';
 import { appendFile, mkdir, readFile, readdir, realpath, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { once } from 'node:events';
 import type { Server } from 'node:http';
+import type { Socket } from 'node:net';
 import type { Worker as ThreadWorker, WorkerOptions } from 'node:worker_threads';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
@@ -26,16 +34,20 @@ import { FileWatchRecords } from '../infra/daemon/watchRecords.js';
 import * as privateFiles from '../infra/daemon/privateFile.js';
 import { createConversationIpcServer } from '../features/daemon/conversationIpcServer.js';
 import { connectConversationIpc, DIRECTOR_HELLO_ID } from '../features/daemon/conversationReadiness.js';
+import * as conversationReadiness from '../features/daemon/conversationReadiness.js';
+import * as daemonLifecycle from '../features/daemon/lifecycle.js';
 import * as conversationFrames from '../features/daemon/conversationFrames.js';
 import { ConversationRequestSchema } from '../features/daemon/conversationRequests.js';
 import { TaskDispatcher } from '../features/daemon/taskDispatcher.js';
 import * as proposalFormalVerification from '../features/manager/proposalFormalVerification.js';
-import { makeGoalRequest } from '../features/manager/goalProposalRequest.js';
+import { getLabel } from '../shared/i18n/index.js';
 import { ConversationReadMetadataSchema } from '../features/manager/conversationTransferReceiver.js';
 import { ConversationIpcClient } from '../features/manager/conversationIpcClient.js';
-import type { PreparedConversationRuntime } from '../features/manager/conversationRuntime.js';
+import type { ConversationRuntime, PreparedConversationRuntime } from '../features/manager/conversationRuntime.js';
+import { createManagerTurnExecutor } from '../features/manager/turnExecutor.js';
 import { RunMetaManager } from '../features/tasks/execute/runMeta.js';
 import { prepareWorkflowExecutionBundle, publishWorkflowExecutionBundle } from '../features/tasks/execute/workflowExecutionBundle.js';
+import { summaryKey } from '../infra/pr-summary/store.js';
 import { createWebUiServer, listenWebUiServer } from '../features/web-ui/server.js';
 import { DirectorConversations } from '../features/web-ui/director-conversations.js';
 import { DirectorDashboard } from '../features/web-ui/director-dashboard.js';
@@ -47,10 +59,16 @@ import { getGlobalConfigDir } from '../infra/config/paths.js';
 import { invalidateGlobalConfigCache, loadGlobalConfig, saveGlobalConfig } from '../infra/config/global/globalConfig.js';
 import { updateSettingsYaml } from '../infra/config/settingsYaml.js';
 import { conversationId } from '../infra/conversations/identity.js';
+import { ConversationActorSchema, ConversationAgentOverridesSchema, ConversationAssignmentSchema, ConversationIdSchema,
+  PortBindingSchema } from '../infra/conversations/schema.js';
 import { ConversationImageStore } from '../infra/conversations/imageAttachments.js';
 import { answerInquiry, createInquiry } from '../infra/goals/inquiry.js';
 import { StandaloneInquiryStore } from '../infra/goals/standalone-inquiries.js';
 import { GoalStore } from '../infra/goals/store.js';
+import { TaskStore } from '../infra/task/store.js';
+import { TaskLifecycleService } from '../infra/task/taskLifecycleService.js';
+import * as goalGit from '../infra/goals/git.js';
+import * as goalGitCommand from '../infra/goals/git-command.js';
 import { FileEventStore } from '../infra/daemon/eventStore.js';
 import { readDaemonOwner, writeDaemonOwner, type DaemonOwner } from '../infra/daemon/owner.js';
 import { readProcessOwner } from '../infra/daemon/process.js';
@@ -60,6 +78,7 @@ import { conversationDaemon } from './helpers/conversation-daemon.js';
 import { deferred, humanTurnText } from './helpers/daemon-turn.js';
 import { saveCloneMeta } from '../infra/task/clone-meta.js';
 import { goalRecord } from './helpers/goal-fixtures.js';
+import { makeProvider } from './test-helpers.js';
 
 const doubles = vi.hoisted(() => ({
   ensure: vi.fn(),
@@ -113,6 +132,7 @@ let directory: string;
 let repository: string;
 let alternateRepository: string;
 let fixture: Awaited<ReturnType<typeof conversationDaemon>>;
+let conversationRuntime: ConversationRuntime;
 let ipc: Awaited<ReturnType<typeof createConversationIpcServer>>;
 let http: Server;
 let origin: string;
@@ -124,7 +144,10 @@ let lastPrompt: string | undefined;
 let remoteGeneration: string;
 type TurnOutput = Awaited<ReturnType<PreparedConversationRuntime['executor']['execute']>>;
 let executeDirectorEvent: PreparedConversationRuntime['executor']['execute'] | undefined;
-const proposalResponses = new Map<string, Pick<TurnOutput, 'summary' | 'proposalAction'>>();
+type ProposalResponse = Pick<TurnOutput, 'summary' | 'proposalAction'> & Partial<Pick<TurnOutput, 'message'>>;
+const proposalResponses = new Map<string, ProposalResponse>();
+let nextProposalResponse: ProposalResponse | undefined;
+let nextManagerProposalResponse: Record<string, unknown> | undefined;
 const prompted = vi.fn<(text: string) => void>();
 const proposalBatchMode = vi.fn<(flags: { modelMode?: true; promptMode?: true }) => void>();
 const receivedImages = vi.fn<(images: Buffer[]) => void>();
@@ -148,6 +171,8 @@ beforeEach(async () => {
   proposalBatchMode.mockClear();
   receivedImages.mockClear();
   proposalResponses.clear();
+  nextProposalResponse = undefined;
+  nextManagerProposalResponse = undefined;
   executionGate = undefined;
   lastPrompt = undefined;
   executeDirectorEvent = undefined;
@@ -158,7 +183,16 @@ beforeEach(async () => {
     await mkdir(path);
     await registerProject({ globalConfigDirectory: directory, projectDirectory: path, command: 'manager', managerUsed: true });
   }
-  fixture = await conversationDaemon(directory, {
+  const managerExecutor = createManagerTurnExecutor(repository, {
+    ctx: { providerType: 'mock', lang: 'ja', model: undefined, provider: makeProvider({ setup: () => ({ async call() {
+      const structuredOutput = nextManagerProposalResponse;
+      nextManagerProposalResponse = undefined;
+      if (structuredOutput === undefined) throw new Error('Missing Manager provider response');
+      return { persona: 'manager', status: 'done', timestamp: new Date(), content: '', structuredOutput, sessionId: 'test' };
+    } }) }) },
+    strategy: { systemPrompt: 'manager' },
+  });
+  conversationRuntime = {
     resolve: async (_assignment, _signal, overrides) => ({
       provider: 'mock', model: overrides?.model ?? null, language: 'ja', contextKey: overrides?.model ?? 'test',
       executor: { async execute(input) {
@@ -167,21 +201,28 @@ beforeEach(async () => {
         await executionGate;
         if (input.imageAttachments !== undefined) receivedImages(await Promise.all(input.imageAttachments.map(({ path }) => readFile(path))));
         if (input.eventTurn === true && executeDirectorEvent !== undefined) return executeDirectorEvent(input);
-        const humanText = humanTurnText(input.prompt);
+        if (nextManagerProposalResponse !== undefined) return managerExecutor.execute(input);
+        const humanText = humanTurnText(promptWithoutImageList(input.prompt));
         prompted(humanText);
         const text = humanText.split('\n').at(-1);
-        const draft = proposalResponses.get(text ?? '');
-        if (draft?.proposalAction?.kind === 'create_batch') {
-          const body = z.object({ requestProposalBatch: z.literal(true).optional() })
-            .parse(JSON.parse(input.prompt.slice(input.prompt.lastIndexOf('\n\n') + 2)));
-          proposalBatchMode({ modelMode: input.directorProposalBatch, promptMode: body.requestProposalBatch });
+        const draft = nextProposalResponse ?? proposalResponses.get(text ?? '');
+        nextProposalResponse = undefined;
+        let promptMode: true | undefined;
+        const prompt = promptWithoutImageList(input.prompt);
+        const promptBody = prompt.slice(prompt.lastIndexOf('\n\n') + 2);
+        if (promptBody.startsWith('{')) {
+          const body = JSON.parse(promptBody) as unknown;
+          if (typeof body === 'object' && body !== null && !Array.isArray(body)
+            && (body as Record<string, unknown>).requestProposalBatch === true) promptMode = true;
         }
+        proposalBatchMode({ modelMode: input.directorProposalBatch, promptMode });
         return { message: `応答 ${text}`, summary: null, ...draft,
           sessionId: 'test', assignment: input.assignment };
       } },
     }),
     async close() {},
-  });
+  };
+  fixture = await conversationDaemon(directory, conversationRuntime);
   dispatcher = new TaskDispatcher({
     projects: async () => [repository],
     factory: { create: () => ({
@@ -1079,6 +1120,17 @@ async function json(path: string): Promise<unknown> {
   return response.json();
 }
 
+async function readyConversationState(target = 'director', withNotices = false) {
+  return vi.waitFor(async () => {
+    const state = await json(`state?target=${target}`);
+    expect(state.conversation.historyStatus).toBeUndefined();
+    if (withNotices) expect(state.preparedNotices).toBeDefined();
+    return state;
+  });
+}
+
+function readyDirectorNoticeState() { return readyConversationState('director', true); }
+
 async function openTui(assignment: Parameters<typeof conversationId>[0], overrides?: AssistantCliOverrides) {
   const tui = new ConversationIpcClient(assignment, overrides, { reconnect: false });
   clients.push(tui);
@@ -1113,18 +1165,25 @@ it('opens Director by default, serves Viewer and protects Director APIs with the
   })).status).toBe(403);
 });
 
-it('keeps a running owner with unavailable IPC and attaches when that owner becomes ready again', async () => {
-  await json('state');
-  await ipc.close();
+it.each(['missing', 'expired', 'stale identity'] as const)(
+  'keeps a running owner with unavailable IPC and a %s startup record, then reattaches after IPC recovery', async (record) => {
+    await json('state');
+    await ipc.close();
+    if (record !== 'missing') {
+      const identity = record === 'stale identity' ? { startTime: `${owner.identity.startTime}-previous` } : owner.identity;
+      const expiresAt = Date.now() + (record === 'expired' ? -1 : 300_000);
+      await writeFile(join(directory, 'daemon-startup.json'), JSON.stringify({ pid: owner.pid, identity, expiresAt }));
+    }
 
-  const unavailable = await api('state');
-  expect(unavailable.status).toBe(503);
-  expect(await unavailable.json()).toEqual({ error: expect.stringContaining('再試行') });
-  expect(await readDaemonOwner(directory)).toEqual(owner);
+    const unavailable = await api('state');
+    expect(unavailable.status).toBe(503);
+    expect(await unavailable.json()).toEqual({ error: expect.stringContaining('再試行') });
+    expect(await readDaemonOwner(directory)).toEqual(owner);
 
-  ipc = await createConversationIpcServer(directory, owner, fixture.input);
-  expect((await json('state')).inventory.incomplete).toBe(false);
-});
+    ipc = await createConversationIpcServer(directory, owner, fixture.input);
+    expect((await json('state')).inventory.incomplete).toBe(false);
+  },
+);
 
 async function saveBoardRun(root: string, runSlug: string, workflow: string): Promise<string> {
   const path = join(root, '.takt', 'runs', runSlug);
@@ -1196,8 +1255,7 @@ it('projects Board tasks without reading logs or exposing task instructions or w
   ] });
   expect(byGoal.get(queued.id)?.activity).toEqual({ status: 'queued', tasks: [{ id: expect.any(String), name: 'queued-task' }] });
   expect(byGoal.get(waiting.id)?.activity).toEqual({ status: 'waiting' });
-  expect(byGoal.get(merging.id)).toMatchObject({ lane: 'merge' });
-  expect(byGoal.get(merging.id)?.activity).toBeUndefined();
+  expect(byGoal.get(merging.id)).toMatchObject({ lane: 'work', activity: { status: 'waiting' } });
   expect(board.inventory.goals.find(({ repository }) => repository === 'alternate')?.activity).toEqual({ status: 'waiting' });
   expect(JSON.stringify(board)).not.toMatch(/private-task-instructions|private\/workflows|internal|different-goal-task|standalone-task|previous-task/u);
 
@@ -1249,10 +1307,10 @@ it.each(['transferred', 'fired'] as const)('withholds a %s Board assignment when
       created_at: '2026-11-02T10:00:00Z', started_at: null, completed_at: null,
     }] }));
   }
-  const read = runStore.readLocalRunWorkflow;
+  const read = runStore.readLocalRunProgress;
   const resolved: string[] = [];
-  const metadata = vi.spyOn(runStore, 'readLocalRunWorkflow').mockImplementation(async (path, slug) => {
-    const workflow = await read(path, slug);
+  const metadata = vi.spyOn(runStore, 'readLocalRunProgress').mockImplementation(async (path, slug) => {
+    const progress = await read(path, slug);
     resolved.push(path);
     if (path === repository) {
       if (change === 'transferred') {
@@ -1261,7 +1319,7 @@ it.each(['transferred', 'fired'] as const)('withholds a %s Board assignment when
         await new DirectorManagerStateStore(directory).setFired(conversationId(manager(alternateRepository)), true, new AbortController().signal);
       }
     }
-    return workflow;
+    return progress;
   });
   try {
     const { inventory } = await json('state?board=1');
@@ -1269,6 +1327,99 @@ it.each(['transferred', 'fired'] as const)('withholds a %s Board assignment when
     expect(inventory.goals.find(({ goalId }) => goalId === affected.id)?.activity).toEqual({ status: 'unavailable' });
     expect(inventory.goals.find(({ goalId }) => goalId === unrelated.id)?.activity).toMatchObject({ status: 'running' });
   } finally { metadata.mockRestore(); }
+});
+
+it.each(['initial clone', 'retry', 'retry after resubmission'] as const)('tracks prepared PRs across snapshots and resubmissions (%s)', async (scenario) => {
+  const goals = new GoalStore(repository);
+  const base = goalRecord();
+  const pullRequest = { number: 7, url: 'https://github.com/example/fixture/pull/7' };
+  const completion = {
+    goalBranch: base.branch, goalSha: 'a'.repeat(40), targetBranch: 'main', summary: 'Verified', instructions: [],
+    changeSummary: { filesChanged: 1, additions: 1, deletions: 0, files: [], truncated: false, totalsTruncated: false },
+  };
+  const goal = await goals.create({ ...base, status: 'awaiting_merge', completion, pullRequest });
+  const store = new TaskStore(repository);
+  const service = new TaskLifecycleService(repository, store.getTasksFilePath(), store);
+  const remote = 'https://github.com/example/fixture.git';
+  const queued = await service.enqueuePrMergeTask({
+    goalId: goal.id, prNumber: pullRequest.number, prUrl: pullRequest.url, headBranch: goal.branch,
+    baseBranch: goal.integrationBranch, headSha: 'b'.repeat(40), headRepositoryUrl: remote,
+    headRepositoryPushUrls: [remote], workflow: 'merge-prepare', until: 'prepare', method: 'squash',
+    worktreePath: join(repository, 'clone'), threatCheckMaxDiffBytes: 1024,
+  });
+  await goals.update(goal.id, (current) => ({ ...current, completion: { ...completion, goalSha: 'e'.repeat(40) } }));
+  const snapshot = changeAfterDirectorSnapshot(async () => {
+    const time = new Date().toISOString();
+    store.update(({ tasks }) => ({ tasks: tasks.map((task) => ({ ...task, status: 'running', started_at: time })) }));
+    service.recordPrMergeClonePrepared(queued.name, undefined, 'e'.repeat(40));
+    if (scenario !== 'initial clone') {
+      const retryHead = 'f'.repeat(40);
+      if (scenario === 'retry after resubmission') {
+        await goals.update(goal.id, (current) => ({ ...current, completion: { ...completion, goalSha: retryHead } }));
+      }
+      service.recordPrMergeKnownRemoteHead(queued.name, retryHead);
+      service.recordPrMergePushedHead(queued.name, 'c'.repeat(40), retryHead, 'caccia');
+    }
+    store.update(({ tasks }) => ({ tasks: tasks.map((task) => task.name !== queued.name ? task : {
+      ...task, status: 'completed', started_at: time, completed_at: time, run_slug: 'prepared-run',
+      completion: { success: true, interrupted: false, mergeOutcome: 'prepared', preparedPrHeadSha: 'c'.repeat(40) },
+    }) }));
+  });
+  try {
+    const board = await json('state?board=1');
+    expect(board.inventory.goals.find(({ goalId }) => goalId === goal.id)).toMatchObject({ lane: 'merge', preparedPrNumber: 7 });
+  } finally { snapshot.mockRestore(); }
+  expect((await json('state')).inventory.goals.find(({ goalId }) => goalId === goal.id))
+    .toMatchObject({ lane: 'merge', preparedPrNumber: 7 });
+
+  await goals.update(goal.id, (current) => ({ ...current, completion: { ...completion, goalSha: 'd'.repeat(40) } }));
+  for (const state of [await json('state'), await json('state?board=1')]) {
+    const item = state.inventory.goals.find(({ goalId }) => goalId === goal.id);
+    expect(item?.lane).toBe('work');
+    expect(item?.preparedPrNumber).toBeUndefined();
+  }
+});
+
+it.each(['prepared', 'failed after push'] as const)('keeps the next preparation linked after removing its predecessor (%s)', async (outcome) => {
+  const goals = new GoalStore(repository);
+  const base = goalRecord();
+  const pullRequest = { number: 7, url: 'https://github.com/example/fixture/pull/7' };
+  const completion = {
+    goalBranch: base.branch, goalSha: 'a'.repeat(40), targetBranch: 'main', summary: 'Verified', instructions: [],
+    changeSummary: { filesChanged: 1, additions: 1, deletions: 0, files: [], truncated: false, totalsTruncated: false },
+  };
+  const goal = await goals.create({ ...base, status: 'awaiting_merge', completion, pullRequest });
+  const store = new TaskStore(repository);
+  const service = new TaskLifecycleService(repository, store.getTasksFilePath(), store);
+  const remote = 'https://github.com/example/fixture.git';
+  const enqueue = (headSha: string) => service.enqueuePrMergeTask({
+    goalId: goal.id, prNumber: pullRequest.number, prUrl: pullRequest.url, headBranch: goal.branch,
+    baseBranch: goal.integrationBranch, headSha, headRepositoryUrl: remote,
+    headRepositoryPushUrls: [remote], workflow: 'merge-prepare', until: 'prepare', method: 'squash',
+    worktreePath: join(repository, 'clone'), threatCheckMaxDiffBytes: 1024,
+  });
+  const finish = (name: string, head: string, success: boolean) => {
+    const time = new Date().toISOString();
+    store.update(({ tasks }) => ({ tasks: tasks.map((task) => task.name !== name ? task : {
+      ...task, started_at: time, completed_at: time, run_slug: name,
+      ...(success ? { status: 'completed' as const, completion: { success, interrupted: false,
+        mergeOutcome: 'prepared' as const, preparedPrHeadSha: head } }
+        : { status: 'failed' as const, merge_pushed_head_sha: head, failure: { error: 'CI failed' } }),
+    }) }));
+  };
+  const first = await enqueue(completion.goalSha);
+  const pushed = 'b'.repeat(40);
+  finish(first.name, pushed, outcome === 'prepared');
+  const displayed = async () => (await json('state')).inventory.goals.find(({ goalId }) => goalId === goal.id);
+  expect((await displayed())?.lane).toBe(outcome === 'prepared' ? 'merge' : 'work');
+  const second = await enqueue(pushed);
+  finish(second.name, 'c'.repeat(40), true);
+  expect(await displayed()).toMatchObject({ lane: 'merge', preparedPrNumber: 7 });
+
+  store.update(({ tasks }) => ({ tasks: tasks.filter(({ name }) => name !== first.name) }));
+  expect(await displayed()).toMatchObject({ lane: 'merge', preparedPrNumber: 7 });
+  await goals.update(goal.id, (current) => ({ ...current, completion: { ...completion, goalSha: 'd'.repeat(40) } }));
+  expect((await displayed())?.lane).toBe('work');
 });
 
 it('updates Board lanes from the same tasks as activity when work changes after the snapshot', async () => {
@@ -1289,28 +1440,37 @@ it('updates Board lanes from the same tasks as activity when work changes after 
     store.create({ ...base, id: randomUUID() }),
     store.create({ ...base, id: randomUUID(), questions: [registeredQuestion] }),
     store.create({ ...base, id: randomUUID(), executionStatus: 'paused' }),
-    store.create({ ...base, id: randomUUID(), status: 'awaiting_merge', completion, title: 'A named goal' }),
+    store.create({ ...base, id: randomUUID(), status: 'awaiting_merge', completion, pullRequest, title: 'A named goal' }),
   ]);
   const baseTask = { created_at: '2026-11-02T10:00:00Z', started_at: null, completed_at: null };
   const preparingTask = { ...baseTask, name: 'preparing', goal_id: preparing.id, merge_task: true, status: 'running' };
   const preparedTask = { ...baseTask, name: 'prepared', goal_id: prepared.id, merge_task: true, status: 'completed',
-    run_slug: 'prepared-run', merge_until: 'prepare', pr_number: pullRequest.number, pr_url: pullRequest.url,
+    merge_initial_head_sha: completion.goalSha, run_slug: 'prepared-run', merge_until: 'prepare', pr_number: pullRequest.number, pr_url: pullRequest.url,
     branch: base.branch, base_branch: base.integrationBranch,
     completion: { success: true, interrupted: false, mergeOutcome: 'prepared', preparedPrHeadSha: 'a'.repeat(40) } };
-  const malformedTask = { ...structuredClone(preparedTask), name: 'malformed-pr', goal_id: malformed.id };
+  const firstPass = { ...structuredClone(preparedTask), name: 'first-pass', goal_id: malformed.id,
+    completion: { ...preparedTask.completion, preparedPrHeadSha: 'b'.repeat(40) } };
+  const malformedTask = { ...structuredClone(preparedTask), name: 'malformed-pr', goal_id: malformed.id,
+    merge_initial_head_sha: 'b'.repeat(40), completion: { ...preparedTask.completion, preparedPrHeadSha: 'c'.repeat(40) } };
   const failedTask = { ...baseTask, name: 'retry', goal_id: failed.id, status: 'failed' };
   const answeringTask = { ...baseTask, name: 'answering', goal_id: answering.id, status: 'running' };
   const file = join(repository, '.takt', 'tasks.yaml');
-  await writeFile(file, stringify({ tasks: [preparingTask, preparedTask, malformedTask, failedTask, answeringTask] }));
+  await writeFile(file, stringify({ tasks: [preparingTask, preparedTask, firstPass, malformedTask, failedTask, answeringTask] }));
+  const list = await json('state');
+  expect(list.inventory.goals).toEqual(expect.arrayContaining([
+    expect.objectContaining({ goalId: preparing.id, lane: 'work' }),
+    expect.objectContaining({ goalId: malformed.id, lane: 'merge', preparedPrNumber: 7 }),
+    expect.objectContaining({ goalId: reopened.id, lane: 'work' }),
+  ]));
   const before = await json('state?board=1');
   expect(before.inventory.goals).toEqual(expect.arrayContaining([
     expect.objectContaining({ goalId: preparing.id, lane: 'work', activity: { status: 'finishing', tasks: [{ id: expect.any(String), name: 'preparing' }] } }),
-    expect.objectContaining({ goalId: prepared.id, lane: 'merge', attentionReasons: ['paused'] }),
+    expect.objectContaining({ goalId: prepared.id, lane: 'work', attentionReasons: ['paused'] }),
     expect.objectContaining({ goalId: malformed.id, lane: 'merge', preparedPrNumber: 7 }),
     expect.objectContaining({ goalId: failed.id, lane: 'work', attentionReasons: ['failed'] }),
     expect.objectContaining({ goalId: answering.id, lane: 'work', attentionReasons: ['answer'], activity: expect.objectContaining({ status: 'running' }) }),
     expect.objectContaining({ goalId: paused.id, lane: 'work', attentionReasons: ['paused'] }),
-    expect.objectContaining({ goalId: reopened.id, lane: 'merge', title: 'A named goal', acceptanceCriteriaVersion: 1 }),
+    expect.objectContaining({ goalId: reopened.id, lane: 'work', title: 'A named goal', acceptanceCriteriaVersion: 1 }),
   ]));
   expect(before.inventory.inquiries.map(({ body }) => body)).toContain(registeredQuestion.body);
   expect(before.inventory.inquiries.map(({ body }) => body)).not.toContain(laterQuestion.body);
@@ -1322,6 +1482,7 @@ it('updates Board lanes from the same tasks as activity when work changes after 
       { ...preparingTask, status: 'completed' },
       preparedTask,
       { ...baseTask, name: 'new-finish', goal_id: prepared.id, merge_task: true, status: 'running' },
+      firstPass,
       { ...malformedTask, pr_url: 'invalid-url' },
       { ...failedTask, status: 'pending' },
       { ...baseTask, name: 'reopened-work', goal_id: reopened.id, status: 'pending' },
@@ -1331,11 +1492,10 @@ it('updates Board lanes from the same tasks as activity when work changes after 
   try {
     const { inventory } = await json('state?board=1');
     const byId = new Map(inventory.goals.map((item) => [item.goalId, item]));
-    expect(byId.get(preparing.id)?.lane).toBe('merge');
-    expect(byId.get(preparing.id)?.activity).toBeUndefined();
+    expect(byId.get(preparing.id)).toMatchObject({ lane: 'work', activity: { status: 'waiting' } });
     expect(byId.get(prepared.id)).toMatchObject({ lane: 'work', activity: { status: 'finishing', tasks: [{ name: 'new-finish' }] } });
     expect(byId.get(prepared.id)?.preparedPrNumber).toBeUndefined();
-    expect(byId.get(malformed.id)).toMatchObject({ lane: 'merge' });
+    expect(byId.get(malformed.id)).toMatchObject({ lane: 'work', activity: { status: 'waiting' } });
     expect(byId.get(malformed.id)?.preparedPrNumber).toBeUndefined();
     expect(byId.get(failed.id)).toMatchObject({ lane: 'work', attentionReasons: ['answer'], activity: { status: 'queued' } });
     expect(byId.get(reopened.id)).toMatchObject({ lane: 'work', title: 'A named goal', acceptanceCriteriaVersion: 2,
@@ -1344,6 +1504,16 @@ it('updates Board lanes from the same tasks as activity when work changes after 
     expect(byId.get(answering.id)?.attentionReasons).toBeUndefined();
     expect(inventory.inquiries.map(({ body }) => body).sort()).toEqual([laterQuestion.body, 'Unrelated standalone question'].sort());
   } finally { snapshot.mockRestore(); }
+
+  await writeFile(file, stringify({ tasks: [
+    firstPass, malformedTask,
+    { ...baseTask, name: 'final-review', goal_id: malformed.id, merge_task: true, status: 'failed' },
+  ] }));
+  for (const state of [await json('state'), await json('state?board=1')]) {
+    const result = state.inventory.goals.find(({ goalId }) => goalId === malformed.id);
+    expect(result).toMatchObject({ lane: 'work', attentionReasons: ['failed'] });
+    expect(result?.preparedPrNumber).toBeUndefined();
+  }
 });
 
 it('withholds Board task details when a repository changes owner during the snapshot', async () => {
@@ -1495,6 +1665,71 @@ it('cleans temporary and unreferenced image copies when Clipboard preparation fa
   } finally { prepare.mockRestore(); }
 });
 
+it('uses only daemon provider and model overrides even when the Web server has its own environment', async () => {
+  const { ConversationModelReader } = await import('../features/web-ui/conversation-model-reader.js');
+  vi.stubEnv('TAKT_PROVIDER', 'codex');
+  vi.stubEnv('TAKT_MODEL', 'web-model');
+  await writeFile(join(directory, 'runtime.yaml'), [
+    'version: 1', 'provider:', '  profiles:', '    main:', '      provider: claude-sdk',
+    '      model: opus', '  defaults:', '    profile: main',
+  ].join('\n'));
+  const reader = new ConversationModelReader();
+  const input = { configDirectory: directory, assignment: { kind: 'daemon', repositoryDirectories: [] } } as const;
+  try {
+    const daemon = { ...input, overrides: { provider: 'codex', model: 'daemon-model' } };
+    expect(await reader.read(daemon)).toBe('loading');
+    await vi.waitFor(async () => expect(await reader.read(daemon)).toEqual({ provider: 'codex', model: 'daemon-model' }),
+      { timeout: 15_000, interval: 200 });
+    await vi.waitFor(async () => expect(await reader.read({ ...input, overrides: {} }))
+      .toEqual({ provider: 'claude-sdk', model: 'opus' }), { timeout: 15_000, interval: 200 });
+    expect(process.env.TAKT_MODEL).toBe('web-model');
+  } finally { reader.close(); }
+});
+
+it('shows the current conversation model before the first turn and after configuration changes', async () => {
+  await writeFile(join(directory, 'config.yaml'), 'provider: mock\n');
+  await mkdir(join(repository, '.takt'), { recursive: true });
+  const config = join(repository, '.takt', 'config.yaml');
+  await writeFile(config, 'provider: mock\nmodel: project-model\n');
+  const path = `state?target=${conversationId(manager(repository))}` as const;
+  expect((await json('state?target=director')).conversation.conversationModel).toBe('loading');
+  await vi.waitFor(async () => expect((await json('state?target=director')).conversation.conversationModel)
+    .toEqual({ provider: 'mock', model: null }), { timeout: 15_000, interval: 200 });
+  expect((await json(path)).conversation.conversationModel).toEqual({ provider: 'mock', model: 'project-model' });
+  await writeFile(config, 'provider: mock\nmodel: updated-model\n');
+  expect((await json(path)).conversation.conversationModel).toEqual({ provider: 'mock', model: 'updated-model' });
+});
+
+it.each(['director', 'manager'])('clears only the selected %s session and retains its model and events', async (role) => {
+  const selected = role === 'director' ? director : manager(repository);
+  const other = role === 'director' ? manager(repository) : director;
+  const target = role === 'director' ? 'director' : conversationId(selected);
+  const tui = await openTui(selected, { provider: 'mock', model: 'selected-model' });
+  const otherTui = await openTui(other);
+  expect(await otherTui.submit({ kind: 'message', text: 'other' })).toMatchObject({ kind: 'accepted' });
+  expect(await tui.submit({ kind: 'message', text: 'before' })).toMatchObject({ kind: 'accepted' });
+  await fixture.settled();
+  const expectedModel = { provider: 'mock', model: 'selected-model' };
+  await vi.waitFor(async () => expect((await json(`state?target=${target}`)).conversation.conversationModel)
+    .toEqual(expectedModel), { timeout: 15_000, interval: 200 });
+
+  const clear = { kind: 'message', target, text: '/clear', clientOperationId: randomUUID() };
+  expect((await api('commands', clear)).status).toBe(202);
+  await fixture.settled();
+  const { conversation } = await json(`state?target=${target}`);
+  expect(conversation.conversationModel).toEqual(expectedModel);
+  expect(conversation.clearedThrough).toBeGreaterThan(0);
+  expect((await fixture.store.read(conversationId(other)))?.state.session.sessionId).toBe('test');
+  expect((await fixture.events.readTurns(conversationId(selected))).map(({ message }) => message)).toEqual(['before', '/clear']);
+  expect(executed).toHaveBeenCalledTimes(2);
+  expect((await api('commands', { kind: 'message', target, text: 'after' })).status).toBe(202);
+  await fixture.settled();
+  expect(executed).toHaveBeenLastCalledWith('selected-model', undefined);
+  expect((await api('commands', clear)).status).toBe(202);
+  await fixture.settled();
+  expect((await fixture.store.read(conversationId(selected)))?.state.session.sessionId).toBe('test');
+});
+
 it('queues a Web message on a current daemon and inherits the preceding TUI turn model and session', async () => {
   const tuiA = await openTui(director, { provider: 'mock', model: 'first-tui-model' });
   const tuiB = await openTui(director, { provider: 'mock', model: 'selected-in-tui' });
@@ -1505,6 +1740,8 @@ it('queues a Web message on a current daemon and inherits the preceding TUI turn
     await vi.waitFor(() => expect(executed).toHaveBeenCalledExactlyOnceWith('first-tui-model', undefined));
     expect(await tuiB.submit({ kind: 'message', text: 'TUIでモデルを変更' })).toMatchObject({ kind: 'accepted', queuedMessageCount: 1 });
 
+    const clear = await api('commands', { kind: 'message', target: 'director', text: '/clear', clientOperationId: randomUUID() });
+    expect(clear.status).toBe(409);
     const response = await api('commands', { kind: 'message', target: 'director', text: 'Webで継続' });
     expect(response.status, await response.clone().text()).toBe(202);
   } finally { held.resolve(); }
@@ -1633,42 +1870,719 @@ it('keeps a Web storage error and queued disk-only receipt unconfirmed without r
   }
 });
 
-it('uses a dedicated proposal creation command and saves the empty redisplay reply once', async () => {
-  const expected = makeGoalRequest('en', 'director');
-  const submit = vi.spyOn(fixture.input, 'submit');
+it('saves the empty Director proposal redisplay reply once', async () => {
   const text = 'Show the empty proposal list';
   proposalResponses.set(text, { summary: null, proposalAction: { kind: 'redisplay' } });
-  try {
-    const creation = await api('commands', { kind: 'create-proposal' });
-    expect(creation.status, await creation.clone().text()).toBe(202);
-    expect(submit).toHaveBeenLastCalledWith(expect.objectContaining({ command: { ...expected, display: true, inheritAgentOverrides: true } }));
-    const creationId = z.object({ operationId: z.uuid() }).parse(await creation.json()).operationId;
+  const redisplay = await api('commands', { kind: 'message', target: 'director', text });
+  expect(redisplay.status).toBe(202);
+  const { operationId } = z.object({ operationId: z.uuid() }).parse(await redisplay.json());
+  await fixture.settled();
+  const { conversation } = await readyDirectorNoticeState();
+  expect(conversation.proposals).toEqual([]);
+  expect(conversation.messages.filter(({ id, role }) => id === operationId && role === 'assistant'))
+    .toEqual([expect.objectContaining({ text: expect.stringMatching(/\S/u) })]);
+  const tui = await openTui(director);
+  expect(tui.getSnapshot().items.filter((item) => item.kind === 'turn_result' && item.operationId === operationId)).toHaveLength(1);
+});
+
+function promptWithoutImageList(prompt: string): string {
+  const imageList = prompt.lastIndexOf('\n\nImage attachments: ');
+  return imageList === -1 ? prompt : prompt.slice(0, imageList);
+}
+
+function directorHumanTurn(prompt: string | undefined) {
+  if (prompt === undefined) throw new Error('Director did not receive a turn');
+  const humanPrompt = promptWithoutImageList(prompt);
+  return z.object({ text: z.string(), requestProposal: z.literal(true).optional(), requestProposalBatch: z.literal(true).optional(),
+    goalProposalRequest: GoalProposalRequestSchema.optional(),
+    attachedProposal: z.object({ proposalId: z.uuid(), revision: z.number() }).optional() })
+    .parse(JSON.parse(humanPrompt.slice(humanPrompt.lastIndexOf('\n\n') + 2)));
+}
+
+const attachedGoalCommands = [
+  { text: '/make-goal', request: { mode: 'single' } },
+  { text: '/make-goal 音声入力の件', request: { mode: 'single', comment: '音声入力の件' } },
+  { text: '/make-goals', request: { mode: 'batch' } },
+  { text: '/make-goals 1 Issue に1案', request: { mode: 'batch', comment: '1 Issue に1案' } },
+] as const;
+
+async function expectSavedProposalRequest({ target, key, operationId, clientOperationId }:
+  { target: string; key: string; operationId: string; clientOperationId: string }, request: GoalProposalRequest, image: boolean) {
+  const events = new FileEventStore(directory);
+  const saved = await events.readWebAcceptance(clientOperationId);
+  expect(saved).toMatchObject({ operationId, conversationId: key, event: { kind: 'human_command',
+    command: { kind: 'message', requestProposal: true, goalProposalRequest: request } } });
+  const turns = (await events.readTurns(key)).filter((turn) => turn.operationId === operationId);
+  expect(turns).toHaveLength(1);
+  expect(turns[0]?.goalProposalRequest).toStrictEqual(request);
+  const { conversation } = await readyConversationState(target);
+  const entry = conversation.messages.find(({ id, role }) => id === operationId && role === 'user');
+  expect(entry).toMatchObject({ text: '', ...(image ? { proposalImages: ['[Image #1]'] } : {}) });
+  expect(entry?.goalProposalRequest).toStrictEqual(request);
+}
+
+it.each([
+  ['Director', 'goal'], ['Manager', 'goal'], ['Director', 'notice'],
+] as const)('keeps the explicit proposal request in the %s conversation with an attached %s', async (audience, scope) => {
+  const managerId = conversationId(manager(repository));
+  const target = audience === 'Director' ? 'director' : managerId;
+  const key = audience === 'Director' ? conversationId(director) : managerId;
+  const goalStore = new GoalStore(repository);
+  const goal = scope === 'goal' ? await goalStore.create(goalRecord()) : undefined;
+  const noticeId = 'prepared-pr-' + 'a'.repeat(64);
+  const pullRequest = 'https://github.com/example/project/pull/7';
+  let scoped: { goal: string } | { preparedNotice: string };
+  let attachment: { kind: 'goal' | 'notice'; id: string };
+  if (goal !== undefined) {
+    const entry = (await json('state')).inventory.goals.find(({ goalId }) => goalId === goal.id);
+    if (entry === undefined) throw new Error('Missing registered goal');
+    scoped = { goal: entry.id };
+    attachment = { kind: 'goal', id: entry.id };
+    const other = conversationId(manager(alternateRepository));
+    const denied = await api('commands', { kind: 'message', target: other, ...scoped, text: '/make-goals' });
+    expect(denied.status).toBe(409);
+    expect(await fixture.events.readTurns(other)).toEqual([]);
+  } else {
+    const notifications = new DaemonNotifications(directory);
+    const signal = new AbortController().signal;
+    await notifications.save({ id: noticeId, conversationId: key,
+      message: `仕上げ完了 · project · PR #7\n\nStored preparation result\n\n${pullRequest}` }, signal);
+    const managerNotice = 'prepared-pr-' + 'b'.repeat(64);
+    const noPrNotice = 'prepared-pr-' + 'c'.repeat(64);
+    await notifications.save({ id: managerNotice, conversationId: managerId, message: `Other notice\n\n${pullRequest}` }, signal);
+    await notifications.save({ id: noPrNotice, conversationId: key, message: 'Notice without a pull request' }, signal);
+    scoped = { preparedNotice: noticeId };
+    attachment = { kind: 'notice', id: noticeId };
+    for (const [preparedNotice, status] of [[managerNotice, 404], [noPrNotice, 409], ['prepared-pr-' + 'd'.repeat(64), 404]] as const) {
+      const denied = await api('commands', { kind: 'message', target, preparedNotice, text: '/make-goal' });
+      expect(denied.status).toBe(status);
+    }
+    expect(await fixture.events.readTurns(key)).toEqual([]);
+  }
+  const expectedContext = goal === undefined
+    ? { pullRequest, notice: 'Stored preparation result' } : { goalId: goal.id, repositoryDirectory: repository, managerId };
+  for (const { text, request } of attachedGoalCommands) {
+    const before = (await fixture.store.read(key))?.record.proposals ?? [];
+    const batch = request.mode === 'batch';
+    const comment = 'comment' in request ? request.comment : undefined;
+    const image = audience === 'Manager' && batch && comment !== undefined;
+    const summary = { objective: `New draft for ${text}`, acceptanceCriteria: ['Observe the resulting draft'], compatibility: 'Not applicable', constraints: [], outOfScope: [] };
+    const drafts = [summary, { ...summary, objective: `Second draft for ${text}` }];
+    const directorSummary = { ...summary, managerId, repositoryDirectory: repository };
+    const revision = audience === 'Director' && goal !== undefined && request.mode === 'single' && comment === undefined;
+    if (audience === 'Manager' && batch) {
+      nextManagerProposalResponse = { message: 'Two drafts are ready', summary: drafts, proposalAction: { kind: 'create_batch' } };
+    } else if (batch) {
+      nextProposalResponse = { summary: null, proposalAction: { kind: 'create_batch',
+        summaries: drafts.map((draft) => ({ ...draft, managerId, repositoryDirectory: repository })) } };
+    } else {
+      nextProposalResponse = { summary: directorSummary, proposalAction: revision
+        ? { kind: 'create_revision', goalId: goal.id, reason: 'Narrow the existing agreement' } : { kind: 'create' } };
+    }
+    const command = { kind: 'message', target, text, ...scoped, clientOperationId: randomUUID() };
+    const images = [clipboardPng.toString('base64')];
+    const response = image ? await api('image-message', { command, images }) : await api('commands', command);
+    expect(response.status, await response.clone().text()).toBe(202);
+    const receipt = z.object({ operationId: z.uuid() }).parse(await response.json());
     await fixture.settled();
-    expect((await json('state?target=director')).conversation.messages).toContainEqual(expect.objectContaining({
-      id: creationId, role: 'user', text: expected.text,
-    }));
-    const typed = await api('commands', { kind: 'message', target: 'director', text: '/make-goal' });
-    expect(typed.status, await typed.clone().text()).toBe(202);
-    expect(submit).toHaveBeenLastCalledWith(expect.objectContaining({ command: { ...expected, inheritAgentOverrides: true } }));
+    const turn = directorHumanTurn(lastPrompt);
+    expect(turn.requestProposal).toBe(true);
+    expect(turn.requestProposalBatch).toBe(batch ? true : undefined);
+    expect(turn.goalProposalRequest).toStrictEqual(request);
+    expect(turn.attachedProposal).toBeUndefined();
+    expect(displayedConversationMessage(turn.text).attachment).toMatchObject(attachment);
+    expect(JSON.parse(turn.text.split('\n')[1]!)).toMatchObject(expectedContext);
+
+    if (image) {
+      const again = await api('image-message', { command, images });
+      expect(again.status).toBe(202);
+      expect(await again.json()).toEqual(receipt);
+      const otherImage = Buffer.concat([clipboardPng, Buffer.from([0])]).toString('base64');
+      expect((await api('image-message', { command, images: [otherImage] })).status).toBe(409);
+      expect(receivedImages).toHaveBeenCalledExactlyOnceWith([clipboardPng]);
+    }
+    await expectSavedProposalRequest({ target, key, ...receipt, clientOperationId: command.clientOperationId }, request, image);
+    const { proposals } = (await fixture.store.read(key))!.record;
+    expect(proposals.slice(0, before.length)).toEqual(before);
+    const created = proposals.slice(before.length);
+    expect(created.map(({ summary: saved }) => saved.objective)).toEqual((batch ? drafts : [summary]).map(({ objective }) => objective));
+    if (revision) expect(created[0]?.goalRevision).toMatchObject({ goalId: goal.id });
+    expect(new Set(proposals.map(({ proposalId }) => proposalId)).size).toBe(proposals.length);
+    expect(await goalStore.list()).toEqual({ goals: goal === undefined ? [] : [goal], errors: [] });
+  }
+
+  const text = '> /make-goals 1 Issue に1案';
+  const received = await api('commands', { kind: 'message', target, ...scoped, text });
+  expect(received.status).toBe(202);
+  const receipt = z.object({ operationId: z.uuid() }).parse(await received.json());
+  await fixture.settled();
+  expect(directorHumanTurn(lastPrompt).goalProposalRequest).toBeUndefined();
+  const history = (await readyConversationState(target)).conversation.messages.find(({ id, role }) => id === receipt.operationId && role === 'user');
+  expect(history).toMatchObject({ text, attachment });
+  expect(history?.goalProposalRequest).toBeUndefined();
+});
+
+it.each(['Director', 'Manager'] as const)('delivers both forms of an explicit single request with a saved %s proposal', async (audience) => {
+  const assignment = audience === 'Director' ? director : manager(repository);
+  const key = conversationId(assignment);
+  const target = audience === 'Director' ? 'director' : key;
+  const managerId = conversationId(manager(repository));
+  const summary = { objective: 'Original draft', acceptanceCriteria: ['Observe the revised draft'], constraints: [], outOfScope: [],
+    managerId, repositoryDirectory: repository };
+  const client = await openTui(assignment);
+  nextProposalResponse = { summary, proposalAction: { kind: 'create' } };
+  expect(await client.submit({ kind: 'message', text: 'Prepare a draft', requestProposal: true })).toMatchObject({ kind: 'accepted' });
+  await fixture.settled();
+  for (const { text, request } of attachedGoalCommands.filter(({ request }) => request.mode === 'single')) {
+    const [existing] = (await fixture.store.read(key))!.record.proposals;
+    if (existing === undefined) throw new Error('Missing saved proposal');
+    const { proposalId, revision } = existing;
+    const command = { kind: 'message', target, text, clientOperationId: randomUUID(), proposalReference: { proposalId, revision } };
+    expect((await api('commands', { ...command, proposalReference: { proposalId, revision: revision + 1 } })).status).toBe(409);
+    if (audience === 'Manager') {
+      const other = conversationId(manager(alternateRepository));
+      expect((await api('commands', { ...command, target: other })).status).toBe(409);
+      expect(await fixture.events.readTurns(other)).toEqual([]);
+    }
+    const revised = { ...summary, objective: `Edited by ${text}` };
+    nextProposalResponse = { summary: revised, proposalAction: { kind: 'revise', proposalId, revision } };
+    const response = await api('commands', command);
+    expect(response.status, await response.clone().text()).toBe(202);
+    const receipt = z.object({ operationId: z.uuid() }).parse(await response.json());
     await fixture.settled();
-    const redisplay = await api('commands', { kind: 'message', target: 'director', text });
-    expect(redisplay.status).toBe(202);
-    const { operationId } = z.object({ operationId: z.uuid() }).parse(await redisplay.json());
-    await fixture.settled();
-    const { conversation } = await json('state?target=director');
-    expect(conversation.proposals).toEqual([]);
-    expect(conversation.messages.filter(({ id, role }) => id === operationId && role === 'assistant'))
-      .toEqual([expect.objectContaining({ text: expect.stringMatching(/\S/u) })]);
-    const tui = await openTui(director);
-    expect(tui.getSnapshot().items.filter((item) => item.kind === 'turn_result' && item.operationId === operationId))
-      .toHaveLength(1);
-  } finally {
-    submit.mockRestore();
+    const turn = directorHumanTurn(lastPrompt);
+    expect(turn.requestProposal).toBe(true);
+    expect(turn.goalProposalRequest).toStrictEqual(request);
+    expect(turn.attachedProposal).toEqual(command.proposalReference);
+    expect(displayedConversationMessage(turn.text).attachment).toMatchObject({ kind: 'proposal', id: proposalId, revision });
+    await expectSavedProposalRequest({ target, key, ...receipt, clientOperationId: command.clientOperationId }, request, false);
+    expect((await fixture.store.read(key))!.record.proposals).toEqual([
+      expect.objectContaining({ proposalId, revision: revision + 1, summary: expect.objectContaining({ objective: revised.objective }) }),
+    ]);
+    expect(await new GoalStore(repository).list()).toEqual({ goals: [], errors: [] });
   }
 });
 
+it.each([
+  { text: '/make-goal', mode: 'single' },
+  { text: '/make-goal 音声入力の件', mode: 'single', comment: '音声入力の件' },
+  { text: '/make-goals', mode: 'batch' },
+  { text: '/make-goals 1 Issue に1案', mode: 'batch', comment: '1 Issue に1案' },
+] as const)('delivers $text to the Director as a $mode request in Web chat', async ({ text, mode, ...details }) => {
+  const accepted = await api('commands', { kind: 'message', target: 'director', text });
+  expect(accepted.status, await accepted.clone().text()).toBe(202);
+  await fixture.settled();
+  const turn = directorHumanTurn(lastPrompt);
+  expect(turn.requestProposal).toBe(true);
+  expect(turn.requestProposalBatch).toBe(mode === 'batch' ? true : undefined);
+  expect(turn.goalProposalRequest).toStrictEqual({ mode, ...details });
+
+  const tui = await openTui(director);
+  const delivered = vi.fn();
+  const unsubscribe = tui.onOutput((output) => {
+    if (output.kind === 'user_message') delivered(output);
+  });
+  onTestFinished(unsubscribe);
+  const response = await api('image-message', { command: { kind: 'message', target: 'director', text },
+    images: [clipboardPng.toString('base64')] });
+  expect(response.status, await response.clone().text()).toBe(202);
+  const { operationId } = z.object({ operationId: z.uuid() }).parse(await response.json());
+  await fixture.settled();
+  expect(directorHumanTurn(lastPrompt)).toStrictEqual({ ...turn, text: expect.stringContaining('[Image #1]') });
+  expect(receivedImages).toHaveBeenCalledExactlyOnceWith([clipboardPng]);
+  await vi.waitFor(() => expect(delivered).toHaveBeenCalledWith(expect.objectContaining({ operationId, goalProposalRequest: { mode, ...details } })));
+  const { conversation } = await json('state?target=director');
+  expect(conversation.messages.find(({ id, role }) => id === operationId && role === 'user'))
+    .toMatchObject({ text: '', goalProposalRequest: { mode, ...details } });
+});
+
+it.each([
+  { text: '> /make-goal 音声入力の件' },
+  { text: '`/make-goal`' },
+  { text: '```text\n/make-goal 音声入力の件\n```' },
+  { text: '~~~text\n/make-goal 音声入力の件\n~~~' },
+  { text: '/make-goals\n1 Issue に1案' },
+  { text: '````markdown\n```text\n/make-goals\n```\n````' },
+  { text: '~~~~markdown\n~~~text\n/make-goals\n~~~\n~~~~' },
+  { text: '```text\n/make-goals' },
+  { text: '~~~text\n/make-goals' },
+  { text: '~~~text\n/make-goals 1 Issue に1案\n~~~' },
+])('delivers quoted, fenced or multiline command-like text as ordinary Web chat: $text', async ({ text }) => {
+  const accepted = await api('commands', { kind: 'message', target: 'director', text });
+  expect(accepted.status, await accepted.clone().text()).toBe(202);
+  await fixture.settled();
+  expect(directorHumanTurn(lastPrompt)).toEqual({ text });
+  const { conversation } = await json('state?target=director');
+  expect(conversation.proposals).toEqual([]);
+  expect(conversation.messages.filter(({ role }) => role === 'user'))
+    .toEqual([expect.objectContaining({ text })]);
+  expect(conversation.messages.find(({ role }) => role === 'user')).not.toHaveProperty('goalProposalRequest');
+});
+
+it('does not save a Director creation response to an ordinary Web message', async () => {
+  const text = '音声入力のゴール案を作ってください';
+  nextProposalResponse = { proposalAction: { kind: 'create' }, summary: {
+    managerId: conversationId(manager(repository)), repositoryDirectory: repository, objective: '音声入力',
+    acceptanceCriteria: ['The result is observable'], constraints: [], outOfScope: [],
+  } };
+  const accepted = await api('commands', { kind: 'message', target: 'director', text });
+  expect(accepted.status, await accepted.clone().text()).toBe(202);
+  await fixture.settled();
+  expect(directorHumanTurn(lastPrompt)).toEqual({ text });
+  expect((await json('state?target=director')).conversation.proposals).toEqual([]);
+  expect(await new GoalStore(repository).list()).toEqual({ goals: [], errors: [] });
+});
+
+it.each(['> /make-goal 音声入力の件', '/make-goals\n1 Issue に1案'])('keeps image-backed %j as an ordinary Director message', async (text) => {
+  const response = await api('image-message', { command: { kind: 'message', target: 'director', text },
+    images: [clipboardPng.toString('base64')] });
+  expect(response.status, await response.clone().text()).toBe(202);
+  const { operationId } = z.object({ operationId: z.uuid() }).parse(await response.json());
+  await fixture.settled();
+  expect(directorHumanTurn(lastPrompt)).toStrictEqual({ text: `${text}\n\n[Image #1]` });
+  expect(receivedImages).toHaveBeenCalledExactlyOnceWith([clipboardPng]);
+  const { conversation } = await json('state?target=director');
+  const entry = conversation.messages.find(({ id, role }) => id === operationId && role === 'user');
+  expect(entry?.text).toBe(`${text}\n\n[Image #1]`);
+  expect(entry).not.toHaveProperty('goalProposalRequest');
+});
+
+it('reuses the receipt and preserves the later image reference when retrying a queued Director proposal', async () => {
+  const images = [clipboardPng.toString('base64')];
+  const earlier = await api('image-message', {
+    command: { kind: 'message', target: 'director', text: 'Earlier attachment', clientOperationId: randomUUID() }, images,
+  });
+  expect(earlier.status, await earlier.clone().text()).toBe(202);
+  await fixture.settled();
+  expect(directorHumanTurn(lastPrompt).text).toBe('Earlier attachment\n\n[Image #1]');
+  executed.mockClear();
+  receivedImages.mockClear();
+
+  const held = deferred<void>();
+  const prepare = vi.spyOn(fixture.input, 'prepareImage');
+  onTestFinished(() => { prepare.mockRestore(); });
+  const tui = await openTui(director);
+  const live = vi.fn();
+  onTestFinished(tui.onOutput((output) => { if (output.kind === 'user_message') live(output); }));
+  const command = { kind: 'message', target: 'director', text: '/make-goals 1 Issue に1案', clientOperationId: randomUUID() };
+  const request = { command, images };
+  try {
+    executionGate = held.promise;
+    expect(await tui.submit({ kind: 'message', text: 'Hold the preceding turn' })).toMatchObject({ kind: 'accepted' });
+    await fixture.executing(1);
+
+    const first = await api('image-message', request);
+    expect(first.status, await first.clone().text()).toBe(202);
+    const receipt = z.object({ operationId: z.uuid() }).strict().parse(await first.json());
+    expect(await fixture.events.readQueuedWebOperation(command.clientOperationId)).toMatchObject({ event: { command: {
+      goalProposalRequest: { mode: 'batch', comment: '1 Issue に1案' }, imageAttachmentIds: [expect.any(String)],
+    } } });
+    const duplicate = await api('image-message', request);
+    expect(duplicate.status, await duplicate.clone().text()).toBe(202);
+    expect(await duplicate.json()).toEqual(receipt);
+    const otherImage = Buffer.concat([clipboardPng, Buffer.from([0])]).toString('base64');
+    expect((await api('image-message', { ...request, images: [otherImage] })).status).toBe(409);
+    expect(prepare).toHaveBeenCalledOnce();
+
+    held.resolve();
+    await fixture.settled();
+    const accepted = await api(`acceptance?id=${command.clientOperationId}&target=director`);
+    expect(await accepted.json()).toEqual({ status: 'accepted', receipt });
+    expect(executed).toHaveBeenCalledTimes(2);
+    expect(receivedImages).toHaveBeenCalledExactlyOnceWith([clipboardPng]);
+    expect(directorHumanTurn(lastPrompt).text).toContain('[Image #2]');
+    await vi.waitFor(() => expect(live).toHaveBeenCalledWith(expect.objectContaining({
+      operationId: receipt.operationId, proposalImages: ['[Image #2]'],
+    })));
+    const reopened = await openTui(director);
+    expect(reopened.getSnapshot().items).toContainEqual(expect.objectContaining({
+      operationId: receipt.operationId, proposalImages: ['[Image #2]'],
+    }));
+    const operations = (await json('log?agent=director')).events?.filter(({ type }) => type === '操作');
+    expect(operations).toEqual([expect.objectContaining({
+      type: '操作', goalProposalMode: 'batch', message: '1 Issue に1案 [Image #2]',
+    })]);
+    const history = (await json('state?target=director')).conversation.messages;
+    expect(history.find(({ id, role }) => id === receipt.operationId && role === 'user')).toMatchObject({
+      text: '', goalProposalRequest: { mode: 'batch', comment: '1 Issue に1案' }, proposalImages: ['[Image #2]'],
+    });
+  } finally { held.resolve(); }
+});
+
+it('rejects a Web creation request without an explicit mode before starting a Director turn', async () => {
+  const response = await api('commands', { kind: 'create-proposal', comment: '音声入力の件' });
+  expect(response.status).toBe(400);
+  expect(executed).not.toHaveBeenCalled();
+});
+
+it.each([
+  { mode: 'single', comment: '音声入力の件' }, { mode: 'single' }, { mode: 'batch' },
+] as const)('preserves the Web $mode selection and operation across acceptance and fresh history reads', async ({ mode, ...details }) => {
+  const tui = await openTui(director);
+  const delivered = vi.fn();
+  const unsubscribe = tui.onOutput((output) => {
+    if (output.kind === 'user_message') delivered(output);
+  });
+  onTestFinished(unsubscribe);
+  const clientOperationId = randomUUID();
+  const command = { kind: 'create-proposal', mode, ...details, clientOperationId };
+  const accepted = await api('commands', command);
+  expect(accepted.status, await accepted.clone().text()).toBe(202);
+  const receipt = z.object({ operationId: z.uuid() }).parse(await accepted.json());
+  await fixture.settled();
+  const turn = directorHumanTurn(lastPrompt);
+  expect(turn.requestProposal).toBe(true);
+  expect(turn.requestProposalBatch).toBe(mode === 'batch' ? true : undefined);
+  if ('comment' in details) expect(turn.text).toContain(details.comment);
+
+  const first = (await json('state?target=director')).conversation.messages;
+  const [operation] = first.filter(({ id, role }) => id === receipt.operationId && role === 'user');
+  expect(operation?.goalProposalRequest).toStrictEqual({ mode, ...details });
+  expect(operation?.text).toBe('');
+  await vi.waitFor(() => expect(delivered).toHaveBeenCalledWith(expect.objectContaining({
+    operationId: receipt.operationId, goalProposalRequest: { mode, ...details },
+    ...(mode === 'single' && !('comment' in details) ? { message: '' } : {}),
+  })));
+  expect(operation?.text).not.toMatch(/\/?make-goals?\b/u);
+  for (const language of ['ja', 'en'] as const) {
+    expect(operation?.text).not.toContain(getLabel('director.goalProposalRequest', language));
+  }
+  expect((await json('log?agent=director')).events?.filter(({ type }) => type === '操作')).toEqual([
+    { type: '操作', goalProposalMode: mode, message: 'comment' in details ? details.comment : '' },
+  ]);
+
+  const duplicate = await api('commands', command);
+  expect(duplicate.status, await duplicate.clone().text()).toBe(202);
+  expect(await duplicate.json()).toEqual(receipt);
+  const conflict = await api('commands', { ...command, mode: mode === 'single' ? 'batch' : 'single' });
+  expect(conflict.status).toBe(409);
+  expect(await conflict.json()).not.toHaveProperty('code');
+  expect(await (await api(`acceptance?id=${clientOperationId}&target=director`)).json()).toEqual({ status: 'accepted', receipt });
+  const reloaded = (await json('state?target=director')).conversation.messages;
+  expect(reloaded.filter(({ id, role }) => id === receipt.operationId && role === 'user')).toEqual([operation]);
+  expect(executed).toHaveBeenCalledOnce();
+});
+
+it.each(['Web button', 'Web slash command', 'TUI'] as const)(
+  'creates a durable proposal owned by the selected Manager from the %s without registering', async (entry) => {
+    const assignment = manager(repository);
+    const target = conversationId(assignment);
+    const request = makeGoalRequest('en', 'manager');
+    const summary = { objective: 'Export the columns discussed with this Manager', outOfScope: ['JSON export'],
+      acceptanceCriteria: ['The agreed columns appear in CSV'], constraints: [],
+      specifications: { gherkin: 'Feature: CSV export\n  Scenario: Export agreed columns' } };
+    proposalResponses.set(request.text.split('\n').at(-1)!, { summary, proposalAction: { kind: 'create' } });
+    if (entry === 'TUI') {
+      const client = await openTui(assignment);
+      expect(await client.submit(request)).toMatchObject({ kind: 'accepted' });
+    } else {
+      const response = await api('commands', entry === 'Web button'
+        ? { kind: 'create-proposal', target, mode: 'single', clientOperationId: randomUUID() }
+        : { kind: 'message', target, text: '/make-goal', clientOperationId: randomUUID() });
+      expect(response.status, await response.clone().text()).toBe(202);
+      expect(z.object({ operationId: z.uuid() }).parse(await response.json()).operationId).toBeDefined();
+    }
+    await fixture.settled();
+    const saved = (await fixture.store.read(target))!.record.proposals;
+    expect(saved).toEqual([expect.objectContaining({ managerId: target, repositoryDirectory: repository, summary })]);
+    const view = (await json(`state?target=${target}`)).conversation;
+    expect(view.proposals).toEqual([expect.objectContaining({ proposalId: saved[0]!.proposalId,
+      objective: summary.objective, specifications: summary.specifications })]);
+    expect((await openTui(assignment)).getSnapshot().state?.proposals).toEqual(saved);
+    expect((await new GoalStore(repository).list()).goals).toEqual([]);
+    expect((await new GoalStore(alternateRepository).list()).goals).toEqual([]);
+    expect((await fixture.store.read(conversationId(director)))?.record.proposals ?? []).toEqual([]);
+  },
+);
+
+// 27940676 の labels_{ja,en}.yaml に保存された操作の定型文。
+const legacyProposalText = {
+  Director: {
+    ja: '現在の会話で合意した内容に沿ってゴール案を作成してください。新規登録、保存済みの案の編集、登録済みゴールの書き直しから対象に合う操作を選んでください。対象や内容が未確定なら必要な点を質問し、案は作成しないでください。',
+    en: 'Prepare a goal proposal based on what was agreed in the current conversation. Choose the action that fits the target: new registration, editing a saved proposal, or revising a registered goal. If the target or agreement is unclear, ask for the missing information without creating a proposal.',
+  },
+  Manager: {
+    ja: '現在の会話から、ゴール登録用の要約を作成してください。目的、範囲外、受け入れ条件、作業の制約を含む構造化応答の summary を返してください。材料が不足して要約できない場合は、理由を message で説明し、summary は null にしてください。',
+    en: "Summarize the current conversation for goal registration. Return the objective, out-of-scope items, acceptance criteria, and work constraints in the structured response's summary. If there is insufficient material to summarize, explain why in message and return summary: null.",
+  },
+} as const;
+
+it.each([
+  { audience: 'Director', language: 'ja' },
+  { audience: 'Director', language: 'en' },
+  { audience: 'Manager', language: 'ja' },
+  { audience: 'Manager', language: 'en' },
+] as const)('restores old $language Web operations without reclassifying ordinary $audience history', async ({ audience, language }) => {
+  const assignment = audience === 'Director' ? director : manager(repository);
+  const conversationKey = conversationId(assignment);
+  const target = audience === 'Director' ? 'director' : conversationKey;
+  const text = legacyProposalText[audience][language];
+  const otherText = legacyProposalText[audience === 'Director' ? 'Manager' : 'Director'][language];
+  const button = { kind: 'message', text, display: true, requestProposal: true };
+  const comment = 'CSV に限定\n列名を含める';
+  const directorCommand = `/make-goal${language === 'ja' ? ' ' : '\t'}${comment}`;
+  const managerMessage = `${text}\n\n${comment}`;
+  const batch = { kind: 'message', requestProposal: true, requestProposalBatch: true };
+  const cases: Array<{ command: { text: string } & Record<string, unknown>; hidden?: true; historyText?: string;
+    goalProposalRequest?: GoalProposalRequest }> = [
+    { command: { kind: 'message', text }, historyText: text },
+    { command: { ...button, display: false }, hidden: true },
+    { command: { ...button, text: otherText }, historyText: otherText },
+    ...(audience === 'Director' ? [
+      { command: { ...batch, text: directorCommand }, goalProposalRequest: { mode: 'batch' as const, comment } },
+      { command: { kind: 'message', text: directorCommand }, historyText: directorCommand },
+      { command: { kind: 'message', requestProposal: true, text: directorCommand }, historyText: directorCommand },
+      { command: { kind: 'message', text: '> /make-goal CSV に限定' }, historyText: '> /make-goal CSV に限定' },
+      ...[`> ${directorCommand}`, '`/make-goal CSV に限定`', '```\n/make-goal CSV に限定\n```',
+        '~~~\n/make-goal CSV に限定\n~~~', '/make-goal\nCSV に限定']
+        .map((ordinaryText) => ({ command: { ...batch, text: ordinaryText }, historyText: ordinaryText })),
+    ] : [
+      { command: { ...button, text: managerMessage }, goalProposalRequest: { mode: 'single' as const, comment } },
+      { command: { kind: 'message', text: managerMessage, display: true }, historyText: managerMessage },
+      { command: { ...button, text: `${text}\n${comment}` }, historyText: `${text}\n${comment}` },
+      { command: { ...button, text: `${otherText}\n\n${comment}` }, historyText: `${otherText}\n\n${comment}` },
+    ]),
+    { command: { ...button, requestProposalBatch: true }, historyText: text },
+    { command: { ...button, imageAttachmentIds: [randomUUID()] }, historyText: text },
+    { command: { ...button, proposalReference: { proposalId: randomUUID(), revision: 1 } }, historyText: text },
+    { command: { ...button, text: audience === 'Director' ? text : managerMessage,
+      goalProposalRequest: { mode: 'single', comment: 'Use CSV' } },
+      goalProposalRequest: { mode: 'single', comment: 'Use CSV' } },
+    { command: button, goalProposalRequest: { mode: 'single' } },
+  ];
+  const eventDirectory = join(directory, 'daemon-events');
+  await mkdir(eventDirectory, { recursive: true });
+  const events = await Promise.all(cases.map(async (testCase, index) => {
+    const operationId = randomUUID();
+    const eventId = randomUUID();
+    const acceptedSequence = index + 1;
+    const event = { eventId, requestId: randomUUID(), operationId, conversationId: conversationKey,
+      acceptedSequence, lane: 'human', source: 'tui', occurredAt: '2026-12-28T00:00:00Z',
+      event: { kind: 'human_command', speaker: { namespace: 'local', id: 'operator' }, command: testCase.command } };
+    const result = { operationId, conversationId: conversationKey, generation: acceptedSequence, event,
+      outcome: { kind: 'completed', result: { kind: 'reply', message: `Saved reply [${acceptedSequence}]` } } };
+    const path = join(eventDirectory, `${createHash('sha256').update(eventId).digest('hex')}.json`);
+    const stored = JSON.stringify({ state: 'settled', event, result });
+    await writeFile(path, stored, { mode: 0o600 });
+    return { ...testCase, operationId, path, stored };
+  }));
+
+  const { conversation } = await json(`state?target=${target}`);
+  expect(conversation.next).not.toBeNull();
+  const messages = [...conversation.messages];
+  for (let cursor = conversation.next; cursor !== null;) {
+    const { conversation: earlier } = await json(`state?target=${target}&beforeSequence=${cursor.sequence}&beforeRole=${cursor.reply ? 'assistant' : 'user'}`);
+    messages.push(...earlier.messages);
+    cursor = earlier.next;
+  }
+  const userMessages = messages.filter(({ role }) => role === 'user');
+  for (const { operationId, historyText, hidden, goalProposalRequest } of events) {
+    const entry = userMessages.find(({ id }) => id === operationId);
+    if (hidden === true) expect(entry).toBeUndefined();
+    else if (goalProposalRequest !== undefined) expect.soft(entry).toMatchObject({ text: '', goalProposalRequest });
+    else {
+      expect(entry).toMatchObject({ text: historyText });
+      expect(entry).not.toHaveProperty('goalProposalRequest');
+    }
+  }
+  expect((await json(`state?target=${target}`)).conversation.messages).toEqual(conversation.messages);
+
+  const log = await json(`log?agent=${target}`);
+  expect(log.events?.filter(({ type }) => type === '操作' || type === 'あなた')).toEqual(events.filter(({ hidden }) => !hidden)
+    .map(({ goalProposalRequest, historyText }) => goalProposalRequest === undefined ? { type: 'あなた', message: historyText }
+      : { type: '操作', message: goalProposalRequest.comment ?? '', goalProposalMode: goalProposalRequest.mode }));
+
+  const client = await openTui(assignment);
+  const view = assignment.kind === 'daemon'
+    ? createElement(DirectorView, { client, lang: language, startedAt: Date.now(), onExit() {} })
+    : createElement(ManagerView, { client, lang: language, cwd: repository, initialDiagnostics: [],
+      assignment: { ...assignment, repositoryDirectories: [repository] }, onExit() {} });
+  const app = render(view);
+  const withoutWhitespace = (value: string) => value.replace(/\s/gu, '');
+  // Each saved reply delimits its turn, even when an operation and an ordinary message have identical text.
+  const transcriptTurns = () => withoutWhitespace(stripAnsi(app.lastFrame() ?? '')).split(/Savedreply\[\d+\]/u);
+  try {
+    await vi.waitFor(() => expect(transcriptTurns()).toHaveLength(events.length + 1));
+    const turns = transcriptTurns();
+    for (const [index, { command, hidden }] of events.entries()) {
+      if (hidden === true) expect(turns[index]).not.toContain(withoutWhitespace(command.text));
+      else expect.soft(turns[index], `${audience} transcript turn ${index + 1}`).toContain(withoutWhitespace(command.text));
+    }
+  } finally {
+    app.unmount();
+  }
+
+  const legacySocket = await connectConversationIpc(directory, owner, 'director');
+  if (legacySocket === undefined) throw new Error('Legacy Web IPC readiness failed');
+  const received: ReceivedItem[] = [];
+  const rejected: Error[] = [];
+  observeConversationSocket(legacySocket, true, received, rejected);
+  const negotiated = conversationReadiness.conversationFeatures;
+  const features = vi.spyOn(conversationReadiness, 'conversationFeatures').mockImplementation((socket) => {
+    const value = negotiated(socket);
+    return socket === legacySocket ? legacyWebFeatures.parse(value) : value;
+  });
+  const legacy = new ConversationIpcClient(assignment, undefined, { reconnect: false, connectDaemon: async () => legacySocket });
+  clients.push(legacy);
+  try {
+    await legacy.connect();
+    await vi.waitFor(() => expect(legacy.getSnapshot().readStatus).toBe('complete'));
+    expect(rejected).toEqual([]);
+    for (const { operationId, goalProposalRequest, hidden, historyText } of events) {
+      const entry = received.find(({ item }) => item.kind === 'user_message' && item.operationId === operationId);
+      if (hidden === true) expect(entry).toBeUndefined();
+      else expect(entry).toMatchObject({ conversationId: conversationKey, transfer: { purpose: 'snapshot', mode: 'initial' },
+        item: { operationId, message: goalProposalRequest === undefined ? historyText : '' } });
+    }
+  } finally {
+    legacy.close();
+    features.mockRestore();
+  }
+  for (const { path, stored } of events) expect(await readFile(path, 'utf8')).toBe(stored);
+  expect(executed).not.toHaveBeenCalled();
+});
+
+it('uses a Manager comment for a single proposal without enabling Director batch mode', async () => {
+  const target = conversationId(manager(repository));
+  const comment = 'Use the columns discussed in this conversation';
+  const summary = { objective: comment, outOfScope: [], acceptanceCriteria: ['Export the selected columns'], constraints: [] };
+  proposalResponses.set(comment, { summary, proposalAction: { kind: 'create' } });
+  const response = await api('commands', { kind: 'create-proposal', target, mode: 'single', comment, clientOperationId: randomUUID() });
+  expect(response.status).toBe(202);
+  await fixture.settled();
+  expect(prompted).toHaveBeenCalledWith(`${makeGoalRequest('en', 'manager').text}\n${comment}`);
+  expect(proposalBatchMode).toHaveBeenCalledExactlyOnceWith({ modelMode: undefined, promptMode: undefined });
+  expect((await fixture.store.read(target))!.record.proposals).toEqual([expect.objectContaining({ managerId: target, summary })]);
+  expect((await new GoalStore(repository).list()).goals).toEqual([]);
+});
+
+it('rejects approval after the workspace no longer owns the proposal repository', async () => {
+  const workspace = await createWorkspace({ globalConfigDirectory: directory, name: 'CSV team', repositoryDirectories: [repository, alternateRepository] });
+  const assignment = { kind: 'workspace' as const, workspaceId: workspace.id };
+  const target = conversationId(assignment);
+  const summary = { objective: 'Workspace proposal', outOfScope: [], acceptanceCriteria: ['CSV export'], constraints: [], repositoryDirectory: repository };
+  const request = makeGoalRequest('en', 'manager');
+  proposalResponses.set(request.text.split('\n').at(-1)!, { summary, proposalAction: { kind: 'create' } });
+  const client = await openTui(assignment);
+  await client.submit(request);
+  await fixture.settled();
+  const pending = (await fixture.store.read(target))!.record.proposals[0]!;
+  await removeWorkspaceRepository(directory, workspace.id, repository);
+  const response = await api('commands', { kind: 'proposal', target, proposalId: pending.proposalId, revision: pending.revision, approve: true });
+  expect(response.status, await response.clone().text()).toBe(409);
+  expect((await new GoalStore(repository).list()).goals).toEqual([]);
+  expect((await fixture.store.read(target))!.record.proposals).toEqual([pending]);
+});
+
+it('registers a Manager conversation proposal in its repository only after human approval', async () => {
+  const preparedBranch = vi.spyOn(goalGit, 'prepareGoalBranch').mockResolvedValue({
+    branch: 'takt/20261222T0231-goal-csv', startBranch: 'main', integrationBranch: 'main', commit: 'a'.repeat(40),
+  });
+  const createBranch = vi.spyOn(goalGit, 'createGoalBranch').mockImplementation(() => {});
+  const existingBranches = vi.spyOn(goalGitCommand, 'runGoalGit').mockResolvedValue({ output: Buffer.alloc(0), truncated: false, code: 0 });
+  onTestFinished(() => { preparedBranch.mockRestore(); createBranch.mockRestore(); existingBranches.mockRestore(); });
+  const target = conversationId(manager(repository));
+  const request = makeGoalRequest('en', 'manager');
+  const summary = { objective: 'Register the agreed CSV export', acceptanceCriteria: ['CSV can be downloaded'],
+    outOfScope: [], constraints: [], specifications: { gherkin: 'Feature: CSV download' } };
+  proposalResponses.set(request.text.split('\n').at(-1)!, { summary, proposalAction: { kind: 'create' } });
+  const client = await openTui(manager(repository));
+  expect(await client.submit(request)).toMatchObject({ kind: 'accepted' });
+  await fixture.settled();
+  const pending = (await fixture.store.read(target))!.record.proposals[0]!;
+  expect((await new GoalStore(repository).list()).goals).toEqual([]);
+  const approval = await api('commands', { kind: 'proposal', target, proposalId: pending.proposalId,
+    revision: pending.revision, approve: true, createIssue: false, clientOperationId: randomUUID() });
+  expect(approval.status, await approval.clone().text()).toBe(202);
+  const receipt = receiptSchema.parse(await approval.json());
+  await fixture.settled();
+  expect(await json(operationPath(receipt))).toMatchObject({ status: 'completed' });
+  expect((await new GoalStore(repository).list()).goals).toEqual([expect.objectContaining(summary)]);
+  expect((await new GoalStore(alternateRepository).list()).goals).toEqual([]);
+  expect((await fixture.store.read(target))!.record).toMatchObject({ proposals: [],
+    approvals: [expect.objectContaining({ state: 'registered', proposalId: pending.proposalId })] });
+});
+
+it.each([
+  'Export only selected columns',
+  '/make-goal Export only selected columns',
+])('edits and explicitly dismisses the saved Manager proposal through the Web conversation with %j', async (text) => {
+  const target = conversationId(manager(repository));
+  const request = makeGoalRequest('en', 'manager');
+  const summary = { objective: 'Export all columns', acceptanceCriteria: ['Export CSV'], outOfScope: [], constraints: [] };
+  proposalResponses.set(request.text.split('\n').at(-1)!, { summary, proposalAction: { kind: 'create' } });
+  const client = await openTui(manager(repository));
+  expect(await client.submit(request)).toMatchObject({ kind: 'accepted' });
+  await fixture.settled();
+  const pending = (await fixture.store.read(target))!.record.proposals[0]!;
+  nextProposalResponse = { summary: { ...summary, objective: text },
+    proposalAction: { kind: 'revise', proposalId: pending.proposalId, revision: pending.revision } };
+  const edited = await api('commands', { kind: 'message', target, text,
+    proposalReference: { proposalId: pending.proposalId, revision: pending.revision } });
+  expect(edited.status, await edited.clone().text()).toBe(202);
+  await fixture.settled();
+  const revised = (await fixture.store.read(target))!.record.proposals[0]!;
+  expect(revised).toMatchObject({ proposalId: pending.proposalId, revision: pending.revision + 1,
+    managerId: target, summary: { objective: text } });
+  expect((await json(`state?target=${target}`)).conversation.proposals).toEqual([
+    expect.objectContaining({ proposalId: pending.proposalId, revision: revised.revision, objective: text }),
+  ]);
+  expect((await api('commands', { kind: 'proposal', target, proposalId: pending.proposalId,
+    revision: pending.revision, approve: true })).status).toBe(409);
+  const dismissed = await api('commands', { kind: 'proposal', target, proposalId: revised.proposalId,
+    revision: revised.revision, approve: false });
+  expect(dismissed.status, await dismissed.clone().text()).toBe(202);
+  await fixture.settled();
+  expect((await json(`state?target=${target}`)).conversation.proposals).toEqual([]);
+  expect((await fixture.store.read(target))!.record.approvals).toContainEqual(expect.objectContaining({
+    state: 'dismissed', proposalId: revised.proposalId, revision: revised.revision,
+  }));
+  expect((await new GoalStore(repository).list()).goals).toEqual([]);
+});
+
+it.each((['TUI', 'Web'] as const).flatMap((entry) =>
+  (['first', 'second', 'outside'] as const).map((selection) => ({ entry, selection }))))(
+  'restricts a workspace Manager proposal from $entry to its assigned repositories: $selection', async ({ entry, selection }) => {
+    const workspace = await createWorkspace({ globalConfigDirectory: directory, name: 'CSV team',
+      repositoryDirectories: [repository, alternateRepository] });
+    const assignment = { kind: 'workspace' as const, workspaceId: workspace.id };
+    const target = conversationId(assignment);
+    const outside = join(directory, 'outside');
+    await mkdir(outside);
+    await registerProject({ globalConfigDirectory: directory, projectDirectory: outside, command: 'manager', managerUsed: true });
+    const repositoryDirectory = selection === 'first' ? repository : selection === 'second' ? alternateRepository : outside;
+    const request = makeGoalRequest('en', 'manager');
+    const summary = { objective: 'Workspace CSV export', acceptanceCriteria: ['Export CSV'], outOfScope: [], constraints: [],
+      specifications: { gherkin: 'Feature: Workspace CSV export' } };
+    proposalResponses.set(request.text.split('\n').at(-1)!, { proposalAction: { kind: 'create' }, summary: { ...summary, repositoryDirectory } });
+    let operationId: string;
+    if (entry === 'Web') {
+      const response = await api('commands', { kind: 'create-proposal', target, mode: 'single', clientOperationId: randomUUID() });
+      expect(response.status, await response.clone().text()).toBe(202);
+      operationId = z.object({ operationId: z.uuid() }).parse(await response.json()).operationId;
+    } else {
+      const accepted = await (await openTui(assignment)).submit(request);
+      expect(accepted).toMatchObject({ kind: 'accepted' });
+      if (accepted.kind !== 'accepted') throw new Error('Expected a proposal creation receipt');
+      operationId = accepted.operationId;
+    }
+    await fixture.settled();
+    const record = (await fixture.store.read(target))!.record;
+    expect(record.proposals).toEqual(selection === 'outside' ? [] : [expect.objectContaining({ managerId: target, repositoryDirectory, summary })]);
+    expect((await json(`state?target=${target}`)).conversation.proposals).toEqual(selection === 'outside' ? [] : [
+      expect.objectContaining({ proposalId: record.proposals[0]!.proposalId, objective: summary.objective, specifications: summary.specifications }),
+    ]);
+    const restored = await openTui(assignment);
+    expect(restored.getSnapshot().state?.proposals).toEqual(record.proposals);
+    expect(restored.getSnapshot().items.find((item) => item.kind === 'turn_result' && item.operationId === operationId))
+      .toMatchObject({ kind: 'turn_result', operationId, result: { kind: selection === 'outside' ? 'error' : 'reply' } });
+    for (const path of [repository, alternateRepository, outside]) expect((await new GoalStore(path).list()).goals).toEqual([]);
+  },
+);
+
 it.each(['Web composer', 'Web command', 'TUI'] as const)('saves six independent Director proposals in one %s request without overwriting an existing draft', async (port) => {
-  const request = '/make-goal おすすめを1 Issueにつき1案';
+  const comment = 'おすすめを1 Issueにつき1案';
+  const request = `/make-goals ${comment}`;
   const managerId = conversationId(manager(repository));
   const summary = { managerId, repositoryDirectory: repository, objective: 'Existing draft',
     acceptanceCriteria: ['The result is observable'], constraints: [], outOfScope: [] };
@@ -1683,17 +2597,17 @@ it.each(['Web composer', 'Web command', 'TUI'] as const)('saves six independent 
   await fixture.settled();
   const before = (await fixture.store.read(conversationId(director)))!.record;
   expect(before.proposals).toHaveLength(1);
-  proposalResponses.set(request, { summary: null, proposalAction: { kind: 'create_batch', summaries } });
+  nextProposalResponse = { summary: null, proposalAction: { kind: 'create_batch', summaries } };
 
   if (port !== 'TUI') {
     const accepted = await api('commands', port === 'Web composer'
-      ? { kind: 'create-proposal', comment: 'おすすめを1 Issueにつき1案', clientOperationId: randomUUID() }
+      ? { kind: 'create-proposal', mode: 'batch', comment, clientOperationId: randomUUID() }
       : { kind: 'message', target: 'director', text: request, clientOperationId: randomUUID() });
     expect(accepted.status, await accepted.clone().text()).toBe(202);
     const { operationId } = z.object({ operationId: z.uuid() }).parse(await accepted.json());
     await fixture.settled();
-    expect((await json('state?target=director')).conversation.messages).toContainEqual(expect.objectContaining({
-      id: operationId, role: 'user', text: request,
+    expect((await readyDirectorNoticeState()).conversation.messages).toContainEqual(expect.objectContaining({
+      id: operationId, goalProposalRequest: { mode: 'batch', comment },
     }));
   } else {
     const polling = vi.spyOn(tui, 'refresh').mockResolvedValue(undefined);
@@ -1701,7 +2615,7 @@ it.each(['Web composer', 'Web command', 'TUI'] as const)('saves six independent 
     try {
       app.stdin.write(`\u001b[200~${request}\u001b[201~`);
       app.stdin.write('\r');
-      await vi.waitFor(() => expect(proposalBatchMode).toHaveBeenCalledOnce());
+      await vi.waitFor(() => expect(proposalBatchMode).toHaveBeenLastCalledWith({ modelMode: true, promptMode: true }));
       await fixture.settled();
     } finally {
       app.unmount();
@@ -1718,7 +2632,8 @@ it.each(['Web composer', 'Web command', 'TUI'] as const)('saves six independent 
   expect(new Set(stored.proposals.map(({ proposalId }) => proposalId)).size).toBe(7);
   expect(stored.approvals).toEqual(before.approvals);
   expect(await new GoalStore(repository).list()).toEqual({ goals: [], errors: [] });
-  expect(proposalBatchMode).toHaveBeenCalledExactlyOnceWith({ modelMode: true, promptMode: true });
+  expect(proposalBatchMode).toHaveBeenLastCalledWith({ modelMode: true, promptMode: true });
+  expect(directorHumanTurn(lastPrompt).text).toContain(comment);
   expect((await openTui(director)).getSnapshot().state?.proposals).toEqual(stored.proposals);
   expect(conversation.proposals.map(({ proposalId, revision }) => ({ proposalId, revision })))
     .toEqual(stored.proposals.map(({ proposalId, revision }) => ({ proposalId, revision })));
@@ -1731,6 +2646,104 @@ it.each(['Web composer', 'Web command', 'TUI'] as const)('saves six independent 
   expect(remaining.map(({ proposalId }) => proposalId))
     .toEqual(conversation.proposals.filter(({ proposalId }) => proposalId !== first.proposalId).map(({ proposalId }) => proposalId));
   expect(remaining).toContainEqual(second);
+});
+
+it.each([
+  { command: '/make-goal', message: '残りは1件です。もう一度 /make-goal で作れます。残りだけまとめて作るなら /make-goals 検索履歴だけ と指定してください。' },
+  { command: '/make-goals', message: '合意した2件の案を作りました。' },
+] as const)('saves the requested drafts and returns the Director reply after $command without a comment', async ({ command, message }) => {
+  const agreed = ['音声入力', '検索履歴'];
+  const discussion = await api('commands', { kind: 'message', target: 'director', text: `合意した案は${agreed.join('と')}です。` });
+  expect(discussion.status).toBe(202);
+  await fixture.settled();
+  expect((await json('state?target=director')).conversation.proposals).toEqual([]);
+
+  const summaries = agreed.map((objective) => ({ objective, managerId: conversationId(manager(repository)),
+    repositoryDirectory: repository, acceptanceCriteria: ['The result is observable'], constraints: [], outOfScope: [] }));
+  const batch = command === '/make-goals';
+  nextProposalResponse = batch
+    ? { summary: null, proposalAction: { kind: 'create_batch', summaries }, message }
+    : { summary: summaries[0]!, proposalAction: { kind: 'create' }, message };
+  const accepted = await api('commands', { kind: 'message', target: 'director', text: command });
+  expect(accepted.status, await accepted.clone().text()).toBe(202);
+  const { operationId } = z.object({ operationId: z.uuid() }).parse(await accepted.json());
+  await fixture.settled();
+
+  const turn = directorHumanTurn(lastPrompt);
+  expect(turn.requestProposal).toBe(true);
+  expect(turn.requestProposalBatch).toBe(batch ? true : undefined);
+  const { conversation } = await readyConversationState();
+  expect(conversation.proposals.map(({ objective }) => objective)).toEqual(batch ? agreed : agreed.slice(0, 1));
+  expect(new Set(conversation.proposals.map(({ proposalId }) => proposalId)).size).toBe(batch ? 2 : 1);
+  expect(conversation.messages).toContainEqual(expect.objectContaining({ id: operationId, role: 'assistant', text: message }));
+  expect(await new GoalStore(repository).list()).toEqual({ goals: [], errors: [] });
+  if (batch) return;
+
+  nextProposalResponse = { summary: null, proposalAction: { kind: 'create_batch', summaries: summaries.slice(1) } };
+  const followup = await api('commands', { kind: 'message', target: 'director', text: '/make-goals 検索履歴だけ' });
+  expect(followup.status, await followup.clone().text()).toBe(202);
+  await fixture.settled();
+  expect(directorHumanTurn(lastPrompt).goalProposalRequest).toStrictEqual({ mode: 'batch', comment: '検索履歴だけ' });
+  const [first, ...remaining] = (await json('state?target=director')).conversation.proposals;
+  expect(first).toEqual(conversation.proposals[0]);
+  expect(remaining.map(({ objective }) => objective)).toEqual(['検索履歴']);
+});
+
+it.each([
+  { audience: 'Director', text: '/make-goals', image: false },
+  { audience: 'Director', text: '/make-goals 1 Issue に1案', comment: '1 Issue に1案', image: false },
+  { audience: 'Director', text: '/make-goals 1 Issue に1案', comment: '1 Issue に1案', image: true },
+  { audience: 'Manager', text: '/make-goals', image: false },
+  { audience: 'Manager', text: '/make-goals 1 Issue に1案', comment: '1 Issue に1案', image: false },
+  { audience: 'Manager', text: '/make-goals 1 Issue に1案', comment: '1 Issue に1案', image: true },
+])('creates new $audience drafts for $text with an attached proposal (image=$image)', async ({ audience, text, comment, image }) => {
+  const assignment = audience === 'Director' ? director : manager(repository);
+  const conversationKey = conversationId(assignment);
+  const target = audience === 'Director' ? 'director' : conversationKey;
+  const managerId = conversationId(manager(repository));
+  const summary = { objective: 'Existing article list', outOfScope: ['Editing posts'],
+    acceptanceCriteria: ['Published articles are listed'], compatibility: 'Not applicable', constraints: [] };
+  const client = await openTui(assignment);
+  nextProposalResponse = { summary: { ...summary, managerId, repositoryDirectory: repository }, proposalAction: { kind: 'create' } };
+  expect(await client.submit({ kind: 'message', text: 'Prepare the first draft', requestProposal: true }))
+    .toMatchObject({ kind: 'accepted' });
+  await fixture.settled();
+  const [existing] = (await fixture.store.read(conversationKey))!.record.proposals;
+  expect(existing?.summary.objective).toBe(summary.objective);
+  if (existing === undefined) throw new Error('Expected an existing proposal');
+  const summaries = [
+    { ...summary, objective: 'Search articles', acceptanceCriteria: ['Search results are visible'] },
+    { ...summary, objective: 'Export articles', acceptanceCriteria: ['Articles can be downloaded'] },
+  ];
+  if (audience === 'Director') {
+    nextProposalResponse = { summary: null, proposalAction: { kind: 'create_batch',
+      summaries: summaries.map((draft) => ({ ...draft, managerId, repositoryDirectory: repository })) } };
+  } else {
+    nextManagerProposalResponse = { message: 'Two drafts are ready', summary: summaries, proposalAction: { kind: 'create_batch' } };
+  }
+  const command = { kind: 'message', target, text, clientOperationId: randomUUID(),
+    proposalReference: { proposalId: existing.proposalId, revision: existing.revision } };
+
+  const response = image === true
+    ? await api('image-message', { command, images: [clipboardPng.toString('base64')] }) : await api('commands', command);
+  expect(response.status, await response.clone().text()).toBe(202);
+  const { operationId } = z.object({ operationId: z.uuid() }).parse(await response.json());
+  await fixture.settled();
+
+  const request = { mode: 'batch', ...(comment === undefined ? {} : { comment }) };
+  const turn = directorHumanTurn(lastPrompt);
+  expect(turn).toMatchObject({ requestProposal: true, requestProposalBatch: true });
+  expect(turn.goalProposalRequest).toStrictEqual(request);
+  expect(turn.attachedProposal).toBeUndefined();
+  if (image === true) expect(receivedImages).toHaveBeenCalledExactlyOnceWith([clipboardPng]);
+  const { proposals } = (await fixture.store.read(conversationKey))!.record;
+  expect(proposals[0]).toEqual(existing);
+  expect(proposals.slice(1).map(({ summary: draft }) => draft.objective)).toEqual(summaries.map(({ objective }) => objective));
+  expect(new Set(proposals.map(({ proposalId }) => proposalId)).size).toBe(3);
+  const entry = (await json(`state?target=${target}`)).conversation.messages.find(({ id, role }) => id === operationId && role === 'user');
+  expect(entry).toMatchObject({ text: '', ...(image === true ? { proposalImages: ['[Image #1]'] } : {}) });
+  expect(entry?.goalProposalRequest).toStrictEqual(request);
+  expect(await new GoalStore(repository).list()).toEqual({ goals: [], errors: [] });
 });
 
 it('rejects an invalid batch atomically and rejects batch output from ordinary and scoped messages', async () => {
@@ -1747,16 +2760,19 @@ it('rejects an invalid batch atomically and rejects batch output from ordinary a
   const activeGoal = (await json('state')).inventory.goals.find(({ goalId }) => goalId === goal.id);
   const existing = before.proposals[0];
   if (activeGoal === undefined || existing === undefined) throw new Error('Missing scoped fixture');
+  const proposalReference = { proposalId: existing.proposalId, revision: existing.revision };
   for (const attempt of [
-    { text: '/make-goal invalid second item', batch: true, summaries: [valid, { ...summary, repositoryDirectory: alternateRepository }] },
+    { text: '/make-goals invalid second item', batch: true, summaries: [valid, { ...summary, repositoryDirectory: alternateRepository }] },
     { text: '> /make-goal quoted command', batch: false, summaries: [valid] },
-    { text: '/make-goals similarly named', batch: false, summaries: [valid] },
-    { text: '/make-goal scoped goal', batch: false, summaries: [valid], goal: activeGoal.id },
-    { text: '/make-goal scoped proposal', batch: false, summaries: [valid], proposalReference: { proposalId: existing.proposalId, revision: existing.revision } },
+    { text: '/make-goals-extra similarly named', batch: false, summaries: [valid] },
+    { text: '> /make-goals scoped goal', batch: false, summaries: [valid], goal: activeGoal.id },
+    ...['> /make-goals', '`/make-goals`', '```text\n/make-goals\n```', '~~~text\n/make-goals\n~~~', '/make-goals\n1 Issue に1案']
+      .map((text) => ({ text, batch: false, summaries: [valid], proposalReference })),
   ]) {
     const { batch, summaries, ...input } = attempt;
-    proposalResponses.set(input.text, { summary: null, proposalAction: { kind: 'create_batch', summaries } });
-    const response = await api('commands', { kind: 'message', target: 'director', ...input });
+    nextProposalResponse = { summary: null, proposalAction: { kind: 'create_batch', summaries } };
+    const command = { kind: 'message', target: 'director', ...input };
+    const response = await api('commands', command);
     expect(response.status, await response.clone().text()).toBe(202);
     const { operationId } = z.object({ operationId: z.uuid() }).parse(await response.json());
     await fixture.settled();
@@ -1767,17 +2783,90 @@ it('rejects an invalid batch atomically and rejects batch output from ordinary a
     const current = (await fixture.store.read(conversationId(director)))!.record;
     expect(current.proposals).toEqual(before.proposals);
     expect(current.revision).toBe(before.revision);
+    if ('proposalReference' in input) {
+      const { attachedProposal, goalProposalRequest, text } = directorHumanTurn(lastPrompt);
+      expect(attachedProposal).toEqual(proposalReference);
+      expect(goalProposalRequest).toBeUndefined();
+      expect(displayedConversationMessage(text).text).toBe(input.text);
+      expect(conversation.messages.find(({ id, role }) => id === operationId && role === 'user'))
+        .toMatchObject({ text: input.text, attachment: { kind: 'proposal', id: existing.proposalId, revision: existing.revision } });
+    }
   }
 });
 
-it('rejects a Director batch on a legacy IPC connection without submitting a message or single request', async () => {
-  const legacy = useLegacyHello();
-  onTestFinished(() => { legacy.mockRestore(); });
-  const response = await api('commands', { kind: 'message', target: 'director', text: '/make-goal Make a proposal per Issue' });
-  expect(response.status).toBe(409);
-  expect(await response.json()).toMatchObject({ error: expect.stringMatching(/daemon.*一括作成/u) });
+it('reads both TUI proposal modes and their comment from saved Web history', async () => {
+  const tui = await openTui(director);
+  for (const mode of ['single', 'batch'] as const) {
+    const request = { mode, comment: '音声入力の件' };
+    const receipt = await tui.submit(makeGoalRequest('ja', 'director', request));
+    if (receipt.kind !== 'accepted') throw new Error(`TUI submission failed: ${receipt.code}`);
+    await fixture.settled();
+    expect(directorHumanTurn(lastPrompt).goalProposalRequest).toStrictEqual(request);
+    const turns = await new FileEventStore(directory).readTurns(conversationId(director));
+    expect(turns.find(({ operationId }) => operationId === receipt.operationId)?.goalProposalRequest).toStrictEqual(request);
+    const { conversation } = await json('state?target=director');
+    const entry = conversation.messages.find(({ id, role }) => id === receipt.operationId && role === 'user');
+    expect(entry).toMatchObject({ text: '', goalProposalRequest: request });
+  }
+});
+
+it.each(['ja', 'en'] as const)('keeps Web and TUI connected when the daemon lacks goal proposal metadata support (%s)', async (language) => {
+  await writeFile(join(directory, 'config.yaml'), `provider: mock\nlanguage: ${language}\n`);
+  const hello = z.object({ protocolVersion: z.literal(1), type: z.literal('response'),
+    requestId: z.enum([DIRECTOR_HELLO_ID, 'readiness']), result: z.object({ owner: z.unknown(), features: z.record(z.string(), z.unknown()) }) });
+  const helloIds: string[] = [];
+  const writeFrame = conversationFrames.writeConversationFrame;
+  const frame = vi.spyOn(conversationFrames, 'writeConversationFrame').mockImplementation((socket, value) => {
+    const response = hello.safeParse(value);
+    if (!response.success) return writeFrame(socket, value);
+    const { requestId, result: { owner, features } } = response.data;
+    helloIds.push(requestId);
+    expect(features.goalProposalRequest).toBe(true);
+    delete features.goalProposalRequest;
+    if (requestId === DIRECTOR_HELLO_ID) {
+      expect(features).toMatchObject({ directorProposalBatch: true, webOperationIds: true });
+    }
+    return writeFrame(socket, { ...response.data, result: requestId === DIRECTOR_HELLO_ID ? { owner, features } : { owner } });
+  });
+  const submit = vi.spyOn(fixture.input, 'submit');
+  const prepare = vi.spyOn(fixture.input, 'prepareImage');
+  onTestFinished(() => { frame.mockRestore(); submit.mockRestore(); prepare.mockRestore(); });
+  const advice = getLabel('director.unsupportedGoalProposalRequest', language);
+  expect(advice).toContain('TAKT_CONFIG_DIR');
+  expect(advice).toContain('takt daemon stop');
+  expect(advice).toContain('takt daemon --resident');
+  for (const command of [
+    { kind: 'create-proposal', mode: 'single', comment: '音声入力の件' },
+    { kind: 'message', target: 'director', text: '/make-goals 1 Issue に1案' },
+  ]) {
+    const response = await api('commands', { ...command, clientOperationId: randomUUID() });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: advice, code: 'unsupported_goal_proposal_request' });
+  }
+  for (const text of ['/make-goal 音声入力の件', '/make-goals 1 Issue に1案']) {
+    const rejected = await api('image-message', { images: [clipboardPng.toString('base64')],
+      command: { kind: 'message', target: 'director', text, clientOperationId: randomUUID() } });
+    expect(rejected.status).toBe(409);
+    expect(await rejected.json()).toEqual({ error: advice, code: 'unsupported_goal_proposal_request' });
+  }
+  expect(prepare).not.toHaveBeenCalled();
+  const tui = await openTui(director);
+  for (const mode of ['single', 'batch'] as const) {
+    expect(await tui.submit(makeGoalRequest(language, 'director', { mode, comment: '音声入力の件' }))).toEqual({
+      kind: 'error', code: 'unsupported_goal_proposal_request', message: advice,
+    });
+  }
+  expect(submit).not.toHaveBeenCalled();
   expect(executed).not.toHaveBeenCalled();
-  expect((await json('state?target=director')).conversation.proposals).toEqual([]);
+
+  const response = await api('commands', { kind: 'message', target: 'director', text: '通常の Web 発言', clientOperationId: randomUUID() });
+  expect(response.status, await response.clone().text()).toBe(202);
+  await fixture.settled();
+  expect(await tui.submit({ kind: 'message', text: '通常の TUI 発言' })).toMatchObject({ kind: 'accepted' });
+  await fixture.settled();
+  expect(tui.getSnapshot().connection).toBe('connected');
+  expect(helloIds).toEqual([DIRECTOR_HELLO_ID, DIRECTOR_HELLO_ID, DIRECTOR_HELLO_ID, 'readiness']);
+  expect(submit).toHaveBeenCalledTimes(2);
 });
 
 function useLegacyHello() {
@@ -1790,16 +2879,217 @@ function useLegacyHello() {
   });
 }
 
-it('prepares a pasted image on an IPC peer without the newer Web receipt capability', async () => {
-  const hello = useLegacyHello();
+// These fields were accepted by the Web IPC v1 client at 27940676.
+const legacyWebFeatures = z.object({
+  inheritAgentOverrides: z.boolean(), workerStatus: z.boolean(), webOperationIds: z.literal(true).optional(),
+  quintProposalVerification: z.literal(true).optional(), proposalIssueChoice: z.literal(true).optional(),
+  proposalDiscussion: z.literal(true).optional(), directorGoalDeletion: z.literal(true).optional(),
+  directorProposalBatch: z.literal(true).optional(), goalAgreementVersions: z.literal(true).optional(), restartGeneration: z.uuid().optional(),
+});
+const legacyOpen = z.object({
+  conversationId: ConversationIdSchema, assignment: ConversationAssignmentSchema, binding: PortBindingSchema,
+  speaker: ConversationActorSchema, agentOverrides: ConversationAgentOverridesSchema.optional(),
+  goalAgreementVersions: z.literal(true).optional(),
+}).strict();
+const ipcSequence = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+const legacyLiveMessage = z.object({ kind: z.literal('user_message'), operationId: z.uuid(), message: z.string() }).strict();
+const legacyHistoryMessage = legacyLiveMessage.extend({ operationId: z.string().min(1).max(128),
+  acceptedSequence: ipcSequence, pending: z.boolean() });
+const legacyManagerState = z.looseObject({ state: z.looseObject({
+  assignment: ConversationAssignmentSchema, revision: ipcSequence,
+  proposals: z.array(z.looseObject({ revision: ipcSequence })),
+}).refine(({ assignment, revision, proposals }) => assignment.kind === 'daemon'
+  || proposals.length <= 1 && proposals.every((proposal) => proposal.revision === revision), 'Inconsistent conversation state') });
+
+const transferEnvelope = z.object({ type: z.literal('event'), conversationId: ConversationIdSchema,
+  output: z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('transfer_start'), transferId: z.uuid(), purpose: z.enum(['snapshot', 'output']),
+      mode: z.enum(['initial', 'delta']).optional(), operationId: z.uuid().nullable() }),
+    z.object({ kind: z.literal('transfer_data'), transferId: z.uuid(), finalFragment: z.boolean(), data: z.string() }),
+    z.object({ kind: z.enum(['transfer_end', 'transfer_error']), transferId: z.uuid() }),
+  ]),
+});
+type TransferStart = Extract<z.infer<typeof transferEnvelope>['output'], { kind: 'transfer_start' }>;
+const wireItem = z.looseObject({ kind: z.string() });
+type ReceivedItem = { legacy: boolean; conversationId: string; transfer: TransferStart; item: z.infer<typeof wireItem> };
+
+function observeConversationSocket(socket: Socket, legacy: boolean, items: ReceivedItem[], rejected: Error[]): void {
+  const decoder = new conversationFrames.ConversationFrameDecoder();
+  const transfers = new Map<string, { transfer: TransferStart; fragments: Buffer[] }>();
+  socket.prependListener('data', (bytes: Buffer) => {
+    try {
+      for (const value of decoder.decode(bytes)) {
+        const frame = transferEnvelope.safeParse(value);
+        if (!frame.success) continue;
+        const { conversationId: id, output } = frame.data;
+        if (output.kind === 'transfer_start') {
+          transfers.set(output.transferId, { transfer: output, fragments: [] });
+        } else if (output.kind === 'transfer_data') {
+          const received = transfers.get(output.transferId);
+          if (received === undefined) throw new Error('Transfer data before start');
+          received.fragments.push(Buffer.from(output.data, 'base64'));
+          if (!output.finalFragment) continue;
+          const item = wireItem.parse(JSON.parse(Buffer.concat(received.fragments).toString('utf8')));
+          received.fragments.length = 0;
+          items.push({ legacy, conversationId: id, transfer: received.transfer, item });
+          if (!legacy) continue;
+          if (item.kind === 'user_message') {
+            const schema = received.transfer.purpose === 'snapshot' ? legacyHistoryMessage : legacyLiveMessage;
+            schema.parse(item);
+          } else if (item.kind === 'state' || item.kind === 'pending' || item.kind === 'running') {
+            legacyManagerState.parse(item);
+          }
+        } else {
+          transfers.delete(output.transferId);
+        }
+      }
+    } catch (error) {
+      rejected.push(new Error('Web IPC receive failed', { cause: error }));
+      socket.destroy();
+    }
+  });
+}
+
+it.each(['history', 'live'] as const)('keeps the running IPC v1 Web dashboard connected across daemon replacement for %s', async (path) => {
+  const legacySockets = new Set<Socket>();
+  const items: ReceivedItem[] = [];
+  const rejected: Error[] = [];
+  let legacy = true;
+  const connect = daemonLifecycle.connectOrStartIndependentDaemon;
+  const connection = vi.spyOn(daemonLifecycle, 'connectOrStartIndependentDaemon').mockImplementation(async (configDirectory) => {
+    const legacyClient = legacy;
+    const socket = await connect(configDirectory);
+    if (legacyClient) legacySockets.add(socket);
+    observeConversationSocket(socket, legacyClient, items, rejected);
+    return socket;
+  });
+  const negotiated = conversationReadiness.conversationFeatures;
+  const features = vi.spyOn(conversationReadiness, 'conversationFeatures').mockImplementation((socket) => {
+    const value = negotiated(socket);
+    return legacySockets.has(socket) && value !== undefined ? legacyWebFeatures.parse(value) : value;
+  });
+  const modern = new DirectorDashboard(directory);
+  onTestFinished(() => { modern.close(); features.mockRestore(); connection.mockRestore(); });
+
+  const assignment = path === 'history' ? director : manager(repository);
+  const id = conversationId(assignment);
+  const target = path === 'history' ? 'director' : id;
+  const statePath = `state?target=${target}` as const;
+  const legacyState = async () => {
+    legacy = true;
+    const response = await api(statePath);
+    expect(rejected.map(({ cause }) => cause)).toEqual([]);
+    expect(response.status, await response.clone().text()).toBe(200);
+    const state = await response.json() as Awaited<ReturnType<typeof modern.read>>;
+    if (state.conversation === undefined) throw new Error('Missing conversation');
+    return state.conversation;
+  };
+  const sendOrdinary = async (text: string) => {
+    const sent = await api('commands', { kind: 'message', target, text });
+    expect(sent.status, await sent.clone().text()).toBe(202);
+    await fixture.settled();
+    return z.object({ operationId: z.uuid() }).parse(await sent.json()).operationId;
+  };
+  const reply = (text: string) => expect.objectContaining({ role: 'assistant', text: `応答 ${text}` });
+
+  const before = 'Read before daemon replacement';
+  await legacyState();
+  const beforeId = await sendOrdinary(before);
+  const previousMessages = expect.arrayContaining([
+    expect.objectContaining({ id: beforeId, role: 'user', text: before }), reply(before),
+  ]);
+  expect((await legacyState()).messages).toEqual(previousMessages);
+  const previousSockets = [...legacySockets];
+  await ipc.close();
+  await fixture.close();
+  const successor = { ...owner, version: 'upgraded' };
+  await writeDaemonOwner(directory, successor);
+  fixture = await conversationDaemon(directory, conversationRuntime);
+  ipc = await createConversationIpcServer(directory, successor, fixture.input);
+
+  if (path === 'live') expect((await legacyState()).messages).toEqual(previousMessages);
+  legacy = false;
+  const query = new URLSearchParams({ target });
+  await modern.read(query);
+  const comment = 'Use CSV';
+  const goalProposalRequest = { mode: 'batch', comment };
+  const proposalImages = ['[Image #1]'];
+  const drafts = ['Export reports', 'Search archived reports'];
+  if (path === 'live') nextManagerProposalResponse = { message: 'Two drafts are ready', proposalAction: { kind: 'create_batch' },
+    summary: drafts.map((objective) => ({ objective, acceptanceCriteria: ['Observe the saved draft'], compatibility: 'Not applicable', constraints: [], outOfScope: [] })) };
+  const { operationId } = await modern.sendImageMessage({ command: { kind: 'message', target, text: `/make-goals ${comment}` },
+    images: [clipboardPng.toString('base64')] });
+  await fixture.settled();
+  const current = await vi.waitFor(async () => {
+    const { conversation } = await modern.read(query);
+    expect(conversation?.historyStatus).toBeUndefined();
+    expect(conversation?.messages).toContainEqual(expect.objectContaining({ id: operationId, role: 'user', text: '', goalProposalRequest, proposalImages }));
+    return conversation;
+  });
+  expect(items).toContainEqual(expect.objectContaining({ legacy: false, conversationId: id, transfer: expect.objectContaining({ purpose: 'output' }),
+    item: expect.objectContaining({ kind: 'user_message', operationId, goalProposalRequest, proposalImages }) }));
+
+  if (path === 'live') {
+    expect(current?.proposals.map(({ objective }) => objective)).toEqual(drafts);
+    await vi.waitFor(() => expect(rejected.length > 0 || items.some((entry) => entry.legacy && entry.conversationId === id
+      && entry.item.kind === 'pending' && entry.transfer.operationId === operationId)).toBe(true));
+    expect(rejected.map(({ cause }) => cause)).toEqual([]);
+    expect(items).toContainEqual(expect.objectContaining({ legacy: true, conversationId: id,
+      transfer: expect.objectContaining({ purpose: 'output' }), item: { kind: 'user_message', operationId, message: '' } }));
+  }
+  const restored = await legacyState();
+  expect(restored.messages).toEqual(previousMessages);
+  if (path === 'live') expect(restored.proposals.map(({ proposalId }) => proposalId)).toEqual([current?.proposals.at(-1)?.proposalId]);
+  expect(items).toContainEqual(expect.objectContaining({ legacy: true, conversationId: id,
+    transfer: expect.objectContaining({ purpose: 'snapshot', mode: path === 'history' ? 'initial' : 'delta' }),
+    item: expect.objectContaining({ kind: 'user_message', operationId, message: '' }) }));
+  expect(restored.messages).not.toContainEqual(expect.objectContaining({ id: operationId, role: 'user', text: expect.stringMatching(/\S/u) }));
+  await vi.waitFor(() => expect(previousSockets.every((socket) => socket.destroyed)).toBe(true));
+  const liveSockets = () => [...legacySockets].filter((socket) => !socket.destroyed);
+  const upgradedReads = liveSockets();
+  expect(upgradedReads.length).toBeGreaterThan(0);
+  const after = 'Read after proposal operation';
+  const ordinaryId = await sendOrdinary(after);
+  // History reads reconnect independently. The first send attaches the submit client to the replacement.
+  const upgradedSockets = liveSockets();
+  expect(upgradedSockets).toEqual([...upgradedReads, expect.anything()]);
+  const continued = await legacyState();
+  expect(continued.messages).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: ordinaryId, role: 'user', text: after }), reply(after),
+  ]));
+  expect(items).toContainEqual(expect.objectContaining({ legacy: true, conversationId: id,
+    transfer: expect.objectContaining({ purpose: 'output' }), item: { kind: 'user_message', operationId: ordinaryId, message: after } }));
+  expect(items).toContainEqual(expect.objectContaining({ legacy: true, conversationId: id,
+    transfer: expect.objectContaining({ purpose: 'output' }), item: expect.objectContaining({ kind: 'result', operationId: ordinaryId,
+      result: { kind: 'reply', message: `応答 ${after}` } }) }));
+  expect(liveSockets()).toEqual(upgradedSockets);
+});
+
+it.each(['current', 'baseline'] as const)('delivers a pasted image through the %s daemon', async (peer) => {
+  const hello = peer === 'baseline' ? useLegacyHello() : undefined;
+  const methods: string[] = [];
+  const [helloRequest, ...requests] = ConversationRequestSchema.options;
+  const baseline = z.discriminatedUnion('method', [helloRequest,
+    ...requests.filter((entry) => entry.shape.method.value !== 'image_input_directory')]);
+  const parse = peer === 'baseline' ? baseline.parse.bind(baseline) : ConversationRequestSchema.parse.bind(ConversationRequestSchema);
+  const wire = vi.spyOn(ConversationRequestSchema, 'parse').mockImplementation((input, options) => {
+    if (typeof input === 'object' && input !== null && 'method' in input && typeof input.method === 'string') methods.push(input.method);
+    return parse(input, options);
+  });
+  const prepare = fixture.input.prepareImage.bind(fixture.input);
+  const image = vi.spyOn(fixture.input, 'prepareImage').mockImplementation((input) => {
+    return prepare(peer === 'baseline' ? { attachmentId: input.attachmentId, sourcePath: input.sourcePath } : input);
+  });
   try {
     const response = await api('image-message', { images: [clipboardPng.toString('base64')],
       command: { kind: 'message', target: 'director', text: '' } });
     expect(response.status, await response.clone().text()).toBe(202);
     await fixture.settled();
     expect(receivedImages.mock.calls).toEqual([[[clipboardPng]]]);
-    expect((await json('state?target=director')).webOperationIds).toBeUndefined();
-  } finally { hello.mockRestore(); }
+    expect(methods.filter((method) => method === 'image_input_directory' || method === 'prepare_image')).toEqual(
+      peer === 'baseline' ? ['prepare_image'] : ['image_input_directory', 'prepare_image']);
+    expect(image.mock.calls[0]?.[0].sourcePath).toContain(peer === 'baseline' ? join('.takt', 'tmp', 'images') + sep : 'conversation-image-inputs' + sep);
+  } finally { hello?.mockRestore(); wire.mockRestore(); image.mockRestore(); }
 });
 
 it('waits for legacy queued turns before sending once with saved overrides and skips unsupported Worker requests', async () => {
@@ -1810,6 +3100,10 @@ it('waits for legacy queued turns before sending once with saved overrides and s
   const parseRequest = ConversationRequestSchema.parse.bind(ConversationRequestSchema);
   const parser = vi.spyOn(ConversationRequestSchema, 'parse').mockImplementation((input, options) => {
     const request = parseRequest(input, options);
+    if (request.method === 'open') {
+      // Validate the original parameters so a current parser cannot strip a new field first.
+      z.object({ params: legacyOpen }).parse(input);
+    }
     if (request.method === 'worker_status') {
       inspection();
       throw new Error('Unsupported legacy request');
@@ -2134,7 +3428,7 @@ it('keeps role logs readable when the daemon disconnects on worker inspection', 
 
     const current = await json('log?agent=director');
     expect(current.events).toContainEqual({ type: 'あなた', message: 'Directorの活動' });
-    expect(openDirector).toHaveBeenCalledTimes(openedBeforeRead);
+    expect(openDirector).toHaveBeenCalledTimes(openedBeforeRead + 1);
 
     const [retry, directorLog, managerLog] = await Promise.all([
       api('workers'), json('log?agent=director'), json(`log?agent=${managerId}`),
@@ -2143,6 +3437,99 @@ it('keeps role logs readable when the daemon disconnects on worker inspection', 
     expect(directorLog.events).toContainEqual({ type: 'あなた', message: 'Directorの活動' });
     expect(managerLog.events).toContainEqual({ type: 'あなた', message: 'Managerの活動' });
   } finally { parser.mockRestore(); }
+});
+
+it('reads only the requested Web chat page and loads saved tools only for the activity log', async () => {
+  const tui = await openTui(manager(repository));
+  const target = conversationId(manager(repository));
+  const olderPaths: string[] = [];
+  const hiddenPaths: string[] = [];
+  const storedPath = (eventId: string) => join(directory, 'daemon-events', `${createHash('sha256').update(eventId).digest('hex')}.json`);
+  for (let index = 1; index <= 8; index++) {
+    const accepted = await tui.submit({ kind: 'message', text: `Question ${index}` });
+    if (accepted.kind !== 'accepted' || accepted.eventId === undefined) throw new Error(`Could not submit question ${index}`);
+    if (index <= 2) olderPaths.push(storedPath(accepted.eventId));
+    await fixture.settled();
+  }
+  tui.close();
+  for (let index = 1; index <= 12; index++) {
+    const eventId = randomUUID();
+    const event = { eventId, requestId: eventId, operationId: randomUUID(), conversationId: target, acceptedSequence: 100 + index,
+      source: 'tui', lane: 'human', occurredAt: new Date().toISOString(), event: { kind: 'human_command',
+        speaker: { namespace: 'local', id: 'operator' }, command: { kind: 'message', display: false, text: 'Internal input' } } } as const;
+    const turn = { conversationId: target, operationId: event.operationId, generation: index };
+    const result: TurnResult = { ...turn, event, outcome: { kind: 'completed', result: { kind: 'reply', message: '' } } };
+    await fixture.events.accept(event);
+    await fixture.events.markStarted(eventId, turn);
+    await fixture.events.saveResult(eventId, result);
+    await fixture.events.markSettled(eventId, result);
+    hiddenPaths.push(storedPath(eventId));
+  }
+  const turns = vi.spyOn(fixture.events, 'readTurns');
+  const tools = vi.spyOn(fixture.store, 'readToolHistories');
+  const reads = vi.spyOn(privateFiles, 'readEntirePrivateFile');
+  onTestFinished(() => { turns.mockRestore(); tools.mockRestore(); reads.mockRestore(); });
+
+  await json('state');
+  const { conversation: latest } = await json(`state?target=${target}`);
+  expect(latest.messages.map(({ text }) => text)).toEqual(
+    [4, 5, 6, 7, 8].flatMap((index) => [`Question ${index}`, `応答 Question ${index}`]),
+  );
+  expect((await json(`state?target=${target}`)).conversation.messages).toEqual(latest.messages);
+  expect(reads.mock.calls.map(([path]) => path).filter((path) => olderPaths.includes(path))).toEqual([]);
+  const { conversation: older } = await json(`state?target=${target}&beforeSequence=${latest.next!.sequence}&beforeRole=user`);
+  expect(older.messages.map(({ text }) => text)).toEqual(
+    [1, 2, 3].flatMap((index) => [`Question ${index}`, `応答 Question ${index}`]),
+  );
+  expect(older.next).toBeNull();
+  expect(reads.mock.calls.map(([path]) => path).filter((path) => hiddenPaths.includes(path))).toEqual([]);
+  expect(turns).not.toHaveBeenCalled();
+  expect(tools).not.toHaveBeenCalled();
+
+  expect((await json(`log?agent=${target}`)).events).toContainEqual({ type: 'あなた', message: 'Question 1' });
+  expect(tools).toHaveBeenCalledWith(target);
+});
+
+it('keeps the current response interruptible while the saved chat index is being prepared', async () => {
+  const assignment = manager(repository);
+  const target = conversationId(assignment);
+  const tui = await openTui(assignment);
+  const settled = await tui.submit({ kind: 'message', text: 'Earlier message' });
+  if (settled.kind !== 'accepted' || settled.eventId === undefined) throw new Error('Could not save the earlier message');
+  await fixture.settled();
+  tui.close();
+
+  const execution = deferred<void>();
+  const archive = deferred<void>();
+  executionGate = execution.promise;
+  const cold = new FileEventStore(directory);
+  const coldPage = vi.spyOn(fixture.events, 'readTurnPage').mockImplementation(cold.readTurnPage.bind(cold));
+  const earlierFile = join(directory, 'daemon-events', `${createHash('sha256').update(settled.eventId).digest('hex')}.json`);
+  const readFile = privateFiles.readEntirePrivateFile;
+  const read = vi.spyOn(privateFiles, 'readEntirePrivateFile').mockImplementation(async (path) => {
+    if (path === earlierFile) await archive.promise;
+    return readFile(path);
+  });
+  try {
+    const response = await api('commands', { kind: 'message', target, text: 'Current response' });
+    expect(response.status).toBe(202);
+    await fixture.executing(2);
+    const { conversation: preparing } = await json(`state?target=${target}`);
+    expect(preparing).toMatchObject({ running: true, incomplete: false, historyStatus: 'preparing', messages: [],
+      runningResponse: { operationId: expect.any(String), generation: expect.any(Number) } });
+    archive.resolve();
+    await vi.waitFor(async () => {
+      const { conversation: loaded } = await json(`state?target=${target}`);
+      expect(loaded.historyStatus).toBeUndefined();
+      expect(loaded.runningResponse).toEqual(preparing.runningResponse);
+      expect(loaded.messages.map(({ text }) => text)).toEqual(['Earlier message', '応答 Earlier message', 'Current response']);
+    });
+  } finally {
+    archive.resolve();
+    execution.resolve();
+    coldPage.mockRestore();
+    read.mockRestore();
+  }
 });
 
 it('paginates the saved user and assistant messages together in groups of ten', async () => {
@@ -2174,7 +3561,7 @@ it('paginates the saved user and assistant messages together in groups of ten', 
   }
   await setNoticeTime(prepared.id, new Date(recordedAt.getTime() + 7_000));
   const stored = await notifications.read(prepared.id);
-  const { conversation: latest, preparedNotices } = await json('state?target=director');
+  const { conversation: latest, preparedNotices } = await readyDirectorNoticeState();
   expect(latest.preparedNotices?.map(({ id }) => id)).toEqual(['a', 'g', 'c', 'b', 'd'].map(preparedId));
   expect(latest.preparedNotices?.[0]).toEqual({ id: prepared.id, recordedAt: stored!.recordedAt,
     heading: '仕上げ完了 · project · PR #7', detail: '**確認済み**', pullRequest: { url: 'https://github.com/example/project/pull/7', number: 7 } });
@@ -2213,8 +3600,234 @@ it('paginates the saved user and assistant messages together in groups of ten', 
   expect(afterClear.messages[1]).toMatchObject({ role: 'assistant', text: expect.stringMatching(/\S/u) });
   expect(afterClear.messages[1]).not.toHaveProperty('speech');
   expect(afterClear.clearedThrough).toBe(afterClear.messages[0]?.sequence);
-  const { conversation: expiredPage } = await json(`state?target=director&beforeSequence=${latest.next!.sequence}&beforeRole=assistant`);
+  const page = `state?target=director&beforeSequence=${latest.next!.sequence}&beforeRole=assistant` as const;
+  const archive = deferred<void>();
+  const freshNotice = 'new-notice-after-clear';
+  const path = join(directory, 'director-notifications', `${createHash('sha256').update(freshNotice).digest('hex')}.json`);
+  const readFile = privateFiles.readEntirePrivateFile;
+  const read = vi.spyOn(privateFiles, 'readEntirePrivateFile').mockImplementation(async (file) => {
+    if (file === path) await archive.promise;
+    return readFile(file);
+  });
+  onTestFinished(() => { read.mockRestore(); });
+  try {
+    await notifications.save({ ...prepared, id: freshNotice }, signal);
+    expect((await json(page)).conversation).toMatchObject({
+      historyStatus: 'preparing', clearedThrough: afterClear.clearedThrough, messages: [], next: null,
+    });
+  } finally {
+    archive.resolve();
+  }
+  await readyDirectorNoticeState();
+  const { conversation: expiredPage } = await json(page);
   expect(expiredPage).toMatchObject({ clearedThrough: afterClear.clearedThrough, messages: [], next: null });
+});
+
+it('returns current Director state before the saved notification index is ready', async () => {
+  const directorId = conversationId(director);
+  const managerId = conversationId(manager(repository));
+  const operationId = randomUUID();
+  executeDirectorEvent = async (input) => ({ message: 'Internal reply', summary: null, sessionId: 'test', assignment: input.assignment });
+  const saved = await fixture.dispatcher.accept({ eventId: randomUUID(), requestId: randomUUID(), conversationId: directorId,
+    source: 'daemon', occurredAt: new Date().toISOString(), event: { kind: 'manager_result', managerId, operationId, outcome: 'completed' } });
+  if (saved.kind !== 'accepted') throw new Error('Could not save the Director report turn');
+  await fixture.settled();
+
+  const execution = deferred<void>();
+  executionGate = execution.promise;
+  const archive = deferred<void>();
+  const entered = deferred<void>();
+  const notices = new DaemonNotifications(directory);
+  const noticeId = managerResultNotificationId(operationId);
+  const preparedId = 'prepared-pr-' + 'a'.repeat(64);
+  const reportPath = join(directory, 'director-notifications', `${createHash('sha256').update(noticeId).digest('hex')}.json`);
+  const signal = new AbortController().signal;
+  try {
+    const accepted = await api('commands', { kind: 'message', target: 'director', text: 'Current Director response' });
+    expect(accepted.status).toBe(202);
+    await fixture.executing(2);
+    await notices.save({ id: noticeId, turnOperationId: saved.operationId, message: 'Saved Director report' }, signal);
+    await notices.save({ id: preparedId, message: 'Prepared separately' }, signal);
+    const readFile = privateFiles.readEntirePrivateFile;
+    const read = vi.spyOn(privateFiles, 'readEntirePrivateFile').mockImplementation(async (path) => {
+      if (path === reportPath) {
+        entered.resolve();
+        await archive.promise;
+      }
+      return readFile(path);
+    });
+    onTestFinished(() => { read.mockRestore(); });
+    const state = api('state');
+    await entered.promise;
+    const current = await state;
+    expect(current.status, 'Director state must arrive while the archive read is blocked').toBe(200);
+    const observed = await current.json() as State;
+    expect(observed.inventory.running).toBe(true);
+    expect(observed).not.toHaveProperty('preparedNotices');
+    const { conversation: preparing } = await json('state?target=director');
+    expect(preparing).toMatchObject({ historyStatus: 'preparing', running: true, incomplete: false, messages: [],
+      runningResponse: { operationId: expect.any(String), generation: expect.any(Number) } });
+    expect(preparing.conversationModel).toBeDefined();
+    const { operationId: running, generation } = preparing.runningResponse!;
+    const interrupt = (revision: number) => api('commands', { kind: 'interrupt-response', target: 'director',
+      operationId: running, generation: revision });
+    expect((await interrupt(generation + 1)).status).toBe(409);
+    expect((await interrupt(generation)).status).toBe(202);
+
+    archive.resolve();
+    await vi.waitFor(async () => {
+      const { conversation: ready, preparedNotices } = await json('state?target=director');
+      expect(ready.historyStatus).toBeUndefined();
+      expect(ready.messages.map(({ text }) => text)).toEqual(['Saved Director report', 'Current Director response']);
+      expect(preparedNotices?.map(({ id }) => id)).toEqual([preparedId]);
+    });
+  } finally {
+    archive.resolve();
+    execution.resolve();
+  }
+});
+
+it('keeps page-external Director notification bodies out of warm Web history reads', async () => {
+  const notifications = new DaemonNotifications(directory);
+  const signal = new AbortController().signal;
+  const directorId = conversationId(director);
+  const olderReport = managerResultNotificationId(randomUUID());
+  const storedPath = (id: string) => join(directory, 'director-notifications', `${createHash('sha256').update(id).digest('hex')}.json`);
+  await notifications.save({ id: olderReport, conversationId: directorId, turnOperationId: randomUUID(),
+    message: 'x'.repeat(16 * 1024 * 1024 + 1) }, signal);
+  const first = 'prepared-pr-' + 'a'.repeat(64);
+  await notifications.save({ id: first, conversationId: directorId, message: 'First prepared notice' }, signal);
+  const read = vi.spyOn(privateFiles, 'readEntirePrivateFile');
+  onTestFinished(() => { read.mockRestore(); });
+
+  const path = 'state?target=director';
+  expect((await readyDirectorNoticeState()).preparedNotices?.map(({ id }) => id)).toEqual([first]);
+  expect(read.mock.calls.filter(([file]) => file === storedPath(olderReport))).toHaveLength(1);
+  read.mockClear();
+  expect((await json(path)).preparedNotices?.map(({ id }) => id)).toEqual([first]);
+  expect(read.mock.calls.map(([file]) => file)).not.toContain(storedPath(olderReport));
+
+  const added = 'prepared-pr-' + 'b'.repeat(64);
+  await fixture.conversations.notifications.save({ id: added, conversationId: directorId, message: 'Second prepared notice' }, signal);
+  expect((await readyDirectorNoticeState()).preparedNotices?.map(({ id }) => id).sort()).toEqual([first, added]);
+  await rm(storedPath(first));
+  expect((await readyDirectorNoticeState()).preparedNotices?.map(({ id }) => id)).toEqual([added]);
+  expect(read.mock.calls.map(([file]) => file)).not.toContain(storedPath(olderReport));
+});
+
+it('reconciles Web notification projections after a concurrent save and a failed read', async () => {
+  const writer = new DaemonNotifications(directory);
+  const ownStore = fixture.conversations.notifications;
+  const signal = new AbortController().signal;
+  const preparedId = (name: string) => 'prepared-pr-' + name.repeat(64);
+  const storedPath = (id: string) => join(directory, 'director-notifications', `${createHash('sha256').update(id).digest('hex')}.json`);
+  const path = 'state?target=director';
+  const visible = async () => (await readyDirectorNoticeState()).preparedNotices?.map(({ id }) => id).sort();
+  const first = preparedId('a');
+  const blocked = preparedId('b');
+  const concurrent = preparedId('c');
+  const faulty = preparedId('d');
+  const added = preparedId('e');
+  await writer.save({ id: first, message: 'First prepared notice' }, signal);
+  expect(await visible()).toEqual([first]);
+  await writer.save({ id: blocked, message: 'Paused background read' }, signal);
+
+  const entered = deferred<void>();
+  const proceed = deferred<void>();
+  const finishAdded = deferred<void>();
+  let pause = true;
+  let fail = false;
+  let failedReads = 0;
+  const readFile = privateFiles.readEntirePrivateFile;
+  const read = vi.spyOn(privateFiles, 'readEntirePrivateFile').mockImplementation(async (file) => {
+    if (file === storedPath(blocked) && pause) {
+      pause = false;
+      entered.resolve();
+      await proceed.promise;
+    }
+    if (file === storedPath(faulty) && fail) {
+      failedReads++;
+      throw new Error('Temporary notification read failure');
+    }
+    if (file === storedPath(added)) await finishAdded.promise;
+    return readFile(file);
+  });
+  onTestFinished(() => { read.mockRestore(); });
+  try {
+    const pending = await json(path);
+    expect(pending.conversation.historyStatus).toBe('preparing');
+    expect(pending).not.toHaveProperty('preparedNotices');
+    await entered.promise;
+    await ownStore.save({ id: concurrent, message: 'Saved during notification scan' }, signal);
+    proceed.resolve();
+    expect(await visible()).toEqual([first, blocked, concurrent]);
+
+    await writer.save({ id: faulty, message: 'Prepared notice with a transient read failure' }, signal);
+    fail = true;
+    await vi.waitFor(async () => {
+      const state = await json(path);
+      expect(state.conversation.historyStatus).toBe('unavailable');
+      expect(state).not.toHaveProperty('preparedNotices');
+    });
+    await vi.waitFor(() => expect(failedReads).toBeGreaterThanOrEqual(2));
+    fail = false;
+    await rm(storedPath(first));
+    const restored: string[] = [];
+    for await (const { id } of ownStore.iterate()) restored.push(id);
+    expect(restored.sort()).toEqual([blocked, concurrent, faulty]);
+    const recovered = await json(path);
+    expect(recovered.conversation.historyStatus).toBeUndefined();
+    expect(recovered.preparedNotices?.map(({ id }) => id).sort()).toEqual([blocked, concurrent, faulty]);
+
+    await writer.save({ id: added, message: 'Prepared notice after the index recovered' }, signal);
+    expect((await json(path)).conversation.historyStatus).toBe('preparing');
+    finishAdded.resolve();
+    expect(await visible()).toEqual([blocked, concurrent, faulty, added]);
+  } finally {
+    proceed.resolve();
+    finishAdded.resolve();
+  }
+});
+
+it('formats Director report bodies only for messages on the requested page', async () => {
+  const notifications = new DaemonNotifications(directory);
+  const signal = new AbortController().signal;
+  const directorId = conversationId(director);
+  const managerId = conversationId(manager(repository));
+  const operations: string[] = [];
+  for (let sequence = 1; sequence <= 24; sequence++) {
+    const eventId = randomUUID();
+    const operationId = randomUUID();
+    const resultId = randomUUID();
+    operations.push(operationId);
+    const event = { eventId, requestId: eventId, operationId, conversationId: directorId, acceptedSequence: sequence,
+      source: 'daemon', lane: 'other', occurredAt: new Date().toISOString(),
+      event: { kind: 'manager_result', managerId, operationId: resultId, outcome: 'completed' } } as const;
+    const turn = { conversationId: directorId, operationId, generation: sequence };
+    const result: TurnResult = { ...turn, event, outcome: { kind: 'completed', result: { kind: 'reply', message: '' } } };
+    await fixture.events.accept(event);
+    await fixture.events.markStarted(eventId, turn);
+    await fixture.events.saveResult(eventId, result);
+    await fixture.events.markSettled(eventId, result);
+    const ids = [resultId, randomUUID(), randomUUID(), randomUUID()].map(managerResultNotificationId)
+      .map((id) => ({ id, file: createHash('sha256').update(id).digest('hex') }))
+      .sort((a, b) => a.file.localeCompare(b.file));
+    await notifications.save({ id: ids[0]!.id, message: 'Earlier version', turnOperationId: operationId }, signal);
+    await notifications.save({ id: ids[1]!.id, message: `\u001b[32mReport ${sequence}\u001b[0m`, turnOperationId: operationId }, signal);
+    await notifications.save({ id: ids[2]!.id, message: ' \u001b[31m \u001b[0m ', turnOperationId: operationId }, signal);
+    await notifications.save({ id: ids[3]!.id, message: 'Separate proposal', turnOperationId: operationId, proposalEvent: { proposals: [] } }, signal);
+  }
+  const format = vi.spyOn(directorNoticeDisplay, 'directorReportFromNotice');
+  onTestFinished(() => { format.mockRestore(); });
+  const { conversation: latest } = await readyDirectorNoticeState();
+  expect(latest.messages.map(({ text }) => text)).toEqual(operations.slice(14).map((_, index) => `Report ${index + 15}`));
+  expect([...new Set(format.mock.calls.flatMap(([{ turnOperationId }]) => turnOperationId === undefined ? [] : [turnOperationId]))].sort())
+    .toEqual(operations.slice(14).sort());
+  format.mockClear();
+  const { conversation: older } = await json(`state?target=director&beforeSequence=${latest.next!.sequence}&beforeRole=assistant`);
+  expect(older.messages.map(({ text }) => text)).toEqual(operations.slice(4, 14).map((_, index) => `Report ${index + 5}`));
+  expect([...new Set(format.mock.calls.flatMap(([{ turnOperationId }]) => turnOperationId === undefined ? [] : [turnOperationId]))].sort())
+    .toEqual(operations.slice(4, 14).sort());
 });
 
 it.each(['current', 'legacy'] as const)('shows saved Director reports in their conversation turns over %s IPC', async (ipcFormat) => {
@@ -2224,6 +3837,8 @@ it.each(['current', 'legacy'] as const)('shows saved Director reports in their c
   const managerId = conversationId(manager(repository));
   const legacySnapshot = new Set<string>();
   if (ipcFormat === 'legacy') {
+    const hello = useLegacyHello();
+    onTestFinished(() => { hello.mockRestore(); });
     const displayEvent = z.looseObject({ kind: z.literal('display_event'), event: z.looseObject({ id: z.string() }),
       directorNotificationRecordedAt: z.string(), directorNotice: z.unknown() });
     async function* withoutAttribution(items: AsyncIterable<unknown>): AsyncGenerator<unknown> {
@@ -2300,9 +3915,8 @@ it.each(['current', 'legacy'] as const)('shows saved Director reports in their c
   const readNotice = vi.spyOn(DaemonNotifications.prototype, 'read');
   onTestFinished(() => { readNotice.mockRestore(); });
   const { conversation: latest, preparedNotices } = await json('state?target=director');
-  expect(readNotice.mock.calls.map(([id]) => id).sort()).toEqual([
-    legacyNotice, completedNotice, failedNotice, unmatchedId, ...(ipcFormat === 'legacy' ? [rawId] : []),
-  ].sort());
+  expect([...new Set(readNotice.mock.calls.map(([id]) => id))].sort()).toEqual(ipcFormat === 'legacy'
+    ? [legacyNotice, completedNotice, failedNotice, unmatchedId, rawId].sort() : [completedNotice, failedNotice, preparedId].sort());
   expect(latest.messages).toMatchObject([
     ...questionMessages.slice(2),
     { id: completed, role: 'assistant', speech: true, text: `project\n\n${completedText}` },
@@ -2785,19 +4399,28 @@ function operationPath({ target, operationId, eventId }: Omit<z.infer<typeof rec
 it('deletes only a confirmed finished goal and retains the receipt after removing it', async () => {
   const store = new GoalStore(repository);
   const finished = await store.create({ ...goalRecord(), title: 'Goal completing during observation' });
-  const active = await store.create({ ...goalRecord(), id: randomUUID(), title: 'Active goal title' });
+  const active = await store.create({ ...goalRecord(), id: randomUUID(), title: 'Paused goal title', executionStatus: 'paused' });
   const updateBetweenReads = changeAfterDirectorSnapshot(() => store.update(finished.id, (goal) =>
     ({ ...goal, executionStatus: 'aborted', title: 'Finished goal title' })));
   const state = await json('state?board=1').finally(() => updateBetweenReads.mockRestore());
   expect(state.directorGoalDeletion).toBe(true);
   const listed = state.inventory.goals.find(({ goalId }) => goalId === finished.id);
   const protectedGoal = state.inventory.goals.find(({ goalId }) => goalId === active.id);
-  if (listed?.deletionVersion === undefined || protectedGoal === undefined) throw new Error('The fixture goals were not projected');
+  if (listed?.deletionVersion === undefined || protectedGoal?.deletionVersion === undefined) throw new Error('The fixture goals were not projected');
   expect(listed).toMatchObject({ lane: 'done', title: 'Finished goal title' });
-  expect(protectedGoal.deletionVersion).toBeUndefined();
+  expect(protectedGoal).toMatchObject({ lane: 'work', executionStatus: 'paused', deletionVersion: expect.stringMatching(/^[a-f0-9]{64}$/u) });
+  expect((await json('state')).inventory.goals.find(({ id }) => id === protectedGoal.id)?.deletionVersion).toBe(protectedGoal.deletionVersion);
   const command = { kind: 'delete-goal', goal: listed.id, confirmation: listed.deletionVersion };
   expect((await api('commands', command)).status).toBe(400);
   expect((await api('commands', { ...command, goal: protectedGoal.id, clientOperationId: randomUUID() })).status).toBe(409);
+
+  const rejected = await api('commands', { kind: 'delete-goal', goal: protectedGoal.id,
+    confirmation: protectedGoal.deletionVersion, clientOperationId: randomUUID() });
+  expect(rejected.status, await rejected.clone().text()).toBe(202);
+  const rejectedReceipt = receiptSchema.parse(await rejected.json());
+  await fixture.settled();
+  expect(await json(operationPath(rejectedReceipt))).toMatchObject({ status: 'failed', message: expect.stringMatching(/Only a completed or aborted goal can be deleted/u) });
+  expect(store.find(active.id)).toMatchObject({ status: 'created', executionStatus: 'paused' });
 
   const held = deferred<void>();
   executionGate = held.promise;
@@ -2834,6 +4457,35 @@ it('deletes only a confirmed finished goal and retains the receipt after removin
   expect(await (await api('commands', confirmed)).json()).toEqual(receipt);
   expect((await api('commands', { ...confirmed, confirmation: command.confirmation })).status).toBe(409);
   expect((await api('commands', { ...confirmed, clientOperationId: randomUUID() })).status).toBe(404);
+});
+
+it('keeps confirmed deletion receipts independent when a middle goal cannot be deleted', async () => {
+  const store = new GoalStore(repository);
+  const goals = [];
+  for (const title of ['First selected', 'Blocked selected', 'Last selected', 'Unselected']) {
+    goals.push(await store.create({ ...goalRecord(), id: randomUUID(), title, executionStatus: 'aborted' }));
+  }
+  const state = await json('state');
+  const selected = goals.slice(0, 3).map((goal) => state.inventory.goals.find(({ goalId }) => goalId === goal.id)!);
+  const receipts = [];
+  for (const [index, goal] of selected.entries()) {
+    if (index === 1) await store.update(goal.goalId, (current) => ({ ...current, objective: 'Changed after confirmation' }));
+    const command = { kind: 'delete-goal', goal: goal.id, confirmation: goal.deletionVersion, clientOperationId: randomUUID() };
+    const response = await api('commands', command);
+    if (index === 1) { expect(response.status).toBe(409); continue; }
+    expect(response.status, await response.clone().text()).toBe(202);
+    const receipt = receiptSchema.parse(await response.json());
+    receipts.push(receipt);
+    await fixture.settled();
+    expect(await json(operationPath(receipt))).toMatchObject({ status: 'completed' });
+    expect(await (await api('commands', command)).json()).toEqual(receipt);
+    expect(await (await api(`acceptance?id=${command.clientOperationId}&target=director`)).json()).toEqual({ status: 'accepted', receipt });
+  }
+  expect(new Set(receipts.map(({ operationId }) => operationId)).size).toBe(2);
+  expect(store.find(goals[0]!.id)).toBeUndefined();
+  expect(store.find(goals[2]!.id)).toBeUndefined();
+  expect(store.find(goals[1]!.id)?.objective).toBe('Changed after confirmation');
+  expect(store.find(goals[3]!.id)?.title).toBe('Unselected');
 });
 
 it('reports Web goal deletion as unavailable on a daemon without the authenticated capability', async () => {
@@ -3195,6 +4847,36 @@ it('serves saved pull request and issue links for active and completed goals wit
   }
 });
 
+it('opens the saved PR summary from the authorized goal details and checks the agreement version', async () => {
+  const pullRequest = { number: 42, url: 'https://github.example.test/team/project/pull/42' };
+  const goal = await new GoalStore(repository).create({ ...goalRecord(), pullRequest });
+  const key = summaryKey('pr', pullRequest.url);
+  const htmlGeneration = randomUUID();
+  const directory = join(repository, '.takt', 'summaries');
+  const html = summaryBrowserFixture();
+  await mkdir(directory, { recursive: true });
+  await writeFile(join(directory, `${key}.${htmlGeneration}.html`), html);
+  await writeFile(join(directory, `${key}.json`), JSON.stringify({ title: goal.objective, head: 'a'.repeat(40) }));
+
+  const { inventory } = await json('state');
+  const entry = inventory.goals.find(({ goalId }) => goalId === goal.id)!;
+  const params = `goal=${entry.id}&acceptanceCriteriaVersion=${goal.acceptanceCriteriaVersion}`;
+  expect((await fetch(`${origin}/api/director/goal-summary?${params}`)).status).toBe(403);
+  await expect((await api(`goal-specifications?${params}`)).json()).resolves.not.toHaveProperty('hasSummary');
+  expect((await api(`goal-summary?${params}`)).status).toBe(404);
+  await writeFile(join(directory, `${key}.json`), JSON.stringify({ title: goal.objective, head: 'a'.repeat(40), published: true, htmlGeneration }));
+  await expect((await api(`goal-specifications?${params}`)).json()).resolves.toMatchObject({ hasSummary: true, pullRequest });
+  await expect((await api(`goal-summary?${params}`)).json()).resolves.toEqual({
+      html: expect.stringContaining('Verification complete'),
+      media: { screenshots: [RED_PIXEL_PNG], recordings: { cli: TIMED_RECORDING } },
+    });
+  expect((await api(`goal-summary?goal=${entry.id}&acceptanceCriteriaVersion=${goal.acceptanceCriteriaVersion + 1}`)).status)
+    .toBe(412);
+  await writeFile(join(directory, `${key}.json`), 'Invalid summary metadata');
+  await expect((await api(`goal-specifications?${params}`)).json()).resolves.toMatchObject({ hasSummary: true, pullRequest });
+  expect((await api(`goal-summary?${params}`)).status).toBe(503);
+});
+
 it('serves goal specifications with a daemon that omits agreement versions from its IPC snapshots', async () => {
   const legacy = useLegacyHello();
   try {
@@ -3212,22 +4894,25 @@ it('serves saved specifications for new Director proposals with sensitive text r
   const client = await openTui(director);
   const objective = 'Show the delivery agreement';
   const credential = 'fixture-credential-value';
+  const compatibility = `Keep password="${credential}" out of logs`;
   const gherkin = `Feature: Delivery\n  Scenario: Approved delivery\n    Given password="${credential}"`;
   const quint = 'module Delivery { val accepted = true }';
   const alloy = 'sig Delivery {}';
   const specifications = { gherkin, quint, alloy };
   const managerId = conversationId(manager(repository));
-  const summary = { objective, repositoryDirectory: repository, managerId,
+  const summary = { objective, compatibility, repositoryDirectory: repository, managerId,
     acceptanceCriteria: ['The delivery result is observable'], constraints: [], outOfScope: [], specifications };
   proposalResponses.set(objective, { summary, proposalAction: { kind: 'create' } });
   expect(await client.submit({ kind: 'message', text: objective, requestProposal: true })).toMatchObject({ kind: 'accepted' });
   await fixture.settled();
 
   const saved = (await fixture.store.read(conversationId(director)))!.record.proposals;
+  expect(saved[0]?.summary.compatibility).toBe(compatibility);
   expect(saved[0]?.summary.specifications).toEqual(specifications);
   const state = await json('state?target=director');
   expect(state.conversation.proposals).toEqual([expect.objectContaining({
     proposalId: saved[0]?.proposalId,
+    compatibility: compatibility.replace(credential, '[REDACTED]'),
     specifications: { gherkin: gherkin.replace(credential, '[REDACTED]'), quint, alloy },
   })]);
   expect(JSON.stringify(state)).not.toContain(credential);
@@ -3246,11 +4931,11 @@ it('shows the saved agreement and proposed changes before applying a Director re
   const summary = { objective: 'Revised delivery', acceptanceCriteria: ['Only approved deliveries appear'],
     outOfScope: [], constraints: ['Keep existing records'], specifications: { gherkin: proposedGherkin },
     managerId: conversationId(manager(repository)), repositoryDirectory: repository };
-  proposalResponses.set(makeGoalRequest('en', 'director').text, {
+  nextProposalResponse = {
     summary, proposalAction: { kind: 'create_revision', goalId: goal.id, reason },
-  });
+  };
 
-  const creation = await api('commands', { kind: 'create-proposal' });
+  const creation = await api('commands', { kind: 'create-proposal', mode: 'single' });
   expect(creation.status, await creation.clone().text()).toBe(202);
   await fixture.settled();
   const { conversation, inventory } = await json('state?target=director');
@@ -3320,13 +5005,210 @@ it('passes only the selected Director proposal revision to native discussion and
   expect((await api('commands', command)).status).toBe(202);
   await fixture.settled();
 
-  const updated = (await json('state?target=director')).conversation;
+  const updated = (await readyDirectorNoticeState()).conversation;
   expect(updated.proposals, JSON.stringify(updated.messages)).toEqual([other, expect.objectContaining({
     proposalId: selected.proposalId, revision: selected.revision + 1, objective,
   })]);
   expect(updated.messages.filter(({ role, text: message }: { role: string; text: string }) => role === 'user' && message.includes(text)))
     .toEqual([expect.objectContaining({ text, attachment: { kind: 'proposal', id: selected.proposalId,
       revision: selected.revision, title: selected.title } })]);
+});
+
+it.each(['Director', 'Manager'] as const)('revises only the selected $0 draft from the creation button and rejects its old revision', async (audience) => {
+  const assignment = audience === 'Director' ? director : manager(repository);
+  const target = audience === 'Director' ? 'director' : conversationId(assignment);
+  const client = await openTui(assignment);
+  const summary = { objective: 'Original proposal', title: 'Delivery', repositoryDirectory: repository,
+    acceptanceCriteria: ['Observe the change'], compatibility: 'Not applicable', constraints: [], outOfScope: [] };
+  const summaries = [summary, { ...summary, objective: 'Another proposal with the same title' }];
+  const managerId = conversationId(manager(repository));
+  if (audience === 'Director') nextProposalResponse = { summary: null,
+    proposalAction: { kind: 'create_batch', summaries: summaries.map((draft) => ({ ...draft, managerId })) } };
+  else nextManagerProposalResponse = { message: 'Two drafts are ready', summary: summaries, proposalAction: { kind: 'create_batch' } };
+  expect(await client.submit({ kind: 'message', text: 'Prepare two drafts', requestProposal: true, requestProposalBatch: true,
+    goalProposalRequest: { mode: 'batch' } }))
+    .toMatchObject({ kind: 'accepted' });
+  await fixture.settled();
+  const [other, chosen] = (await json(`state?target=${target}`)).conversation.proposals;
+  if (other === undefined || chosen === undefined) throw new Error('Expected two saved drafts');
+
+  let revision = chosen.revision;
+  for (const comment of [undefined, 'Limit the scope to CSV'] as const) {
+    const proposalReference = { proposalId: chosen.proposalId, revision };
+    const changed = { ...summary, objective: `Revised objective at version ${revision + 1}` };
+    const request = { mode: 'single', ...(comment === undefined ? {} : { comment }) } as const;
+    const proposalAction = { kind: 'revise' as const, ...proposalReference };
+    if (audience === 'Director') nextProposalResponse = { summary: { ...changed, managerId }, proposalAction };
+    else nextManagerProposalResponse = { message: 'Updated the draft', summary: changed, proposalAction };
+    const accepted = await api('commands', { kind: 'create-proposal', target, ...request, proposalReference });
+    expect(accepted.status, await accepted.clone().text()).toBe(202);
+    const { operationId } = z.object({ operationId: z.uuid() }).parse(await accepted.json());
+    await fixture.settled();
+    expect(directorHumanTurn(lastPrompt)).toMatchObject({ goalProposalRequest: request, attachedProposal: proposalReference });
+
+    const { conversation } = await readyConversationState(target);
+    expect(conversation.proposals).toEqual([other, expect.objectContaining({
+      proposalId: chosen.proposalId, revision: revision + 1, objective: changed.objective,
+    })]);
+    expect(conversation.messages.find(({ id, role }) => id === operationId && role === 'user'))
+      .toMatchObject({ text: '', goalProposalRequest: request });
+
+    executed.mockClear();
+    expect((await api('commands', { kind: 'create-proposal', target, ...request, proposalReference })).status).toBe(409);
+    await fixture.settled();
+    expect(executed).not.toHaveBeenCalled();
+    expect((await json(`state?target=${target}`)).conversation.proposals).toEqual(conversation.proposals);
+    revision += 1;
+  }
+});
+
+it('rejects a registered goal rewrite before submitting to a daemon without that capability', async () => {
+  const original = await new GoalStore(repository).create(goalRecord());
+  const hello = z.object({ protocolVersion: z.literal(1), type: z.literal('response'),
+    requestId: z.literal(DIRECTOR_HELLO_ID), result: z.object({ owner: z.unknown(), features: z.record(z.string(), z.unknown()) }) });
+  const writeFrame = conversationFrames.writeConversationFrame;
+  const hellos = vi.spyOn(conversationFrames, 'writeConversationFrame').mockImplementation((socket, value) => {
+    const response = hello.safeParse(value);
+    if (!response.success) return writeFrame(socket, value);
+    const { features } = response.data.result;
+    expect(features.goalProposalRequest).toBe(true);
+    delete features.goalRevisionTarget;
+    return writeFrame(socket, response.data);
+  });
+  const encoded = vi.spyOn(conversationFrames, 'encodeConversationFrame');
+  onTestFinished(() => { hellos.mockRestore(); encoded.mockRestore(); });
+
+  const { inventory } = await json('state?target=director');
+  const selected = inventory.goals.find(({ goalId }) => goalId === original.id);
+  if (selected === undefined) throw new Error('Missing registered goal');
+  const helloCount = () => hellos.mock.calls.filter(([, value]) => hello.safeParse(value).success).length;
+  const submitFrames = () => encoded.mock.calls.map(([value]) => value).filter((value) =>
+    z.object({ type: z.literal('request'), method: z.literal('submit') }).safeParse(value).success);
+  const connected = helloCount();
+  expect(connected).toBeGreaterThan(0);
+  const rejected = await api('commands', { kind: 'create-proposal', mode: 'single', goal: selected.id, comment: 'Limit the scope to CSV' });
+  expect(rejected.status, await rejected.clone().text()).toBe(409);
+  expect(await rejected.json()).toMatchObject({ code: 'unsupported_goal_proposal_request' });
+  expect(submitFrames()).toEqual([]);
+  // The initial chat read and the command's inventory lookup use separate clients.
+  const commandClientConnected = helloCount();
+  expect(commandClientConnected).toBe(connected + 1);
+
+  const ordinary = await api('commands', { kind: 'message', target: 'director', text: 'Continue the conversation' });
+  expect(ordinary.status, await ordinary.clone().text()).toBe(202);
+  await fixture.settled();
+  expect(submitFrames()).toEqual([expect.objectContaining({ params: expect.objectContaining({
+    command: expect.objectContaining({ kind: 'message', text: 'Continue the conversation' }),
+  }) })]);
+  expect(executed).toHaveBeenCalledOnce();
+  const untargeted = await api('commands', { kind: 'create-proposal', mode: 'single' });
+  expect(untargeted.status, await untargeted.clone().text()).toBe(202);
+  await fixture.settled();
+  const requests = submitFrames();
+  expect(requests).toHaveLength(2);
+  expect(requests[1]).toMatchObject({ params: { command: { goalProposalRequest: { mode: 'single' } } } });
+  expect(helloCount()).toBe(commandClientConnected);
+});
+
+it.each([undefined, 'Limit the scope to CSV'] as const)(
+  'prepares a rewrite of the goal selected in the Director creation button with comment %j', async (comment) => {
+    const store = new GoalStore(repository);
+    const original = await store.create(goalRecord());
+    const { inventory } = await json('state?target=director');
+    const selected = inventory.goals.find(({ goalId }) => goalId === original.id);
+    if (selected === undefined) throw new Error('Missing registered goal');
+    const request = { mode: 'single', ...(comment === undefined ? {} : { comment }) } as const;
+    const summary = { objective: 'Revised goal', repositoryDirectory: repository, managerId: selected.managerId,
+      acceptanceCriteria: ['Observe the scoped change'], constraints: [], outOfScope: [] };
+    nextProposalResponse = { summary, proposalAction: { kind: 'create_revision', goalId: original.id, reason: 'Narrow the scope' } };
+
+    const command = { kind: 'create-proposal', ...request, goal: selected.id };
+    const response = await api('commands', command);
+    expect(response.status, await response.clone().text()).toBe(202);
+    const { operationId } = z.object({ operationId: z.uuid() }).parse(await response.json());
+    await fixture.settled();
+    const turn = directorHumanTurn(lastPrompt);
+    expect(turn.goalProposalRequest).toEqual(request);
+    expect(displayedConversationMessage(turn.text).attachment).toMatchObject({ kind: 'goal', id: selected.id });
+    expect(JSON.parse(turn.text.split('\n')[1]!)).toMatchObject({
+      goalId: original.id, managerId: selected.managerId, repositoryDirectory: repository,
+    });
+    expect((await fixture.store.read(conversationId(director)))?.record.proposals).toEqual([expect.objectContaining({
+      goalRevision: expect.objectContaining({ goalId: original.id }),
+    })]);
+    expect(await store.get(original.id)).toEqual(original);
+    const { conversation } = await readyConversationState();
+    const operation = conversation.messages.find(({ id, role }) => id === operationId && role === 'user');
+    expect(operation?.text).toBe('');
+    expect(operation?.goalProposalRequest).toStrictEqual(request);
+
+    executed.mockClear();
+    expect((await api('commands', { ...command, goal: 'f'.repeat(64) })).status).toBe(409);
+    await fixture.settled();
+    expect(executed).not.toHaveBeenCalled();
+  },
+);
+
+it('rejects a rewrite response for another registered goal after the Director creation button selects a goal', async () => {
+  const store = new GoalStore(repository);
+  const selected = await store.create({ ...goalRecord(), objective: 'Selected goal' });
+  const other = await store.create({ ...goalRecord(), id: randomUUID(), objective: 'Another goal' });
+  const { inventory } = await json('state?target=director');
+  const entry = inventory.goals.find(({ goalId }) => goalId === selected.id);
+  if (entry === undefined) throw new Error('Missing registered goal');
+  const summary = { objective: 'Revised objective', repositoryDirectory: repository, managerId: entry.managerId,
+    acceptanceCriteria: ['Observe the scoped change'], constraints: [], outOfScope: [] };
+  nextProposalResponse = { summary, proposalAction: { kind: 'create_revision', goalId: other.id, reason: 'Narrow the scope' } };
+
+  const response = await api('commands', { kind: 'create-proposal', mode: 'single', goal: entry.id });
+  expect(response.status, await response.clone().text()).toBe(202);
+  await fixture.settled();
+  expect(executed).toHaveBeenCalledOnce();
+  expect((await json('state?target=director')).conversation.proposals).toEqual([]);
+});
+
+it('uses the selected registered goal as context for its Manager’s single creation', async () => {
+  const store = new GoalStore(repository);
+  const original = await store.create(goalRecord());
+  const { inventory } = await json('state');
+  const selected = inventory.goals.find(({ goalId }) => goalId === original.id);
+  if (selected === undefined) throw new Error('Missing registered goal');
+
+  const target = conversationId(manager(repository));
+  const command = { kind: 'create-proposal', mode: 'single', target, goal: selected.id };
+  const foreign = await api('commands', { ...command, target: conversationId(manager(alternateRepository)) });
+  expect(foreign.status).toBe(409);
+  expect(executed).not.toHaveBeenCalled();
+
+  const summary = { objective: 'Follow up on the selected goal', acceptanceCriteria: ['Observe the new proposal'],
+    compatibility: 'Not applicable', constraints: [], outOfScope: [] };
+  nextManagerProposalResponse = { message: 'Draft ready', summary, proposalAction: { kind: 'create' } };
+  const response = await api('commands', command);
+  expect(response.status, await response.clone().text()).toBe(202);
+  const { operationId } = z.object({ operationId: z.uuid() }).parse(await response.json());
+  await fixture.settled();
+
+  const turn = directorHumanTurn(lastPrompt);
+  expect(turn.goalProposalRequest).toEqual({ mode: 'single' });
+  expect(displayedConversationMessage(turn.text).attachment).toMatchObject({ kind: 'goal', id: selected.id });
+  expect(JSON.parse(turn.text.split('\n')[1]!)).toMatchObject({ goalId: original.id, managerId: target, repositoryDirectory: repository });
+  const saved = (await fixture.events.readTurns(target)).find((entry) => entry.operationId === operationId);
+  expect(saved?.goalProposalRequest).toEqual({ mode: 'single' });
+  expect((await fixture.store.read(target))?.record.proposals).toEqual([expect.objectContaining({ summary })]);
+  expect(await store.get(original.id)).toEqual(original);
+});
+
+it('rejects invalid attachment shapes for proposal creation', async () => {
+  const goal = 'a'.repeat(64);
+  const proposalReference = { proposalId: randomUUID(), revision: 1 };
+  for (const fields of [
+    { mode: 'single', goal, proposalReference },
+    { mode: 'batch', goal },
+    { proposalReference },
+  ]) {
+    expect((await api('commands', { kind: 'create-proposal', ...fields })).status).toBe(400);
+  }
+  expect(executed).not.toHaveBeenCalled();
 });
 
 it('verifies only the selected Director proposal revision and exposes its durable result', async () => {
@@ -3545,6 +5427,124 @@ it('checks a saved proposal result only while its Manager remains assigned', asy
   expect((await api(operationPath(receipt))).status).toBe(409);
 });
 
+it.each([
+  { mode: 'single', comment: '音声入力の件' },
+  { mode: 'batch' },
+] as const)('delivers Web $mode creation to the selected Manager and restores the operation', async ({ mode, ...details }) => {
+  const assignment = manager(repository);
+  const target = conversationId(assignment);
+  const client = await openTui(assignment);
+  const delivered = vi.fn();
+  onTestFinished(client.onOutput((output) => {
+    if (output.kind === 'user_message') delivered(output);
+  }));
+  const clientOperationId = randomUUID();
+  const goalProposalRequest = { mode, ...details };
+  const command = { kind: 'create-proposal', target, ...goalProposalRequest, clientOperationId };
+  const summary = { objective: 'Add microphone selection', acceptanceCriteria: ['A microphone can be selected'], compatibility: 'Not applicable', outOfScope: [], constraints: [] };
+  const summaries = mode === 'single' ? [summary] : [
+    summary, { ...summary, objective: 'Keep a search history', acceptanceCriteria: ['Past searches can be opened'] },
+  ];
+  nextManagerProposalResponse = mode === 'single'
+    ? { message: 'One draft is ready', summary, proposalAction: { kind: 'create' } }
+    : { message: 'Two drafts are ready', summary: summaries, proposalAction: { kind: 'create_batch' } };
+
+  const posted = await api('commands', command);
+  expect(posted.status, await posted.clone().text()).toBe(202);
+  const receipt = z.object({ operationId: z.uuid() }).strict().parse(await posted.json());
+  await fixture.settled();
+
+  expect(directorHumanTurn(lastPrompt)).toMatchObject({ requestProposal: true, goalProposalRequest });
+  expect(directorHumanTurn(lastPrompt).requestProposalBatch).toBe(mode === 'batch' ? true : undefined);
+  await vi.waitFor(() => expect(delivered).toHaveBeenCalledWith(expect.objectContaining({
+    operationId: receipt.operationId, goalProposalRequest,
+  })));
+  const state = await json(`state?target=${target}`);
+  expect(state.conversation.messages.filter(({ id, role }) => id === receipt.operationId && role === 'user'))
+    .toEqual([expect.objectContaining({ text: '', goalProposalRequest })]);
+  expect(state.conversation.proposals.map(({ objective }) => objective))
+    .toEqual(summaries.map(({ objective }) => objective));
+  expect((await json('state?target=director')).conversation.proposals).toEqual([]);
+  expect(await new GoalStore(repository).list()).toEqual({ goals: [], errors: [] });
+
+  expect(await (await api(`acceptance?id=${clientOperationId}&target=${target}`)).json())
+    .toEqual({ status: 'accepted', receipt });
+  expect(await (await api(`acceptance?id=${clientOperationId}&target=director`)).json()).toEqual({ status: 'unconfirmed' });
+  const replay = await api('commands', command);
+  expect(replay.status).toBe(202);
+  expect(await replay.json()).toEqual(receipt);
+  expect(executed).toHaveBeenCalledOnce();
+});
+
+it('appends new Manager drafts to an existing draft and dismisses only the selected draft after reconnecting', async () => {
+  const assignment = manager(repository);
+  const target = conversationId(assignment);
+  const client = await openTui(assignment);
+  const original = { objective: 'Existing draft', acceptanceCriteria: ['Preserve this draft'], compatibility: 'Not applicable', constraints: [], outOfScope: [] };
+  expect(await client.submit({ kind: 'propose_summary', conversationId: target, summary: original }))
+    .toMatchObject({ kind: 'accepted' });
+  await fixture.settled();
+  const [existing] = (await json(`state?target=${target}`)).conversation.proposals;
+  expect(existing?.objective).toBe(original.objective);
+  const summaries = [
+    { ...original, objective: 'Export reports', acceptanceCriteria: ['Reports can be exported'] },
+    { ...original, objective: 'Search archived reports', acceptanceCriteria: ['Archived reports are searchable'] },
+  ];
+  const comment = 'Create one proposal per agreed change';
+  nextManagerProposalResponse = { message: 'Two drafts are ready', summary: summaries, proposalAction: { kind: 'create_batch' } };
+
+  const posted = await api('commands', { kind: 'create-proposal', target, mode: 'batch', comment });
+  expect(posted.status, await posted.clone().text()).toBe(202);
+  await fixture.settled();
+  expect(directorHumanTurn(lastPrompt).goalProposalRequest).toEqual({ mode: 'batch', comment });
+  client.close();
+
+  const restored = (await openTui(assignment)).getSnapshot().state?.proposals;
+  expect(restored?.map(({ summary }) => summary.objective)).toEqual([original.objective, ...summaries.map(({ objective }) => objective)]);
+  const { conversation } = await json(`state?target=${target}`);
+  expect(conversation.proposals[0]).toEqual(existing);
+  expect(conversation.proposals.map(({ proposalId, revision }) => ({ proposalId, revision })))
+    .toEqual(restored?.map(({ proposalId, revision }) => ({ proposalId, revision })));
+  expect(new Set(conversation.proposals.map(({ proposalId }) => proposalId)).size).toBe(3);
+  const [first, selected, last] = conversation.proposals;
+  if (selected === undefined) throw new Error('Missing Manager proposal to dismiss');
+  const dismissed = await api('commands', { kind: 'proposal', target, approve: false,
+    proposalId: selected.proposalId, revision: selected.revision });
+  expect(dismissed.status, await dismissed.clone().text()).toBe(202);
+  await fixture.settled();
+  expect((await json(`state?target=${target}`)).conversation.proposals).toEqual([first, last]);
+  expect(await new GoalStore(repository).list()).toEqual({ goals: [], errors: [] });
+});
+
+it.each(['foreign repository', 'single request', 'ordinary message'] as const)(
+  'does not save a Manager batch returned for %s', async (attempt) => {
+    const assignment = manager(repository);
+    const target = conversationId(assignment);
+    const client = await openTui(assignment);
+    const original = { objective: 'Existing draft', acceptanceCriteria: ['Keep this draft'], compatibility: 'Not applicable', constraints: [], outOfScope: [] };
+    if (attempt === 'foreign repository') {
+      expect(await client.submit({ kind: 'propose_summary', conversationId: target, summary: original }))
+        .toMatchObject({ kind: 'accepted' });
+      await fixture.settled();
+    }
+    const before = (await json(`state?target=${target}`)).conversation.proposals;
+    expect(before).toHaveLength(attempt === 'foreign repository' ? 1 : 0);
+    const first = { ...original, objective: 'Export reports', repositoryDirectory: repository };
+    const second = { ...first, objective: 'Search reports', repositoryDirectory: attempt === 'foreign repository' ? alternateRepository : repository };
+    nextManagerProposalResponse = { message: 'Two drafts are ready', summary: [first, second], proposalAction: { kind: 'create_batch' } };
+
+    const command = attempt === 'ordinary message' ? { kind: 'message', target, text: 'Review the report changes' }
+      : { kind: 'create-proposal', target, mode: attempt === 'single request' ? 'single' : 'batch' };
+    const posted = await api('commands', command);
+    expect(posted.status, await posted.clone().text()).toBe(202);
+    await fixture.settled();
+
+    expect(executed).toHaveBeenCalledOnce();
+    expect((await json(`state?target=${target}`)).conversation.proposals).toEqual(before);
+    expect(await new GoalStore(repository).list()).toEqual({ goals: [], errors: [] });
+    expect(await new GoalStore(alternateRepository).list()).toEqual({ goals: [], errors: [] });
+  });
+
 it('returns the original pause receipt when a concurrent replay validates after the goal changes', async () => {
   const store = new GoalStore(repository);
   const goal = await store.create(goalRecord());
@@ -3587,8 +5587,17 @@ it('pauses, resumes and pauses an authorized goal using a distinct durable recei
   const { inventory } = await json('state?board=1');
   const selected = inventory.goals.find((item) => item.repository === 'project')!;
   const target = conversationId(manager(repository));
+  const request = makeGoalRequest('en', 'manager');
+  const summary = { objective: 'Pending CSV export', outOfScope: [], acceptanceCriteria: ['Download CSV'], constraints: [],
+    specifications: { gherkin: 'Feature: Pending CSV export' } };
+  proposalResponses.set(request.text.split('\n').at(-1)!, { summary, proposalAction: { kind: 'create' } });
+  expect((await api('commands', { kind: 'create-proposal', target, mode: 'single', clientOperationId: randomUUID() })).status).toBe(202);
+  await fixture.settled();
+  const pending = (await fixture.store.read(target))!.record.proposals;
+  expect(pending).toEqual([expect.objectContaining({ managerId: target, summary })]);
   const change = (action: 'pause' | 'resume') => api('commands', { kind: 'goal-execution', goal: selected.id, action });
   expect((await change('resume')).status).toBe(409);
+  expect((await fixture.store.read(target))!.record.proposals).toEqual(pending);
   const receipts = [];
   for (const [action, expected] of [['pause', 'paused'], ['resume', 'active'], ['pause', 'paused']] as const) {
     const posted = await change(action);
@@ -3600,12 +5609,19 @@ it('pauses, resumes and pauses an authorized goal using a distinct durable recei
     expect(await json(operationPath(receipt))).toMatchObject({ status: 'completed' });
     expect((await store.get(goal.id)).executionStatus).toBe(expected);
     expect((await json('state?board=1')).inventory.goals.find(({ id }) => id === selected.id)?.executionStatus).toBe(expected);
+    expect((await fixture.store.read(target))!.record).toMatchObject({ revision: pending[0]!.revision, approvals: [] });
+    expect((await fixture.store.read(target))!.record.proposals).toEqual(pending);
+    expect((await json(`state?target=${target}`)).conversation.proposals).toEqual([
+      expect.objectContaining({ proposalId: pending[0]!.proposalId, revision: pending[0]!.revision,
+        objective: summary.objective, specifications: summary.specifications }),
+    ]);
   }
   expect(new Set(receipts).size).toBe(3);
   expect((await new GoalStore(alternateRepository).get(other.id)).executionStatus).toBe('active');
   await new DirectorManagerStateStore(directory).setFired(target, true, new AbortController().signal);
   expect((await change('resume')).status).toBeGreaterThanOrEqual(400);
   expect((await store.get(goal.id)).executionStatus).toBe('paused');
+  expect((await fixture.store.read(target))!.record.proposals).toEqual(pending);
 });
 
 it.each(['Director', 'Manager'])('shows recent %s tools during the active response using safe previews', async (role) => {
@@ -3659,6 +5675,47 @@ it.each(['Director', 'Manager'])('shows recent %s tools during the active respon
       label: '返答を作成中', tools: [read, summary, { ...shell, id: active.tools[0]!.id, status: 'success',
         durationMs: expect.any(Number), preview: 'ready [REDACTED]' }],
     }));
+    const longName = 'long-name-'.repeat(8_000);
+    const payloads: string[] = [];
+    const liveTools: string[] = [];
+    async function* trackFrames(items: AsyncIterable<unknown>, purpose: 'output' | 'snapshot'): AsyncGenerator<unknown> {
+      const snapshotItem = z.object({ kind: z.enum(['tool_history', 'web_history']) });
+      const toolOutput = z.object({ kind: z.enum(['tool_started', 'tool_output', 'tool_completed']) });
+      for await (const item of items) {
+        if (purpose === 'snapshot' && snapshotItem.safeParse(item).success) payloads.push(JSON.stringify(item));
+        if (purpose === 'output') {
+          const parsed = toolOutput.safeParse(item);
+          if (parsed.success) liveTools.push(parsed.data.kind);
+        }
+        yield item;
+      }
+    }
+    const transfer = conversationFrames.conversationTransferFrames;
+    const wire = vi.spyOn(conversationFrames, 'conversationTransferFrames').mockImplementation((target, metadata, purpose, items) =>
+      transfer(target, metadata, purpose, target === id ? trackFrames(items, purpose) : items));
+    try {
+      for (let index = 1; index <= 4; index++) {
+        await start(`bulky-${index}`, 'Bash', { command: 'fixture', ignored: 'large unused input '.repeat(4_000) });
+        await finish(`bulky-${index}`, `\nSelected preview ${index}\n${'archived tool output '.repeat(4_000)}`);
+      }
+      await start('long-active', 'Read', { file_path: longName });
+      await start('second-active', 'Grep', { pattern: 'visible pattern' });
+      const { conversation } = await json(path);
+      expect(conversation.responseProgress?.tools).toMatchObject([
+        { tool: 'Bash', status: 'success', preview: 'Selected preview 4' },
+        { tool: 'Read', status: 'running', operation: expect.stringMatching(/ \[input truncated\]$/u) },
+        { tool: 'Grep', status: 'running', operation: 'visible pattern' },
+      ]);
+      expect(payloads.some((payload) => payload.includes(turn.operationId))).toBe(true);
+      expect(Math.max(...payloads.map((payload) => Buffer.byteLength(payload)))).toBeLessThan(4096);
+      expect(liveTools).toEqual([]);
+    } finally { wire.mockRestore(); }
+    const tui = await openTui(role === 'Director' ? director : manager(repository));
+    const native = tui.getSnapshot().items.find((item) => item.kind === 'tool_history' && !item.history.finished
+      && item.history.operationId === turn.operationId);
+    if (native?.kind !== 'tool_history') throw new Error('The native tool history is missing');
+    expect(native.history.history.entries.find(({ toolId }) => toolId === 'long-active')?.input.file_path).toBe(longName);
+    expect(native.history.history.entries.find(({ toolId }) => toolId === 'bulky-1')?.result).toContain('archived tool output ');
     expect((await json(`${path}&beforeSequence=1&beforeRole=user`)).conversation.responseProgress).toBeUndefined();
     gate.resolve();
     await fixture.settled();
@@ -3762,7 +5819,7 @@ it('shows the Worker assignment and its validated live log, then releases the re
   await writeFile(taskFile, stringify({ tasks: [{ ...taskRecord, goal_id: goal.id }, enqueue] }));
   const board = (await json('state?board=1')).inventory.goals.find(({ goalId }) => goalId === goal.id);
   expect(board?.activity).toMatchObject({ status: 'running', tasks: [
-    { name: taskRecord.name, run: { taskId: selected, workerName: 'builtin' } }, { name: enqueue.name },
+    { name: taskRecord.name, currentStep: 'build', run: { taskId: selected, workerName: 'builtin' } }, { name: enqueue.name },
   ] });
   expect(board?.activity && 'tasks' in board.activity ? board.activity.tasks[1]?.run : null).toBeUndefined();
   expect(await json(`log?task=${selected}`)).toEqual({
@@ -4005,7 +6062,7 @@ it('links the active remote Board run and reads Worker logs only for the recorde
     });
     await writeFile(taskFile, stringify({ tasks: [{ ...running, remote_assignment: { ...assignment, leaseExpiresAt: 1 } }] }));
     const expired = (await json('state?board=1')).inventory.goals.find(({ goalId }) => goalId === goal.id)?.activity;
-    expect(expired && 'tasks' in expired ? expired.tasks[0]?.run : null).toBeUndefined();
+    expect(expired).toEqual({ status: 'unavailable' });
     expect(await json(`log?task=${workerTask?.id}`)).toEqual({ status: 'unavailable' });
   } finally { inspection.mockRestore(); }
   await writeFile(taskFile, stringify({ tasks: [task] }));

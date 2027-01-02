@@ -4,9 +4,11 @@
 
 Director assigns requests to a manager, checks goal progress, and answers questions within the agreed scope. Manager carries out work in its assigned repository. Each request is assigned to one manager.
 
+Manager TUI and Web conversations use the same proposal persistence and approval mechanism. The current Manager owns the proposal and can target only assigned repositories. Use **Create goal proposals** in the Web UI or `/make-goal` in the TUI, then open **Goals** or press `Ctrl+P` to review, edit, explicitly dismiss or approve it. Ordinary discussion and closing the display keep the proposal; only human approval registers it. See [Managing goals](./goal-management.md#discussion-and-registration).
+
 ## Revise a registered goal
 
-Discuss the changed objective, exclusions, acceptance criteria, constraints and specifications with Director, identifying the manager, repository and goal. Once settled, use `/make-goal` in TUI, `make-goal` in Slack, or the proposal creation button (「ゴール案を作成」) in the Web UI. The revision proposal appears alongside existing registration proposals.
+Discuss the changed objective, exclusions, acceptance criteria, compatibility, constraints and specifications with Director, identifying the manager, repository and goal. Once settled, use `/make-goal` in TUI or `make-goal` in Slack. In the Web UI, open the goal from **Goals**, choose **Discuss with Director**, then choose **Create one proposal** in the proposal dialog. The revision proposal appears alongside existing registration proposals.
 
 Inspect the target, base agreement version, reason and previous/proposed agreements using TUI `Ctrl+P`, the proposal's Slack post, or **Goals** in the Web UI. Only the human's **Approve revision** action applies it. Dismissal, conversation and relayed messages leave the agreement unchanged. A proposal's revision and the goal agreement version are separate.
 
@@ -28,6 +30,10 @@ takt director
 The daemon starts if needed and owns the conversation. Closing and reopening the TUI continues it, even when launched from another assigned repository. Previous messages and replies are not redisplayed.
 
 Human and event turns incur provider costs.
+
+## Voice input in the Web UI
+
+In supported browsers, `takt ui` offers voice input in Director and Manager conversations, Settings and Workflow editing chats, and the legacy Viewer chat. Press the voice input button to start; press it again or finish speaking to stop. Recognition uses the UI language and appends text to the existing draft. Review the text and send it manually; voice input never sends automatically. Microphone denial or recognition failure preserves the draft and displays a message. Unsupported browsers hide the button and retain normal typing and sending. TUI and Slack voice input are outside this feature.
 
 ## Discuss pasted images
 
@@ -61,9 +67,9 @@ To select a GitHub account, ask Director to use a gh username, for example “Us
 
 ## Review goal proposals
 
-When the assignment and work are settled, Director prompts you to create a proposal. Enter `/make-goal` on its own in the TUI, send `make-goal` as a standalone message in a Slack conversation thread, or use the proposal creation button in the Web UI. A proposal includes its manager, repository, objective, out-of-scope items, acceptance criteria, Gherkin, and constraints. The conversation shows its ID and revision. Several proposals can await approval at once; a proposal for another request leaves the existing ones pending. To revise a proposal, provide its ID and the changes you want. An update keeps the ID and increases its revision. Director asks which proposal you mean if the target is unclear.
+When the assignment and work are settled, Director prompts you to create a proposal. Use `/make-goal [comment]` in TUI or Web chat and `make-goal [comment]` in Slack to request one proposal. In the Web dialog, choose “Create one proposal” or “Create new proposals in a batch.” The comment is optional for both choices. A proposal includes its manager, repository, objective, out-of-scope items, acceptance criteria, compatibility, Gherkin, and constraints. The conversation shows its ID and revision. Several proposals can await approval at once; a proposal for another request leaves the existing ones pending. To revise a proposal, provide its ID and the changes you want. An update keeps the ID and increases its revision. Director asks which proposal you mean if the target is unclear.
 
-To prepare several proposals at once, append an instruction on the same line, for example `/make-goal one proposal per recommended Issue`. In Slack, you can send `make-goal one proposal per recommended Issue` with or without the slash. Each confirmed item becomes a separate pending proposal. Approve each proposal and choose whether to create its tracking Issue individually.
+Use `/make-goals [comment]` for a batch of new proposals. With no comment, Director prepares proposals for all items agreed in the conversation. Add an instruction on the same line to specify the targets, for example `/make-goals one proposal per recommended Issue`. Slack accepts `make-goals` with or without the slash. Previously, adding a comment to `/make-goal` requested a batch. It now requests one proposal and applies the comment to that proposal. Each confirmed item becomes a separate pending proposal. Approve each proposal and choose whether to create its tracking Issue individually. The Manager conversation offers the same single and batch choices and displays the operation and optional comment in conversation history.
 
 Press `Ctrl+P` in the TUI to open “Goal proposals.” The list shows the ID, revision, and objective of each pending proposal. Select one with `↑↓` or `PageUp` / `PageDown` and press `Enter` to inspect it. Use `PageUp` / `PageDown` to read long details. In the detail view, use `↑↓` to choose “Register goal,” “Verify with Quint,” “Discuss this goal,” or “Dismiss proposal” and press `Enter` to confirm. “Verify with Quint” repairs and rechecks model defects when it can preserve the agreed requirements. The conversation reports completion and requests clarification when necessary. Press `Esc` to interrupt a running verification. “Discuss this goal” returns to the conversation with the proposal ID and revision attached. The input shows the attachment for your next message. Press `Esc` to detach it before sending. In a proposal detail or list, `Esc` returns to the preceding view. You can open the list while drafting a message.
 
@@ -73,7 +79,7 @@ Select **Register goal** to open the Issue confirmation. The TUI initially selec
 
 Handoff completion is separate from registration completion. The manager registers one goal when a single repository can satisfy it, or an Epic with repository-specific child goals when several repositories must change. If you choose **Create issue**, TAKT creates one tracking issue on the proposal repository’s `origin` and links it to the goal or Epic. No second approval of the same proposal in manager is required.
 
-The objective, acceptance criteria, Gherkin, constraints, and scope exclusions are preserved. The Epic's creation history retains the original, and every acceptance criterion belongs to a child goal. If the agreement must change, the manager calls `takt_register_director_goal` with `decision: { kind: 'return', reason }` to return the approved original and the reason registration cannot proceed to Director without creating a human inquiry, goal, or Epic. Director's AI reads the saved original and reason and discusses revisions with the human in the Director conversation. Returning ends that handoff; answers and restarts never resume registration of the original proposal. A new human registration-button action sends the revised proposal as a new handoff. Goals retain `creationOrigin: director`, initial `questionRoute: director`, and the approved proposal revision. AI output and ordinary relayed messages grant no approval.
+The objective, acceptance criteria, compatibility policy, Gherkin, constraints, and scope exclusions are preserved. The Epic's creation history retains the original, and every acceptance criterion belongs to a child goal. If the agreement must change, the manager calls `takt_register_director_goal` with `decision: { kind: 'return', reason }` to return the approved original and the reason registration cannot proceed to Director without creating a human inquiry, goal, or Epic. Director's AI reads the saved original and reason and discusses revisions with the human in the Director conversation. Returning ends that handoff; answers and restarts never resume registration of the original proposal. A new human registration-button action sends the revised proposal as a new handoff. Goals retain `creationOrigin: director`, initial `questionRoute: director`, and the approved proposal revision. AI output and ordinary relayed messages grant no approval.
 
 The registration decision and goal/Epic IDs are recorded and notified to the human. Handoff or registration failures retain the original and partial results and notify the human. They never retry automatically, and daemon or manager restarts do not create duplicate artifacts from the same proposal.
 
@@ -126,6 +132,10 @@ Director uses `takt_set_goal_question_route` only in response to a current human
 ## Delete a finished goal
 
 Press `Ctrl+G`, select a completed or aborted goal and press `D`. Check the goal ID and repository path, then select Delete and press `Enter`. Cancel is selected by default.
+
+To delete several goals, mark or unmark goals, including unfinished goals, with `Space` in the same list, then press `D`. The confirmation lists each goal, repository, goal ID and Manager. Use `PageUp`/`PageDown` to read a long list. Cancel or `Esc` sends no deletion requests. After confirmation, goals are processed one at a time using the existing deletion rules. Goals that do not meet those rules, including unfinished goals, are kept with their rejection reasons displayed, and later targets continue. Unselected goals and goals with the same ID in other repositories are kept.
+
+In Web, select goals, including unfinished goals, using the checkboxes in Goals or Board, then choose the bulk delete button. Check the target list and confirm; Cancel is initially focused. Goals that do not meet the deletion rules are kept with their rejection reasons displayed. Successful deletions update both Goals and Board. If acceptance or a result cannot be confirmed, use the existing result check or same-operation retry controls; a new deletion is not sent automatically.
 
 Deletion uses the same rules as the Manager goal menu. It removes the goal record, its task records and its saved Manager events. A pending or running task or a reference from an Epic prevents deletion. The Director TUI reports the result and updates the list after deletion succeeds.
 

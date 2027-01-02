@@ -1,14 +1,14 @@
-import { open, unlink } from 'node:fs/promises';
+import { open, stat, unlink } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { observeProcess, readProcessOwner } from '../infra/daemon/process.js';
-import { ensurePrivateDirectory, readPrivateFile } from '../infra/daemon/privateFile.js';
+import { ensurePrivateDirectory, preparePrivateFileWrite, readPrivateFile } from '../infra/daemon/privateFile.js';
 import type { IoOptions } from '../core/daemon/io.js';
 import { deferred } from './helpers/controlledDaemon.js';
 
 vi.mock('node:fs/promises', () => ({ open: vi.fn(), stat: vi.fn(), unlink: vi.fn() }));
 vi.mock('../infra/daemon/privateFile.js', () => ({
-  ensurePrivateDirectory: vi.fn(), readPrivateFile: vi.fn(),
+  ensurePrivateDirectory: vi.fn(), preparePrivateFileWrite: vi.fn(), readPrivateFile: vi.fn(),
   hasCode: (error: unknown, code: string) => error instanceof Error && 'code' in error && error.code === code,
 }));
 vi.mock('../infra/daemon/process.js', () => ({ readProcessOwner: vi.fn(), observeProcess: vi.fn() }));
@@ -50,7 +50,353 @@ beforeEach(async () => {
 
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
+describe('daemon storage deadlines', () => {
+  it.each([3_000, 4_000])('uses only %i ms of lock wait and the measured write for the threshold', async (wait) => {
+    const log = vi.fn(async (_message: string) => {});
+    const lock = new FileAsyncLock();
+    const unlock = await lock.acquire(path, options());
+    const saving = lock.save([path], {
+      signal: options().signal, operation: 'test', diagnosticWriter: log,
+    }, async (attempt) => {
+      vi.advanceTimersByTime(1_000);
+      await attempt.write(async () => { vi.advanceTimersByTime(2_000); });
+    });
+    await vi.advanceTimersByTimeAsync(wait);
+    await unlock();
+    await saving;
+    expect(log.mock.calls).toEqual(wait === 3_000 ? []
+      : [['Daemon storage test attempt=1 outcome=saved lockWaitMs=4000 writeMs=2000']]);
+  });
+
+  it('logs a lock retry and the action time of its successful attempt separately', async () => {
+    const { installDaemonErrorLog } = await import('../infra/daemon/diagnostics.js');
+    const log = vi.fn(async (_message: string) => {});
+    const restore = installDaemonErrorLog(async () => {}, log);
+    const lock = new FileAsyncLock();
+    const unlock = await lock.acquire(path, options());
+    try {
+      const action = vi.fn(async () => { vi.advanceTimersByTime(2_000); });
+      const saving = lock.save([path], { signal: options().signal, operation: 'test' }, (attempt) => attempt.write(action));
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(action).not.toHaveBeenCalled();
+      await unlock();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await saving;
+      expect(action).toHaveBeenCalledOnce();
+      expect(log.mock.calls.flat()).toEqual([
+        'Daemon storage test attempt=1 outcome=retry lockWaitMs=30000 writeMs=0',
+        'Daemon storage test attempt=2 outcome=saved lockWaitMs=0 writeMs=2000',
+      ]);
+    } finally { restore(); }
+  });
+
+  it('does not retry a TimeoutError supplied by the operation', async () => {
+    const lock = new FileAsyncLock();
+    const failure = new DOMException('I/O deadline exceeded', 'TimeoutError');
+    const write = vi.fn(async () => { throw failure; });
+    const save = lock.save([path], { signal: new AbortController().signal, operation: 'test' }, (attempt) => attempt.write(write));
+    const rejected = expect(save).rejects.toBe(failure);
+    await vi.advanceTimersByTimeAsync(94_000);
+    await rejected;
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(files.size).toBe(0);
+  });
+
+  it('shares the acquisition retry budget with pending writes and retains the lock between writes', async () => {
+    const lock = new FileAsyncLock();
+    const unlock = await lock.acquire(path, options());
+    const first = vi.fn(async () => {});
+    const second = vi.fn(async () => {}).mockRejectedValueOnce(Object.assign(new Error('Write failed'), { code: 'EIO' }));
+    const saving = lock.save([path], { signal: options().signal, operation: 'pending-writes' }, async (attempt) => {
+      await attempt.writePending(first);
+      await attempt.writePending(second);
+      attempt.markCommitted();
+    });
+    try { await vi.advanceTimersByTimeAsync(30_000); } finally { await unlock(); }
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(first).toHaveBeenCalledOnce();
+    expect(second).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(2_999);
+    expect(second).toHaveBeenCalledOnce();
+    expect(files.has(path)).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    await saving;
+    expect(first).toHaveBeenCalledOnce();
+    expect(second).toHaveBeenCalledTimes(2);
+    expect(files.has(path)).toBe(false);
+  });
+
+  it('reports deadline exhaustion after the lock deadline and both write retries fail', async () => {
+    const { DaemonStorageDeadlineError } = await import('../infra/daemon/io.js');
+    const lock = new FileAsyncLock();
+    const unlock = await lock.acquire(path, options());
+    const failure = Object.assign(new Error('Write failed'), { code: 'EIO' });
+    const write = vi.fn(async () => { throw failure; });
+    vi.mocked(preparePrivateFileWrite).mockReturnValue(write);
+    const log = vi.fn(async (_message: string) => {});
+    const saving = lock.save([path], {
+      signal: options().signal, operation: 'mixed-retry', retryIo: true, diagnosticWriter: log,
+    }, (attempt) => attempt.writeFile(`${path}.json`, '{}'));
+    const failureResult = saving.catch((error: unknown) => error);
+    try { await vi.advanceTimersByTimeAsync(30_000); } finally { await unlock(); }
+    await vi.advanceTimersByTimeAsync(999);
+    expect(write).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(write).toHaveBeenCalledOnce();
+    expect(files.has(path)).toBe(true);
+    await vi.advanceTimersByTimeAsync(2_999);
+    expect(write).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(files.has(path)).toBe(false);
+    expect(log.mock.calls.flat()).toEqual([
+      'Daemon storage mixed-retry attempt=1 outcome=retry lockWaitMs=30000 writeMs=0',
+      'Daemon storage mixed-retry attempt=2 outcome=retry lockWaitMs=0 writeMs=0',
+      'Daemon storage mixed-retry attempt=3 outcome=exhausted lockWaitMs=0 writeMs=0',
+    ]);
+    const error = await failureResult;
+    expect(error).toBeInstanceOf(DaemonStorageDeadlineError);
+    expect(error).toMatchObject({ message: 'I/O deadline exceeded' });
+  });
+
+  it('retains earlier locks during backoff and releases them on caller cancellation', async () => {
+    const lock = new FileAsyncLock();
+    const laterPath = `${path}.later`;
+    const releaseLater = await lock.acquire(laterPath, options());
+    const caller = new AbortController();
+    const reason = new DOMException('caller cancelled', 'TimeoutError');
+    const acquiring = lock.acquireForSave([path, laterPath], { signal: caller.signal, operation: 'test' });
+    const cancelled = expect(acquiring).rejects.toBe(reason);
+    try {
+      await vi.advanceTimersByTimeAsync(30_500);
+      expect(files.has(path)).toBe(true);
+      await expect(lock.acquire(path, { ...options(), failIfLocked: true })).rejects.toBeInstanceOf(FileLockBusyError);
+      caller.abort(reason);
+      await cancelled;
+      expect([...files.keys()]).toEqual([laterPath]);
+    } finally { await releaseLater(); }
+  });
+});
+
 describe('FileAsyncLock acquisition-only deadline', () => {
+  const publicationPurpose = 'summary-publication';
+
+  it.each(['local', 'foreign'] as const)('pauses the deadline for the current %s publication owner', async (kind) => {
+    const owner = { pid: kind === 'local' ? process.pid : 123456, startTime: 'publication-start' };
+    vi.mocked(readProcessOwner).mockResolvedValue({ pid: process.pid, startTime: 'publication-start' });
+    vi.mocked(observeProcess).mockResolvedValue({ kind: 'alive', owner });
+    const lock = new FileAsyncLock();
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    let holding: Promise<void> | undefined;
+    if (kind === 'local') {
+      const ownership = { ...options(), ownerPurpose: publicationPurpose };
+      holding = lock.exclusiveWithAcquisitionTimeout(path, async () => {
+        entered.resolve();
+        await release.promise;
+      }, ownership);
+      await entered.promise;
+    } else {
+      files.set(path, Buffer.from(JSON.stringify({ ...owner, purpose: publicationPurpose, token: 'published-acquisition' })));
+    }
+    const waiting = vi.fn(async () => 42);
+    const cancelled = vi.fn(async () => 0);
+    const cancellation = new AbortController();
+    const acquisitionOptions = { ...options(), pauseAcquisitionTimeoutFor: publicationPurpose };
+    const first = lock.exclusiveWithAcquisitionTimeout(path, cancelled, { ...acquisitionOptions, signal: cancellation.signal });
+    const firstResult = expect(first).rejects.toMatchObject({ name: 'AbortError' });
+    const second = lock.exclusiveWithAcquisitionTimeout(path, waiting, acquisitionOptions);
+    const secondResult = expect(second).resolves.toBe(42);
+    await vi.advanceTimersByTimeAsync(4_000);
+    cancellation.abort();
+    await firstResult;
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(cancelled).not.toHaveBeenCalled();
+    expect(waiting).not.toHaveBeenCalled();
+    if (kind === 'local') {
+      release.resolve();
+      await holding;
+    } else {
+      files.delete(path);
+      await vi.advanceTimersByTimeAsync(25);
+    }
+    await secondResult;
+    expect(files.size).toBe(0);
+  });
+
+  it('keeps the acquisition retry budget while a summary owns the same lock', async () => {
+    const lock = new FileAsyncLock();
+    const owner = { pid: 123456, startTime: 'publication-start' };
+    files.set(path, Buffer.from(JSON.stringify({ ...owner, purpose: publicationPurpose, token: 'summary' })));
+    vi.mocked(observeProcess).mockResolvedValue({ kind: 'alive', owner });
+    const diagnosticWriter = vi.fn();
+    const action = vi.fn(async () => 42);
+    const saving = lock.save([path], {
+      signal: options().signal, operation: 'goal-agreement', acquisitionOnly: true,
+      pauseAcquisitionTimeoutFor: publicationPurpose, diagnosticWriter,
+    }, action);
+    const result = expect(saving).resolves.toBe(42);
+    try {
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect(action).not.toHaveBeenCalled();
+      expect(diagnosticWriter).not.toHaveBeenCalled();
+    } finally {
+      files.delete(path);
+      await vi.advanceTimersByTimeAsync(25);
+      await result;
+    }
+    expect(action).toHaveBeenCalledOnce();
+  });
+
+  it('counts ordinary contention before and after a publication on the same path', async () => {
+    const lock = new FileAsyncLock();
+    const owner = { pid: 123456, startTime: 'publication-start' };
+    const ordinary = Buffer.from(JSON.stringify({ ...owner, token: 'ordinary-acquisition' }));
+    const publication = Buffer.from(JSON.stringify({ ...owner, token: 'published-acquisition', purpose: publicationPurpose }));
+    vi.mocked(observeProcess).mockResolvedValue({ kind: 'alive', owner });
+    files.set(path, ordinary);
+    const action = vi.fn();
+    const acquisition = { ...options(), pauseAcquisitionTimeoutFor: publicationPurpose };
+    const request = lock.exclusiveWithAcquisitionTimeout(path, action, acquisition);
+    const result = expect(request).rejects.toMatchObject({ name: 'TimeoutError' });
+    await vi.advanceTimersByTimeAsync(2_000);
+    files.set(path, publication);
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(action).not.toHaveBeenCalled();
+    files.set(path, ordinary);
+    await vi.advanceTimersByTimeAsync(3_050);
+    await result;
+    expect(action).not.toHaveBeenCalled();
+    expect(files.get(path)).toBe(ordinary);
+  });
+
+  it.each(['publication', 'ordinary'] as const)('checks the new %s owner at the acquisition deadline', async (purpose) => {
+    const lock = new FileAsyncLock();
+    const owner = { pid: 123456, startTime: 'fixture-start' };
+    const nextOwner = { ...owner, pid: 123457 };
+    files.set(path, Buffer.from(JSON.stringify({ ...owner, token: 'ordinary-acquisition' })));
+    vi.mocked(observeProcess).mockImplementation(async ({ pid }) =>
+      ({ kind: 'alive', owner: { ...owner, pid } }));
+    const action = vi.fn(async () => 42);
+    const result = vi.fn();
+    const request = lock.exclusiveWithAcquisitionTimeout(path, action, {
+      ...options(), pauseAcquisitionTimeoutFor: publicationPurpose,
+    }).then(value => result(value), (error: unknown) => result(error));
+    try {
+      await vi.advanceTimersByTimeAsync(4_990);
+      files.set(path, Buffer.from(JSON.stringify({
+        ...nextOwner, token: 'next-acquisition', purpose: purpose === 'publication' ? publicationPurpose : undefined,
+      })));
+      await vi.advanceTimersByTimeAsync(10);
+      expect(action).not.toHaveBeenCalled();
+      if (purpose === 'ordinary') {
+        expect(result).toHaveBeenCalledWith(expect.objectContaining({ name: 'TimeoutError' }));
+      } else {
+        await vi.advanceTimersByTimeAsync(6_000);
+        expect(result).not.toHaveBeenCalled();
+        files.delete(path);
+        await vi.advanceTimersByTimeAsync(25);
+        await request;
+        expect(action).toHaveBeenCalledOnce();
+        expect(result).toHaveBeenCalledWith(42);
+      }
+    } finally {
+      files.delete(path);
+      await vi.advanceTimersByTimeAsync(25);
+      await request;
+    }
+  });
+
+  it.each(['writing owner record', 'owner changed during verification'] as const)(
+    'rechecks ownership at the deadline while %s', async (phase) => {
+      const lock = new FileAsyncLock();
+      const ordinary = { pid: 123456, startTime: 'ordinary-start', token: 'ordinary-acquisition' };
+      const publisher = { pid: 123457, startTime: 'publication-start', token: 'published-acquisition', purpose: publicationPurpose };
+      const publishing = Buffer.from(JSON.stringify(publisher));
+      const writing = phase === 'writing owner record';
+      const verification = deferred<void>();
+      vi.mocked(stat).mockImplementation(async () => ({ mtimeMs: Date.now() }) as Awaited<ReturnType<typeof stat>>);
+      vi.mocked(observeProcess).mockImplementation(async (owner) => {
+        if (!writing && owner.pid === publisher.pid) await verification.promise;
+        return { kind: 'alive', owner };
+      });
+      files.set(path, Buffer.from(JSON.stringify(ordinary)));
+      const action = vi.fn(async () => 42);
+      const result = vi.fn();
+      const request = lock.exclusiveWithAcquisitionTimeout(path, action, {
+        ...options(), pauseAcquisitionTimeoutFor: publicationPurpose,
+      }).then(value => result(value), (error: unknown) => result(error));
+      try {
+        await vi.advanceTimersByTimeAsync(4_990);
+        files.set(path, writing ? Buffer.alloc(0) : publishing);
+        await vi.advanceTimersByTimeAsync(60);
+        expect(result).not.toHaveBeenCalled();
+        expect(action).not.toHaveBeenCalled();
+        if (!writing) expect(observeProcess).toHaveBeenCalledWith(
+          { pid: publisher.pid, startTime: publisher.startTime }, expect.anything());
+
+        const successor = Buffer.from(JSON.stringify({ ...ordinary, token: 'successor-acquisition' }));
+        files.set(path, writing ? publishing : successor);
+        verification.resolve();
+        await vi.advanceTimersByTimeAsync(25);
+        if (writing) {
+          await vi.advanceTimersByTimeAsync(6_000);
+          expect(result).not.toHaveBeenCalled();
+          files.set(path, successor);
+          await vi.advanceTimersByTimeAsync(75);
+        }
+        expect(result).toHaveBeenCalledWith(expect.objectContaining({ name: 'TimeoutError' }));
+        expect(action).not.toHaveBeenCalled();
+        expect(files.get(path)).toBe(successor);
+      } finally {
+        verification.resolve();
+        files.delete(path);
+        await vi.advanceTimersByTimeAsync(25);
+        await request;
+      }
+    },
+  );
+
+  it('applies the ordinary five-second deadline while a different path is publishing', async () => {
+    const lock = new FileAsyncLock();
+    const owner = { pid: 123456, startTime: 'publication-start' };
+    const otherPath = path + '.other';
+    files.set(path, Buffer.from(JSON.stringify({ ...owner, token: 'ordinary-acquisition' })));
+    files.set(otherPath, Buffer.from(JSON.stringify({ ...owner, token: 'published-acquisition', purpose: publicationPurpose })));
+    vi.mocked(observeProcess).mockResolvedValue({ kind: 'alive', owner });
+    const action = vi.fn();
+    const acquisition = { ...options(), pauseAcquisitionTimeoutFor: publicationPurpose };
+    const request = lock.exclusiveWithAcquisitionTimeout(path, action, acquisition);
+    const result = expect(request).rejects.toMatchObject({ name: 'TimeoutError' });
+    await vi.advanceTimersByTimeAsync(5_000);
+    await result;
+    expect(action).not.toHaveBeenCalled();
+    expect(files.has(otherPath)).toBe(true);
+  });
+
+  it.each([[4_000, false], [3_000, true], [4_000, true]] as const)(
+    'counts only measured writes after %i ms of lock wait (write: %s)', async (lockWaitMs, writes) => {
+    const { installDaemonErrorLog } = await import('../infra/daemon/diagnostics.js');
+    const log = vi.fn(async (_message: string) => {});
+    const restore = installDaemonErrorLog(async () => {}, log);
+    const lock = new FileAsyncLock();
+    const unlock = await lock.acquire(path, options());
+    try {
+      const saving = lock.exclusiveWithAcquisitionTimeout(path, async (measureWrite) => {
+        vi.advanceTimersByTime(1_000);
+        if (writes) measureWrite(() => vi.advanceTimersByTime(2_000));
+        else vi.advanceTimersByTime(2_000);
+        return 42;
+      }, options());
+      await vi.advanceTimersByTimeAsync(lockWaitMs);
+      await unlock();
+      expect(await saving).toBe(42);
+      expect(log.mock.calls.flat()).toEqual(writes && lockWaitMs === 4_000 ? [
+        'Daemon storage exclusive attempt=1 outcome=saved lockWaitMs=4000 writeMs=2000',
+      ] : []);
+    } finally { restore(); }
+  });
+
   it('keeps the file and local queue held while an acquired action exceeds the acquisition deadline', async () => {
     const entered = deferred<void>(); const release = deferred<void>();
     const first = new FileAsyncLock().exclusiveWithAcquisitionTimeout(path, async () => {
@@ -146,14 +492,25 @@ describe('FileAsyncLock acquisition-only deadline', () => {
     expect(unlink).not.toHaveBeenCalled();
   });
 
-  it('checks ownership again before retrying release after a committed action', async () => {
+  it('propagates a release EIO when admission did not commit a write', async () => {
+    const failure = Object.assign(new Error('unlink failed'), { code: 'EIO' });
+    vi.mocked(unlink).mockRejectedValueOnce(failure);
+    const lock = new FileAsyncLock();
+
+    await expect(lock.save([path], { signal: options().signal, operation: 'events',
+      recoverCommittedReleaseIo: true }, async () => 'duplicate')).rejects.toBe(failure);
+    expect(unlink).toHaveBeenCalledExactlyOnceWith(path);
+  });
+
+  it.each(['EIO', 'EAGAIN'])('checks ownership again before retrying release after a committed action (%s)', async (code) => {
     const other = Buffer.from('another owner');
     vi.mocked(unlink).mockImplementationOnce(async () => {
       files.set(path, other);
-      throw Object.assign(new Error('unlink failed'), { code: 'EIO' });
+      throw Object.assign(new Error('unlink failed'), { code });
     });
     const reportFailure = vi.fn();
-    const committed = new FileAsyncLock().exclusiveWithAcquisitionTimeout(path, async () => 42, options(), reportFailure);
+    const committed = new FileAsyncLock().save([path], { signal: options().signal, operation: 'web-accept',
+      acquisitionOnly: true, reportCommittedReleaseFailure: reportFailure }, async () => 42);
 
     await expect(committed).resolves.toBe(42);
     expect(reportFailure).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: expect.stringContaining('Lock ownership changed') }));
@@ -161,12 +518,13 @@ describe('FileAsyncLock acquisition-only deadline', () => {
     expect(unlink).toHaveBeenCalledExactlyOnceWith(path);
   });
 
-  it('preserves a new holder when another acquisition encounters a previously abandoned lock', async () => {
-    const failure = Object.assign(new Error('unlink failed'), { code: 'EIO' });
+  it.each(['EIO', 'EAGAIN'])('preserves a new holder when another acquisition encounters a previously abandoned lock (%s)', async (code) => {
+    const failure = Object.assign(new Error('unlink failed'), { code });
     vi.mocked(unlink).mockRejectedValueOnce(failure).mockRejectedValueOnce(failure);
     const lock = new FileAsyncLock();
     const reportFailure = vi.fn();
-    await expect(lock.exclusiveWithAcquisitionTimeout(path, async () => 42, options(), reportFailure)).resolves.toBe(42);
+    await expect(lock.save([path], { signal: options().signal, operation: 'web-accept',
+      acquisitionOnly: true, reportCommittedReleaseFailure: reportFailure }, async () => 42)).resolves.toBe(42);
     expect(reportFailure).toHaveBeenCalledExactlyOnceWith(failure);
     expect(unlink).toHaveBeenCalledTimes(2);
 

@@ -630,11 +630,11 @@ if (Object.keys(sdk).length === 0) process.exit(2);`], { cwd: directory, stdio: 
       const manifest = JSON.parse(await readFile(join(directory, 'node_modules', packageName, 'package.json'), 'utf8')) as { version: string };
       return manifest.version;
     }));
-    expect(installedPiPackageVersions).toEqual(['1.10.0', '1.10.0']);
+    expect(installedPiPackageVersions).toEqual(['1.11.0', '1.11.0']);
     expect(JSON.parse(await readFile(join(directory, 'package.json'), 'utf8'))).toMatchObject({
       dependencies: {
-        '@earendil-works/pi-ai': '1.10.0',
-        '@earendil-works/pi-coding-agent': '1.10.0',
+        '@earendil-works/pi-ai': '1.11.0',
+        '@earendil-works/pi-coding-agent': '1.11.0',
       },
     });
     const [piAgent] = loaded.modules;
@@ -2357,7 +2357,7 @@ await installDeepSeekHarness({
       TAKT_TEST_FAKE_NPM_SCRIPT: fakeNpmPath,
     };
     const first = spawn(process.execPath, ['--require', noBundledNpm, '--import', 'tsx', cliSource, 'install', 'deepseek-harness'], {
-      cwd: process.cwd(), env: environment, stdio: ['ignore', 'pipe', 'pipe'],
+      cwd: temporaryRoot, env: environment, stdio: ['ignore', 'pipe', 'pipe'],
     });
     let firstOutput = '';
     first.stdout.on('data', (chunk: Buffer) => { firstOutput += chunk.toString(); });
@@ -2376,7 +2376,7 @@ await installDeepSeekHarness({
     await expect(readFile(paths.lock)).rejects.toMatchObject({ code: 'ENOENT' });
 
     const second = spawn(process.execPath, ['--require', noBundledNpm, '--import', 'tsx', cliSource, 'install', 'deepseek-harness'], {
-      cwd: process.cwd(),
+      cwd: temporaryRoot,
       env: { ...environment, TAKT_TEST_NPM_HANG: '0', TAKT_TEST_NPM_PID_FILE: '' },
       stdio: 'ignore',
     });

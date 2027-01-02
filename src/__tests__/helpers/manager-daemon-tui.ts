@@ -15,6 +15,8 @@ import { conversationId } from '../../infra/conversations/identity.js';
 import { UPDATE_NOTIFIER_DISABLED_ARG } from '../../shared/utils/updateNotifierProcess.js';
 import { captureOwnedChild, terminateOwnedProcess } from './owned-process.js';
 import type { ManagerGoalSummary } from '../../infra/goals/schema.js';
+import type { GoalProposalRequest } from '../../shared/types/goal-proposal-request.js';
+import type { ProposalReference } from '../../features/manager/conversationPort.js';
 
 const built = (path: string): string => pathToFileURL(join(process.cwd(), 'dist', path)).href;
 const require = createRequire(import.meta.url);
@@ -30,6 +32,9 @@ interface Observation {
   images?: { id: string; path: string; digest: string }[];
   model?: string;
   summaryRequest?: boolean;
+  proposalReference?: ProposalReference;
+  goalProposalRequest?: GoalProposalRequest;
+  requestProposalBatch?: boolean;
   method?: string;
   requestId?: string;
   transferId?: string;
@@ -59,9 +64,13 @@ export interface ManagerTuiProcess {
   exit(): Promise<void>;
 }
 
-export interface ManagerDaemonResponse {
+type ManagerDaemonProposal = ManagerGoalSummary & { repositoryDirectory?: string };
+
+interface ManagerDaemonResponse {
   message: string;
-  summary: (ManagerGoalSummary & { repositoryDirectory?: string }) | null;
+  summary: ManagerDaemonProposal | ManagerDaemonProposal[] | null;
+  proposalAction?: { kind: 'redisplay' };
+  content?: string;
 }
 
 export function managerDaemonFixture(language: 'ja' | 'en', replies?: readonly string[], activity = false) {
@@ -85,14 +94,18 @@ export function managerDaemonFixture(language: 'ja' | 'en', replies?: readonly s
   const toolGate = join(directory, 'provider-use-tool');
   const useTool = (): void => { writeFileSync(toolGate, 'tool'); };
   const scenario = join(directory, 'scenario.json');
-  const summary = { objective: 'Export CSV from the daemon', outOfScope: ['Remote upload'],
-    acceptanceCriteria: ['CSV is available'], constraints: ['Keep the existing format'] };
+  const summary: ManagerGoalSummary = { objective: 'Export CSV from the daemon', outOfScope: ['Remote upload'],
+    acceptanceCriteria: ['CSV is available'], compatibility: 'Preserve CSV column order', constraints: ['Keep the existing format'] };
   const responses = replies === undefined
     ? Array.from({ length: 8 }, () => ({ message: 'The daemon completed this request.', summary: { ...summary, repositoryDirectory: repository } }))
     : replies.map((message) => ({ message, summary: null }));
-  const setResponses = (next: readonly ManagerDaemonResponse[]): void => writeFileSync(scenario, JSON.stringify(next.map(({ message, summary: responseSummary }) => ({
-    persona: 'manager', content: '', structured_output: { message,
-      summary: responseSummary === null ? null : { ...responseSummary, repositoryDirectory: responseSummary.repositoryDirectory ?? repository } },
+  const withRepository = (proposal: ManagerDaemonProposal) => ({
+    ...proposal, repositoryDirectory: proposal.repositoryDirectory ?? repository,
+  });
+  const setResponses = (next: readonly ManagerDaemonResponse[]): void => writeFileSync(scenario, JSON.stringify(next.map(({ message, summary: responseSummary, proposalAction, content }) => ({
+    persona: 'manager', content: content ?? '', structured_output: Array.isArray(responseSummary)
+      ? { message, summary: responseSummary.map(withRepository), proposalAction: { kind: 'create_batch' } }
+      : { message, summary: responseSummary === null ? null : withRepository(responseSummary), proposalAction },
   }))));
   setResponses(responses);
   const harness = join(directory, 'ink-harness.mjs');
@@ -190,7 +203,7 @@ export async function mountInk(buildTree) {
 }
 `);
   const preload = join(directory, 'observe.mjs');
-  // 本文と capability は記録せず、実処理の所有 PID と公開操作だけを観測する。
+  // 本文と capability を避け、操作と一括作成のメタデータだけを記録する。
   writeFileSync(preload, `
 import { registerHooks } from 'node:module';
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
@@ -239,7 +252,19 @@ MockProvider.prototype.setup = function(config) {
       options.onStream?.({ type: 'text', data: { text: '調べがつきました。' } });
     }
     const result = await agent.call(prompt, options);
-    record({ event: 'provider_complete', agent: config.name });
+    const handlesProposals = config.name === 'manager' && options.outputSchema?.required?.includes('proposalAction');
+    const input = handlesProposals ? JSON.parse(prompt.split('\\n').findLast((line) => line.startsWith('{"speaker":'))) : undefined;
+    record({ event: 'provider_complete', agent: config.name, ...(input?.goalProposalRequest?.mode === 'batch' ? {
+      goalProposalRequest: input.goalProposalRequest, requestProposalBatch: input.requestProposalBatch,
+    } : {}) });
+    if (input !== undefined && !Array.isArray(result.structuredOutput?.summary)
+      && result.structuredOutput?.proposalAction?.kind !== 'redisplay') {
+      const summary = input.requestProposal === true ? result.structuredOutput.summary : null;
+      const pending = input.proposals[0];
+      return { ...result, structuredOutput: { ...result.structuredOutput, summary,
+        proposalAction: summary === null ? null : pending === undefined ? { kind: 'create' }
+          : { kind: 'revise', proposalId: pending.proposalId, revision: pending.revision } } };
+    }
     return result;
   } };
 };
@@ -249,7 +274,7 @@ Socket.prototype.write = function(chunk, ...args) {
   try { value = JSON.parse(String(chunk)); } catch { /* 通信以外の標準出力も Socket を使う。 */ }
   if (value?.type === 'request' && value.protocolVersion === 1) record({ event: 'request', method: value.method, requestId: value.requestId,
     conversationId: value.params?.conversationId, command: value.params?.command?.kind, revision: value.params?.command?.revision,
-    operationId: value.params?.command?.operationId });
+    operationId: value.params?.command?.operationId, proposalReference: value.params?.command?.proposalReference });
   if (value?.type === 'response') record({ event: 'response', requestId: value.requestId,
     conversationId: value.result?.read?.conversationId, transferId: value.result?.read?.transferId,
     kind: value.result?.kind, code: value.error?.code });

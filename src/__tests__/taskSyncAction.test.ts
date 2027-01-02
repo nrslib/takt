@@ -1,3 +1,4 @@
+import { inspect } from 'node:util';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 
 const {
@@ -5,11 +6,17 @@ const {
   mockCaptureConflictFiles,
   mockValidateConflictFiles,
   mockDisplayFlush,
+  mockGitOperation,
+  mockReadMergeHead,
+  mockStructuredLogger,
 } = vi.hoisted(() => ({
   mockResolveNonWorkflowProviderModel: vi.fn(),
   mockCaptureConflictFiles: vi.fn(),
   mockValidateConflictFiles: vi.fn(),
   mockDisplayFlush: vi.fn(),
+  mockGitOperation: vi.fn(),
+  mockReadMergeHead: vi.fn(),
+  mockStructuredLogger: { info: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 
 vi.mock('../infra/task/git-environment.js', () => ({
@@ -18,6 +25,19 @@ vi.mock('../infra/task/git-environment.js', () => ({
 vi.mock('../infra/service/syncConflictFiles.js', () => ({
   captureSyncConflictFiles: (...args: unknown[]) => mockCaptureConflictFiles(...args),
 }));
+vi.mock('../infra/task/merge-head.js', async (original) => ({
+  ...await original<typeof import('../infra/task/merge-head.js')>(),
+  readMergeHead: mockReadMergeHead,
+  isSameMergeHead: (_path: string, expected: unknown) => activeMerge === expected,
+}));
+
+function gitConflictError(): Error {
+  return Object.assign(new Error('CONFLICT'), {
+    status: 1,
+    stdout: 'Automatic merge failed; fix conflicts and then commit the result.\n',
+    stderr: '',
+  });
+}
 
 vi.mock('node:fs', async (importOriginal) => ({
   ...(await importOriginal<typeof import('node:fs')>()),
@@ -25,7 +45,20 @@ vi.mock('node:fs', async (importOriginal) => ({
 }));
 
 vi.mock('node:child_process', () => ({
-  execFileSync: vi.fn(),
+  execFileSync: vi.fn((command, args, options) => {
+    if (args[0] === 'rev-parse' && args.at(-1) === 'MERGE_HEAD') return `${MERGE_HEAD_PATH}\n`;
+    if (args[0] === 'rev-parse' && args[1] === '--verify') return MERGE_SHA;
+    try {
+      const result = mockGitOperation(command, args, options);
+      if (args[1] === '--abort' || args[0] === 'commit') activeMerge = undefined;
+      return result;
+    } catch (error) {
+      if (args[0] === 'merge' && args[1] === MERGE_SHA && error instanceof Error && error.message === 'CONFLICT') {
+        activeMerge = { sha: MERGE_SHA };
+      }
+      throw error;
+    }
+  }),
 }));
 
 vi.mock('../shared/ui/index.js', () => ({
@@ -38,12 +71,7 @@ vi.mock('../shared/ui/index.js', () => ({
 
 vi.mock('../shared/utils/index.js', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  createLogger: vi.fn(() => ({
-    info: vi.fn(),
-    error: vi.fn(),
-    debug: vi.fn(),
-  })),
-  getErrorMessage: vi.fn((err) => String(err)),
+  createLogger: vi.fn(() => mockStructuredLogger),
 }));
 
 const mockAgentCall = vi.fn();
@@ -118,10 +146,16 @@ function makeAgentResponse(overrides: Partial<AgentResponse> = {}): AgentRespons
 }
 
 const PROJECT_DIR = '/project';
+const MERGE_HEAD_PATH = '/project/.git/worktrees/test-task/MERGE_HEAD';
+const MERGE_SHA = 'a'.repeat(40);
+let activeMerge: { sha: string } | undefined;
 
 describe('syncBranchWithRoot', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockGitOperation.mockReset().mockReturnValue('');
+    mockReadMergeHead.mockReset().mockImplementation(() => activeMerge);
+    activeMerge = undefined;
     mockExistsSync.mockReturnValue(true);
     mockAgentCall.mockResolvedValue(makeAgentResponse());
     mockResolveConfigValues.mockReturnValue({ syncConflictResolver: undefined } as never);
@@ -143,60 +177,66 @@ describe('syncBranchWithRoot', () => {
     ).rejects.toThrow('Sync requires a task target.');
   });
 
-  it('returns false and logs error when worktreePath is missing', async () => {
+  it('reports failure when worktreePath is missing', async () => {
     const task = makeTask({ worktreePath: undefined });
 
     const result = await syncBranchWithRoot(PROJECT_DIR, task);
 
-    expect(result).toBe(false);
+    expect(result).toMatchObject({ success: false });
     expect(mockLogError).toHaveBeenCalledWith(
       expect.stringContaining('Worktree directory does not exist'),
     );
     expect(mockExecFileSync).not.toHaveBeenCalled();
   });
 
-  it('returns false and logs error when worktreePath does not exist on disk', async () => {
+  it('reports failure when worktreePath does not exist on disk', async () => {
     const task = makeTask();
     mockExistsSync.mockReturnValue(false);
 
     const result = await syncBranchWithRoot(PROJECT_DIR, task);
 
-    expect(result).toBe(false);
+    expect(result).toMatchObject({ success: false });
     expect(mockLogError).toHaveBeenCalledWith(
       expect.stringContaining('Worktree directory does not exist'),
     );
   });
 
-  it('returns false and logs error when git fetch fails', async () => {
+  it('reports failure when git fetch fails', async () => {
     const task = makeTask();
-    mockExecFileSync.mockImplementationOnce(() => { throw new Error('fetch error'); });
+    mockGitOperation.mockImplementationOnce(() => { throw new Error('fetch error'); });
 
     const result = await syncBranchWithRoot(PROJECT_DIR, task);
 
-    expect(result).toBe(false);
+    expect(result).toMatchObject({ success: false });
     expect(mockAgentCall).not.toHaveBeenCalled();
   });
 
-  it('surfaces git stderr when fetch from root fails', async () => {
+  it('reports fetch failure without exposing the git diagnostic in the result or logs', async () => {
     const task = makeTask();
-    const err = new Error('Command failed: git fetch');
-    Object.assign(err, {
-      stderr: Buffer.from('fatal: cannot fetch from root\n'),
-    });
-    mockExecFileSync.mockImplementationOnce(() => { throw err; });
+    const diagnostic = 'fixture-git-diagnostic';
+    const stderr = `fatal: ${diagnostic}\n`;
+    const err = Object.assign(new Error(`Command failed: git fetch\n${stderr}`), { stderr });
+    mockGitOperation.mockImplementationOnce(() => { throw err; });
 
     const result = await syncBranchWithRoot(PROJECT_DIR, task);
 
-    expect(result).toBe(false);
+    expect(result).toMatchObject({
+      success: false,
+      reason: expect.stringMatching(/fetch/i),
+    });
+    expect(mockLogError).toHaveBeenCalledWith(expect.stringMatching(/failed to fetch/i));
+    expect(result).not.toMatchObject({ reason: expect.stringContaining(diagnostic) });
+    const logCalls = [mockLogError, ...Object.values(mockStructuredLogger)].flatMap((logger) => logger.mock.calls);
+    expect(inspect(logCalls, { depth: null })).not.toContain(diagnostic);
   });
 
-  it('returns true and pushes when merge succeeds without conflicts', async () => {
+  it('reports success and pushes when merge succeeds without conflicts', async () => {
     const task = makeTask();
-    mockExecFileSync.mockReturnValue('' as never);
+    mockGitOperation.mockReturnValue('');
 
     const result = await syncBranchWithRoot(PROJECT_DIR, task);
 
-    expect(result).toBe(true);
+    expect(result).toMatchObject({ success: true });
     expect(mockAgentCall).not.toHaveBeenCalled();
     // relay push: worktree → origin via root repo
     expect(mockRelayPushCloneToOrigin).toHaveBeenCalledWith(
@@ -208,18 +248,19 @@ describe('syncBranchWithRoot', () => {
 
   it('calls provider agent when merge has conflicts', async () => {
     const task = makeTask();
-    mockExecFileSync
-      .mockReturnValueOnce('' as never)
-      .mockImplementationOnce(() => { throw new Error('CONFLICT'); });
+    mockGitOperation
+      .mockReturnValueOnce('')
+      .mockImplementationOnce(() => { throw gitConflictError(); });
 
     const result = await syncBranchWithRoot(PROJECT_DIR, task);
 
-    expect(result).toBe(true);
+    expect(result).toMatchObject({ success: true });
     expect(mockResolveNonWorkflowProviderModel).toHaveBeenCalledWith(PROJECT_DIR);
     expect(mockGetProvider).toHaveBeenCalledWith('claude');
     expect(mockAgentCall).toHaveBeenCalledWith(
       expect.stringContaining('Implement feature X'),
       expect.objectContaining({
+        projectCwd: PROJECT_DIR,
         cwd: task.worktreePath,
         model: 'sonnet',
         permissionMode: 'edit',
@@ -231,26 +272,78 @@ describe('syncBranchWithRoot', () => {
     expect(mockDisplayFlush).toHaveBeenCalledOnce();
   });
 
-  it('flushes conflict resolution progress when the provider rejects', async () => {
-    mockExecFileSync.mockReturnValueOnce('' as never)
-      .mockImplementationOnce(() => { throw new Error('CONFLICT'); });
-    mockAgentCall.mockRejectedValueOnce(new Error('provider rejected'));
+  it('keeps the merge and reports failure when the provider throws', async () => {
+    const task = makeTask();
+    mockGitOperation
+      .mockReturnValueOnce('')
+      .mockImplementationOnce(() => { throw gitConflictError(); });
+    mockAgentCall.mockRejectedValueOnce(new Error('resolver interrupted'));
 
-    await expect(syncBranchWithRoot(PROJECT_DIR, makeTask())).rejects.toThrow('provider rejected');
-
+    const operation = syncBranchWithRoot(PROJECT_DIR, task);
+    await expect.soft(operation).resolves.toMatchObject({
+      success: false,
+      reason: expect.stringMatching(/conflict/i),
+    });
+    const aborted = mockExecFileSync.mock.calls.some(([, args]) => args?.[0] === 'merge' && args[1] === '--abort');
     expect(mockDisplayFlush).toHaveBeenCalledOnce();
+    expect(mockDisplayFlush).toHaveBeenCalledBefore(mockLogError);
+    expect(mockRelayPushCloneToOrigin).not.toHaveBeenCalled();
+    expect(aborted).toBe(false);
+    expect(activeMerge?.sha).toBe(MERGE_SHA);
+  });
+
+  it('refuses root sync before fetching while an existing merge is in progress', async () => {
+    activeMerge = { sha: MERGE_SHA };
+
+    const result = await syncBranchWithRoot(PROJECT_DIR, makeTask());
+    const operations = mockExecFileSync.mock.calls.map(([, args]) => args?.[0]);
+
+    expect(operations).not.toContain('fetch');
+    expect(operations).not.toContain('merge');
+    expect(mockCaptureConflictFiles).not.toHaveBeenCalled();
+    expect(mockAgentCall).not.toHaveBeenCalled();
+    expect(mockRelayPushCloneToOrigin).not.toHaveBeenCalled();
+    const mergeInProgress = /unfinished merge|merge (?:is )?in progress/i;
+    expect(mockLogError).toHaveBeenCalledWith(expect.stringMatching(mergeInProgress));
+    expect(result).toMatchObject({ success: false, reason: expect.stringMatching(mergeInProgress) });
+  });
+
+  it('refuses to start a merge when another merge begins during fetch', async () => {
+    mockGitOperation.mockImplementationOnce(() => {
+      activeMerge = { sha: MERGE_SHA };
+      return '';
+    });
+
+    const result = await syncBranchWithRoot(PROJECT_DIR, makeTask());
+
+    expect(mockExecFileSync.mock.calls.some(([, args]) => args?.[0] === 'merge')).toBe(false);
+    expect(mockAgentCall).not.toHaveBeenCalled();
+    expect(mockRelayPushCloneToOrigin).not.toHaveBeenCalled();
+    expect(activeMerge?.sha).toBe(MERGE_SHA);
+    expect(result).toMatchObject({ success: false, reason: expect.stringMatching(/unfinished merge|merge (?:is )?in progress/i) });
+  });
+
+  it('stops before fetching when it cannot verify the merge state', async () => {
+    mockReadMergeHead.mockImplementationOnce(() => { throw new Error('fixture inspection failure'); });
+
+    const result = await syncBranchWithRoot(PROJECT_DIR, makeTask());
+
+    expect(mockGitOperation).not.toHaveBeenCalled();
+    expect(mockAgentCall).not.toHaveBeenCalled();
+    expect(mockRelayPushCloneToOrigin).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ success: false, reason: expect.stringMatching(/verify.*merge state/i) });
   });
 
   it('uses non-workflow provider/model resolution for conflict resolver', async () => {
     const task = makeTask();
     mockResolveNonWorkflowProviderModel.mockReturnValue({ provider: 'codex', model: 'gpt-5.4' });
-    mockExecFileSync
-      .mockReturnValueOnce('' as never)
-      .mockImplementationOnce(() => { throw new Error('CONFLICT'); });
+    mockGitOperation
+      .mockReturnValueOnce('')
+      .mockImplementationOnce(() => { throw gitConflictError(); });
 
     const result = await syncBranchWithRoot(PROJECT_DIR, task);
 
-    expect(result).toBe(true);
+    expect(result).toMatchObject({ success: true });
     expect(mockGetProvider).toHaveBeenCalledWith('codex');
     expect(mockAgentCall).toHaveBeenCalledWith(
       expect.any(String),
@@ -265,13 +358,13 @@ describe('syncBranchWithRoot', () => {
     mockResolveConfigValues.mockReturnValue({
       syncConflictResolver: undefined,
     } as never);
-    mockExecFileSync
-      .mockReturnValueOnce('' as never)
-      .mockImplementationOnce(() => { throw new Error('CONFLICT'); });
+    mockGitOperation
+      .mockReturnValueOnce('')
+      .mockImplementationOnce(() => { throw gitConflictError(); });
 
     const result = await syncBranchWithRoot(PROJECT_DIR, task);
 
-    expect(result).toBe(true);
+    expect(result).toMatchObject({ success: true });
     expect(mockAgentCall).toHaveBeenCalledWith(
       expect.any(String),
       expect.objectContaining({
@@ -285,13 +378,13 @@ describe('syncBranchWithRoot', () => {
     mockResolveConfigValues.mockReturnValue({
       syncConflictResolver: { autoApproveTools: false },
     } as never);
-    mockExecFileSync
-      .mockReturnValueOnce('' as never)
-      .mockImplementationOnce(() => { throw new Error('CONFLICT'); });
+    mockGitOperation
+      .mockReturnValueOnce('')
+      .mockImplementationOnce(() => { throw gitConflictError(); });
 
     const result = await syncBranchWithRoot(PROJECT_DIR, task);
 
-    expect(result).toBe(true);
+    expect(result).toMatchObject({ success: true });
     expect(mockAgentCall).toHaveBeenCalledWith(
       expect.any(String),
       expect.objectContaining({
@@ -305,13 +398,13 @@ describe('syncBranchWithRoot', () => {
     mockResolveConfigValues.mockReturnValue({
       syncConflictResolver: { autoApproveTools: true },
     } as never);
-    mockExecFileSync
-      .mockReturnValueOnce('' as never)
-      .mockImplementationOnce(() => { throw new Error('CONFLICT'); });
+    mockGitOperation
+      .mockReturnValueOnce('')
+      .mockImplementationOnce(() => { throw gitConflictError(); });
 
     const result = await syncBranchWithRoot(PROJECT_DIR, task);
 
-    expect(result).toBe(true);
+    expect(result).toMatchObject({ success: true });
     expect(mockAgentCall).toHaveBeenCalledWith(
       expect.any(String),
       expect.objectContaining({
@@ -320,57 +413,69 @@ describe('syncBranchWithRoot', () => {
     );
   });
 
-  it('aborts merge and returns false when AI resolution fails', async () => {
+  it('keeps the merge and reports failure when AI resolution fails', async () => {
     const task = makeTask();
-    mockExecFileSync
-      .mockReturnValueOnce('' as never)
-      .mockImplementationOnce(() => { throw new Error('CONFLICT'); })
-      .mockReturnValueOnce('' as never);
+    mockGitOperation
+      .mockReturnValueOnce('')
+      .mockImplementationOnce(() => { throw gitConflictError(); });
     mockAgentCall.mockResolvedValue(makeAgentResponse({ status: 'error' }));
 
     const result = await syncBranchWithRoot(PROJECT_DIR, task);
 
-    expect(result).toBe(false);
-    expect(mockLogError).toHaveBeenCalledWith(
-      expect.stringContaining('Failed to resolve conflicts'),
-    );
-    expect(mockExecFileSync).toHaveBeenCalledWith(
-      'git', ['merge', '--abort'],
-      expect.objectContaining({ cwd: task.worktreePath }),
-    );
+    const aborted = mockExecFileSync.mock.calls.some(([, args]) => args?.[0] === 'merge' && args[1] === '--abort');
+    expect(aborted).toBe(false);
+    expect(activeMerge?.sha).toBe(MERGE_SHA);
+    expect(mockRelayPushCloneToOrigin).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ success: false, reason: expect.stringMatching(/conflict/i) });
   });
 
-  it('does not throw when git merge --abort itself fails', async () => {
+  it('keeps the merge when conflict resolution preparation fails', async () => {
+    mockGitOperation
+      .mockReturnValueOnce('')
+      .mockImplementationOnce(() => { throw gitConflictError(); });
+    mockCaptureConflictFiles.mockImplementationOnce(() => { throw new Error('fixture capture failure'); });
+
+    const result = await syncBranchWithRoot(PROJECT_DIR, makeTask());
+
+    expect(mockAgentCall).not.toHaveBeenCalled();
+    expect(mockRelayPushCloneToOrigin).not.toHaveBeenCalled();
+    expect(activeMerge?.sha).toBe(MERGE_SHA);
+    expect(result).toMatchObject({ success: false, reason: expect.stringMatching(/prepare.*conflict resolution/i) });
+  });
+
+  it('keeps the merge when validation rejects the resolution', async () => {
     const task = makeTask();
-    mockExecFileSync
-      .mockReturnValueOnce('' as never)
-      .mockImplementationOnce(() => { throw new Error('CONFLICT'); })
-      .mockImplementationOnce(() => { throw new Error('abort failed'); });
-    mockAgentCall.mockResolvedValue(makeAgentResponse({ status: 'error' }));
+    mockGitOperation
+      .mockReturnValueOnce('')
+      .mockImplementationOnce(() => { throw gitConflictError(); });
+    mockValidateConflictFiles.mockImplementationOnce(() => { throw new Error('unresolved conflict'); });
 
     const result = await syncBranchWithRoot(PROJECT_DIR, task);
 
-    expect(result).toBe(false);
+    expect(mockValidateConflictFiles).toHaveBeenCalledOnce();
+    expect(activeMerge?.sha).toBe(MERGE_SHA);
+    expect(mockRelayPushCloneToOrigin).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ success: false, reason: expect.stringMatching(/conflict/i) });
   });
 
-  it('returns false when push fails after successful merge', async () => {
+  it('reports failure when push fails after successful merge', async () => {
     const task = makeTask();
-    mockExecFileSync.mockReturnValue('' as never);
+    mockGitOperation.mockReturnValue('');
     mockRelayPushCloneToOrigin.mockImplementation(() => {
       throw new Error('push failed');
     });
 
     const result = await syncBranchWithRoot(PROJECT_DIR, task);
 
-    expect(result).toBe(false);
+    expect(result).toMatchObject({ success: false });
   });
 
-  it('returns false when push fails after AI conflict resolution', async () => {
+  it('reports failure when push fails after AI conflict resolution', async () => {
     const task = makeTask();
-    mockExecFileSync.mockImplementation((_cmd, args) => {
+    mockGitOperation.mockImplementation((_cmd, args) => {
       const argsArr = args as string[];
-      if (argsArr[0] === 'merge' && !argsArr.includes('--abort')) throw new Error('CONFLICT');
-      return '' as never;
+      if (argsArr[0] === 'merge' && !argsArr.includes('--abort')) throw gitConflictError();
+      return '';
     });
     mockRelayPushCloneToOrigin.mockImplementation(() => {
       throw new Error('push failed');
@@ -379,12 +484,12 @@ describe('syncBranchWithRoot', () => {
 
     const result = await syncBranchWithRoot(PROJECT_DIR, task);
 
-    expect(result).toBe(false);
+    expect(result).toMatchObject({ success: false });
   });
 
   it('fetches from projectDir using local path ref', async () => {
     const task = makeTask();
-    mockExecFileSync.mockReturnValue('' as never);
+    mockGitOperation.mockReturnValue('');
 
     await syncBranchWithRoot(PROJECT_DIR, task);
 

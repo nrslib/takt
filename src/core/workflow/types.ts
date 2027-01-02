@@ -1,4 +1,5 @@
 import type { ToolActivityDisplayMode } from '../../shared/tool-activity/types.js';
+import type { freshRetryFailureMarker } from './run/run-failure.js';
 import type { PermissionResult, PermissionUpdate } from './permission-types.js';
 import type {
   WorkflowStep,
@@ -174,10 +175,14 @@ export interface DelegatedAgentUsageResult {
 }
 
 export interface StepRunResult {
+  reportExecutionId?: string;
+  pendingReportGate?: true;
+  declaredReports?: readonly import('./instruction/prepared-instruction.js').InjectedReport[];
   response: AgentResponse;
   instruction: string;
   providerInfo?: StepProviderInfo;
   workflowCallFailure?: WorkflowStepFailureSummary;
+  deferredFreshRetryFailure?: WorkflowStepFailureSummary;
   terminalOperation?: {
     readonly origin: FallbackOperationOrigin;
     readonly providerInfo: StepProviderInfo;
@@ -240,6 +245,7 @@ export type WorkflowAbortKind =
   | 'rule_no_match';
 
 export interface WorkflowStepFailureSummary {
+  [freshRetryFailureMarker]?: true;
   kind: WorkflowAbortKind;
   step: string;
   reason: string;
@@ -258,6 +264,7 @@ export interface WorkflowRunResult {
   state: WorkflowState;
   abort?: WorkflowAbortResult;
   returnValue?: string;
+  deferredFreshRetryFailure?: WorkflowStepFailureSummary;
 }
 
 export interface WorkflowCallChildEngine {
@@ -359,6 +366,10 @@ export interface WorkflowEvents {
     workflowStack: WorkflowResumePointEntry[],
     stepIndex?: number,
     totalSteps?: number,
+  ) => void;
+  'parallel:step_complete': WorkflowEvents['step:reviewable'];
+  'step:reviewable': (
+    ...args: [...Parameters<WorkflowEvents['step:complete']>, reportExecution?: import('./step-completion.js').StepReportExecution]
   ) => void;
   'step:complete': (
     step: WorkflowStep,
@@ -560,6 +571,8 @@ export interface WorkflowEngineOptions extends PrMergeOptions {
   /** Saved goal specifications staged at the run boundary; inherited by child workflows. */
   goalSpecificationPaths?: readonly string[];
   stagedQuintReplay?: import('../models/machine-check-types.js').StagedQuintReplay;
+  /** Guidance indexed from the resolved execution bundle for restoring saved machine check attempts. */
+  machineCheckGuidanceByDefinition?: ReadonlyMap<string, import('../models/machine-check-types.js').MachineCheckGuidance>;
   toolDisplayMode?: ToolActivityDisplayMode;
   streamQuiet?: boolean;
   abortSignal?: AbortSignal;

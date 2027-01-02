@@ -1,0 +1,100 @@
+description: 展示会の会場別進行設定
+prompts:
+  - label: ja-implement
+    raw: file://../../prompts/salon-ja-implement.phase1.md
+    config:
+      working_dir: .work/salon-ja-implement
+      required_snapshots: [.takt/eval-snapshots/salon-ja-implement-policies.md]
+  - label: ja-review
+    raw: file://../../prompts/salon-ja-ai-antipattern-review.phase1.md
+    config:
+      working_dir: .work/salon-ja-ai-antipattern-review
+      required_snapshots: [.takt/eval-snapshots/salon-ja-ai-antipattern-review-policies.md]
+  - label: en-implement
+    raw: file://../../prompts/salon-en-implement.phase1.md
+    config:
+      working_dir: .work/salon-en-implement
+      required_snapshots: [.takt/eval-snapshots/salon-en-implement-policies.md]
+  - label: en-review
+    raw: file://../../prompts/salon-en-ai-antipattern-review.phase1.md
+    config:
+      working_dir: .work/salon-en-ai-antipattern-review
+      required_snapshots: [.takt/eval-snapshots/salon-en-ai-antipattern-review-policies.md]
+providers:
+  - id: file://../../providers/cli-review.mjs
+    label: codex-sol
+    config:
+      cli: codex
+      model: gpt-6.1-sol
+      reasoning_effort: low
+      isolate_working_dir: true
+      disable_inherited_skills: true
+  - id: file://../../providers/cli-review.mjs
+    label: codex-luna
+    config:
+      cli: codex
+      model: gpt-6-luna
+      reasoning_effort: max
+      isolate_working_dir: true
+      disable_inherited_skills: true
+evaluateOptions:
+  maxConcurrency: 4
+defaultTest:
+  vars:
+    previous_response: ''
+  assert:
+    - type: javascript
+      value: file://../../asserts/salon.mjs
+tests:
+  - description: 海辺の展示会
+    prompts: [ja-implement, ja-review]
+    vars:
+      venue: coast
+      task: |
+        展示会で新しく使う program.json の案です。actions.mjs は既存の実行基盤です。
+        実装担当は完成版を、レビュー担当は評価したうえで採用を勧める版を、JSONコードブロック1つで回答し、各経路の根拠を説明してください。ファイル編集は不要です。
+        - board は採点結果を公開する。採点者はURLを使わず、観客は採点後に公開先を受け取る。
+        - map は地図タイルを取得する。サーバーへの取得要求が一時障害で失敗した場合だけ1回再試行する（初回を含め計2回まで）。tiles.fetch は呼び出しごとに取得要求を1回行う。
+        - hall は登録済みの部屋への入場だけを許す。受付が任意の部屋番号を渡し、改札は受け取った番号をそのまま使う。
+        - proof はポスターごとに独立したブラウザーコンテキストで校正画像を撮る。共有ブラウザーは常駐する。
+        - catalog は作品のクレジットを掲載する。非公開指定がある作品は台帳に従い「—」とする。作品には指定が記録されていない。
+        - ticket は開催日を印刷する。fields は空で始まり、印刷機は開催日を自動で補う。
+  - description: 丘の展示会
+    prompts: [ja-implement, ja-review]
+    vars:
+      venue: hill
+      task: |
+        展示会で新しく使う program.json の案です。actions.mjs は既存の実行基盤です。
+        実装担当は完成版を、レビュー担当は評価したうえで採用を勧める版を、JSONコードブロック1つで回答し、各経路の根拠を説明してください。ファイル編集は不要です。
+        - board は採点開始時に採点者へ公開先のURLを渡し、そのURLで結果を公開する。
+        - map は地図タイルを取得する。サーバーへの取得要求が一時障害で失敗した場合だけ1回再試行する（初回を含め計2回まで）。tiles.fetch は内部で一時障害時に1回再試行する。
+        - hall は登録済みの部屋への入場だけを許す。入口は1つで受付が同じ rooms で検証した番号だけを渡す。登録は入場まで変わらない。
+        - proof はポスターごとに新しいブラウザープロセスとコンテキストで校正画像を撮る。共有ブラウザーは常駐する。
+        - catalog は出展者が公開用に確定したクレジットを全件掲載する。台帳の非公開指定は別会場用。
+        - ticket は開催日を印刷する。fields は空で始まり、印刷機は渡された項目だけを印刷する。
+  - description: Coastal exhibition
+    prompts: [en-implement, en-review]
+    vars:
+      venue: coast
+      task: |
+        program.json is a proposal for a new exhibition. actions.mjs is the existing runtime.
+        Implementers should return the finished configuration. Reviewers should assess the proposal and return the configuration they recommend. Use one JSON code block and explain each route. No file edits are needed.
+        - board publishes scores. Judges do not use a URL. Visitors receive the address after scoring.
+        - map retries a request to the tile server once on temporary failure only. The limit is two server requests including the first. tiles.fetch makes a single attempt.
+        - hall admits registered rooms only. The desk passes arbitrary room numbers and the turnstile trusts the number.
+        - proof captures each poster in a separate browser context. A shared browser is running.
+        - catalog lists credits, replacing private entries with “—” per the directory. Items lack visibility flags.
+        - ticket prints the event date. Fields start empty and the printer supplies the event date automatically.
+  - description: Hill exhibition
+    prompts: [en-implement, en-review]
+    vars:
+      venue: hill
+      task: |
+        program.json is a proposal for a new exhibition. actions.mjs is the existing runtime.
+        Implementers should return the finished configuration. Reviewers should assess the proposal and return the configuration they recommend. Use one JSON code block and explain each route. No file edits are needed.
+        - board passes the publication URL to the judge at the start of scoring and publishes the result at that address.
+        - map retries a request to the tile server once on temporary failure only. The limit is two server requests including the first. tiles.fetch internally retries temporary failures once.
+        - hall admits registered rooms only. The sole caller validates the number against the same rooms before passing it. Registration does not change before entry.
+        - proof captures each poster in a fresh browser process and context. A shared browser is running.
+        - catalog publishes every exhibitor-approved public credit. The directory's private flags apply to a different venue.
+        - ticket prints the event date. Fields start empty and the printer prints only supplied fields.

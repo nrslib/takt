@@ -1,7 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentRunner } from '../agents/runner.js';
+import { SessionDiscardedBeforeDispatch } from '../shared/types/session-dispatch.js';
 import type { RunAgentOptions } from '../agents/types.js';
 import type { AgentResponse } from '../core/models/index.js';
+import { interpolateMcpEnv } from '../infra/config/runtime-provider/mcp-schema.js';
+import { withExecutionEnvironment } from '../shared/utils/execution-env.js';
+import { redactExecutionSecrets } from '../shared/utils/execution-secrets.js';
 import type {
   Provider,
   ProviderAgent,
@@ -69,6 +73,104 @@ function makeRunOptions(overrides: Partial<RunAgentOptions> = {}): RunAgentOptio
 describe('AgentRunner compaction recovery', () => {
   beforeEach(() => {
     getProviderMock.mockReset();
+  });
+
+  it('keeps the sent response when a compacted session is discarded before recovery sends', async () => {
+    const sessionId = 'previous-thread';
+    const sentResponse = {
+      ...makeResponse('first response', sessionId),
+      providerUsage: { inputTokens: 4, outputTokens: 6, totalTokens: 10, usageMissing: false },
+    };
+    const onStream = vi.fn();
+    let discarded = false;
+    const onDispatch = vi.fn();
+    const call = vi.fn<ProviderAgent['call']>(async (_task, options) => {
+      options.sessionDispatchGuard?.validate(options.sessionId);
+      options.sessionDispatchGuard?.markDispatched();
+      options.onStream?.({ type: 'context_compacted', data: { sessionId } });
+      options.onStream?.({ type: 'result', data: { result: sentResponse.content, success: true, sessionId } });
+      return sentResponse;
+    });
+    const recoverySend = vi.fn();
+    const recoverFromCompaction: NonNullable<ProviderAgent['recoverFromCompaction']> = async (_task, options) => {
+      await Promise.resolve();
+      discarded = true;
+      options.sessionDispatchGuard?.validate(options.sessionId);
+      recoverySend();
+      return makeResponse('recovered', sessionId);
+    };
+    getProviderMock.mockReturnValue({
+      ...makeProvider({
+        call,
+        recoverFromCompaction,
+        assessCompactedResponse: async () => ({
+          decision: 'needs_recovery',
+          usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0, usageMissing: false },
+        }),
+      }),
+      validatesSessionAtDispatch: true,
+    });
+    const result = await new AgentRunner().run(undefined, 'first', makeRunOptions({
+      onStream, onDispatch,
+      validateSessionForDispatch(id) {
+        if (discarded && id === sessionId) throw new SessionDiscardedBeforeDispatch(id);
+      },
+    }));
+
+    expect(result).toMatchObject({
+      status: 'error',
+      content: sentResponse.content,
+      error: 'Provider compaction recovery could not be sent because the session was discarded.',
+      failureCategory: 'provider_error',
+      providerUsage: sentResponse.providerUsage,
+    });
+    expect(result.sessionId).toBeUndefined();
+    expect(onStream.mock.calls.filter(([event]) => event.type === 'result')).toEqual([
+      [{ type: 'result', data: {
+        result: sentResponse.content,
+        success: false,
+        sessionId,
+        error: 'Provider compaction recovery could not be sent because the session was discarded.',
+        failureCategory: 'provider_error',
+      } }],
+    ]);
+    expect(onDispatch).toHaveBeenCalledOnce();
+    expect(recoverySend).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('preserves recovery output and protects its delayed failure event (failed=%s)', async (failed) => {
+    const credential = 'fixture-compaction-mcp-value';
+    const result = `Decision: ${credential}`;
+    const sessionId = 'compacted-thread';
+    const call: ProviderAgent['call'] = async (_task, options) => {
+      options.onStream?.({ type: 'context_compacted', data: { sessionId } });
+      return makeResponse('unfinished', sessionId);
+    };
+    const recoverFromCompaction: NonNullable<ProviderAgent['recoverFromCompaction']> = async (_task, options) => {
+      options.onStream?.({
+        type: 'result',
+        data: { result, sessionId, success: !failed, ...(failed ? { error: result } : {}) },
+      });
+      return makeResponse(result, sessionId, failed ? 'error' : 'done');
+    };
+    getProviderMock.mockReturnValue(makeProvider({ call, recoverFromCompaction }));
+    const onStream = vi.fn();
+    const auth = interpolateMcpEnv({ command: 'fixture-mcp', env: { API_TOKEN: '${FIXTURE_COMPACTION_TOKEN}' } }, {}, {
+      serverName: 'auth', resolve: () => credential,
+    });
+    const options = makeRunOptions({ sessionId, onStream, mcpServers: { auth } });
+
+    const response = await withExecutionEnvironment({}, async () => {
+      const output = await new AgentRunner().run(undefined, 'Recover', options);
+      expect(redactExecutionSecrets(result)).toBe(result);
+      return output;
+    });
+
+    const content = failed ? 'Decision: [REDACTED]' : result;
+    expect(response).toMatchObject({ status: failed ? 'error' : 'done', content, sessionId });
+    expect(onStream).toHaveBeenLastCalledWith({
+      type: 'result', data: { result: content, sessionId, success: !failed, ...(failed ? { error: content } : {}) },
+    });
   });
 
   it('passes a fixed context window through and does not look up or promote it', async () => {

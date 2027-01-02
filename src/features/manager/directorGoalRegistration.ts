@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { DirectorRegistrationDecisionSchema, type ApprovedDirectorGoal, type DirectorRegistrationContext,
   type DirectorRegistrationDecision, type DirectorRegistrationProgress } from '../../core/daemon/goalRegistration.js';
 import { FileEventStore } from '../../infra/daemon/eventStore.js';
+import type { MeasureSaveWrite } from '../../infra/daemon/lock.js';
 import { registerReservedGoal } from '../../infra/goals/service.js';
 import { validateGoalBranchReferences } from '../../infra/goals/git.js';
 import { createEpic, addEpicMember } from '../../infra/epics/service.js';
@@ -42,18 +43,21 @@ export async function registerDirectorGoal(configDirectory: string, owner: Manag
   if (context === undefined) throw new Error('No approved director proposal in the current turn');
   const decision = DirectorRegistrationDecisionSchema.parse(rawDecision);
   const events = new FileEventStore(configDirectory);
-  return events.withDirectorRegistrationLock(context.operationId, signal, async () => {
+  return events.withDirectorRegistrationLock(context.operationId, signal, async (measureRegistrationWrite) => {
     const proposal = await requireProposal(events, context, signal);
     if (conversationId(owner) !== proposal.managerId) throw new Error('Director proposal belongs to another manager');
     const repositoryDirectories = decision.kind === 'epic' ? decision.members.map((member) => member.repositoryDirectory)
       : [proposal.repositoryDirectory];
     const managers = [proposal.managerId, ...repositoryDirectories.map((repositoryDirectory) => conversationId({ kind: 'repository', repositoryDirectory }))];
-    return withManagerLifecycleLocks(configDirectory, managers, signal, async () => {
+    return withManagerLifecycleLocks(configDirectory, managers, signal, async (measureLifecycleWrite) => {
+      const measureWrite: MeasureSaveWrite = (write) => measureRegistrationWrite(() => measureLifecycleWrite(write));
+      const saveProgress = (progress: DirectorRegistrationProgress, measureProgressWrite = measureWrite) =>
+        events.saveDirectorRegistration(context.operationId, progress, measureProgressWrite);
       const previous = await events.readDirectorRegistration(context.operationId, signal);
       if (previous !== undefined) {
         if (previous.state === 'running') {
           const recovered = await reconcileRegistration(configDirectory, context, previous);
-          await events.saveDirectorRegistration(context.operationId, recovered);
+          await saveProgress(recovered);
           return recovered;
         }
         return previous;
@@ -65,7 +69,7 @@ export async function registerDirectorGoal(configDirectory: string, owner: Manag
         validateDirectorRegistrationDecision(proposal, assignment, decision);
         if (decision.kind === 'return') {
           progress = { ...progress, state: 'returned' };
-          await events.saveDirectorRegistration(context.operationId, progress);
+          await saveProgress(progress);
           return progress;
         }
         const members = decision.kind === 'goal'
@@ -76,53 +80,53 @@ export async function registerDirectorGoal(configDirectory: string, owner: Manag
           validateGoalBranchReferences(member.repositoryDirectory, proposal.summary.startBranch, proposal.summary.integrationBranch);
         }
         progress.goals = members.map((member) => ({ ...member, id: randomUUID() }));
-        await events.saveDirectorRegistration(context.operationId, progress);
+        await saveProgress(progress);
         const trackingIssue = proposal.createIssue !== true ? undefined : await registerTrackingIssue({
           configDirectory, owner, repositoryDirectory: proposal.repositoryDirectory,
           registrationId: `${proposal.proposalId}@${proposal.revision}`, summary: proposal.summary, signal,
-          registrationIssue: { state: 'pending' }, save: async (registrationIssue) => {
+          registrationIssue: { state: 'pending' }, save: async (registrationIssue, measureAssignmentWrite) => {
             progress = { ...progress, registrationIssue };
-            await events.saveDirectorRegistration(context.operationId, progress);
+            await saveProgress(progress, (write) => measureWrite(() => measureAssignmentWrite(write)));
           },
         });
         if (decision.kind === 'epic') {
           if (assignment.kind !== 'workspace') throw new Error('Workspace required');
           progress = { ...progress, operation: 'epic' };
-          await events.saveDirectorRegistration(context.operationId, progress);
+          await saveProgress(progress);
           signal.throwIfAborted();
           const epic = await createEpic({ globalConfigDirectory: configDirectory, workspaceId: assignment.workspaceId,
             objective: proposal.summary.objective,
             acceptanceCriteria: proposal.summary.acceptanceCriteria.map((description, index) => ({ id: String(index + 1), description })),
-            verificationProcedure: { version: 1, steps: proposal.summary.acceptanceCriteria }, reason: epicReason(proposal) }, trackingIssue);
+            verificationProcedure: { version: 1, steps: proposal.summary.acceptanceCriteria }, reason: epicReason(proposal) }, trackingIssue, measureWrite);
           progress = { ...progress, epicId: epic.id };
-          await events.saveDirectorRegistration(context.operationId, progress);
+          await saveProgress(progress);
         }
         for (const goal of progress.goals) {
           progress = { ...progress, operation: 'goal' };
-          await events.saveDirectorRegistration(context.operationId, progress);
+          await saveProgress(progress);
           await registerReservedGoal({
             ...goalContent(proposal, goal.acceptanceCriteriaIndices), cwd: goal.repositoryDirectory, id: goal.id,
             creationOrigin: 'director', directorProposal: { conversationId: proposal.directorConversationId, proposalId: proposal.proposalId, revision: proposal.revision },
             ...(decision.kind === 'goal' && trackingIssue !== undefined ? { trackingIssue } : {}),
-          }, signal);
+          }, signal, measureWrite);
           progress = { ...progress, createdGoalIds: [...progress.createdGoalIds, goal.id] };
-          await events.saveDirectorRegistration(context.operationId, progress);
+          await saveProgress(progress);
           if (progress.epicId !== undefined && assignment.kind === 'workspace') {
             progress = { ...progress, operation: 'member' };
-            await events.saveDirectorRegistration(context.operationId, progress);
+            await saveProgress(progress);
             signal.throwIfAborted();
             await addEpicMember({ globalConfigDirectory: configDirectory, workspaceId: assignment.workspaceId, epicId: progress.epicId,
-              member: { repositoryDirectory: goal.repositoryDirectory, goalId: goal.id }, reason: epicReason(proposal) });
+              member: { repositoryDirectory: goal.repositoryDirectory, goalId: goal.id }, reason: epicReason(proposal) }, measureWrite);
           }
         }
         progress = { ...progress, state: 'completed' };
-        await events.saveDirectorRegistration(context.operationId, progress);
+        await saveProgress(progress);
         return progress;
       } catch (error) {
         progress = await reconcileRegistration(configDirectory, context, { ...progress, error: sanitizeSensitiveText(getErrorMessage(error)) });
-        await events.saveDirectorRegistration(context.operationId, progress);
+        await saveProgress(progress);
         throw error;
       }
-    });
+    }, { daemonSave: true });
   });
 }

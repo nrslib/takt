@@ -4,7 +4,7 @@
  * Exposes shared phase context plus Phase 2/3 entry points.
  */
 
-import type { WorkflowStep, Language, WorkflowResumePointEntry } from '../models/types.js';
+import type { WorkflowStep, Language, WorkflowResumePointEntry, PermissionMode } from '../models/types.js';
 import type { ProviderUsageSnapshot } from '../models/response.js';
 import type { StructuredCaller } from '../../agents/structured-caller.js';
 import type { PhaseName, PhasePromptParts, JudgeStageEntry, StepProviderInfo } from './types.js';
@@ -120,6 +120,8 @@ export interface ReportPhaseRunnerContext extends BasePhaseRunnerContext {
   userInputs?: readonly string[];
   /** Get persona session ID */
   getSessionId: (persona: string) => string | undefined;
+  /** Check a candidate against discards recorded since the session was read. */
+  isSessionDiscarded?: (sessionKey: string, sessionId: string) => boolean;
   /** Resolve the session key shared by Phase 1 and resume phases */
   resolveSessionKey: (step: WorkflowStep) => string;
   /** Build resume options for a step */
@@ -147,6 +149,11 @@ export interface StatusJudgmentPhaseContext extends BasePhaseRunnerContext {
   /** Exact resume snapshot consumer mapping used by the shared report resolver. */
   resumeReportConsumerKey?: string;
   resolveStepProviderModel: (step: WorkflowStep) => StepProviderInfo;
+  /** Resolve the permission and tool-allowlist source for the tool-free status judgment phase. */
+  resolveStatusPhaseConstraints: (
+    step: WorkflowStep,
+    stepPermissionMode: PermissionMode | undefined,
+  ) => { permissionMode: PermissionMode | undefined; allowedToolsSource: 'explicit' | 'synthetic' };
   /** Callback for Phase 3 internal stage logging */
   onJudgeStage?: (
     step: WorkflowStep,

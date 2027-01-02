@@ -8,6 +8,7 @@
 
 ## Contract Entry Check
 Fill this when the diff adds or changes IDs, names, metadata, config, environment variables, or externally visible output formats.
+For each condition tested in the initial review, show the paths compared, the assumption varied, the expected and actual results and supporting evidence. Use separate rows for conditions that can fail independently, even at the same entry point.
 
 | Entry / Path | Original Requirement | Implementation Evidence | Test Evidence | Judgment | Exception / Unverified Evidence |
 |--------------|----------------------|--------------------------|---------------|----------|---------------------------------|
@@ -48,5 +49,5 @@ Fill this when the diff adds or changes IDs, names, metadata, config, environmen
 
 **Cognitive load reduction rules:**
 - APPROVE: Summary plus Verification Evidence, Contract Entry Check, Impact-Path Evidence, and Non-Finding Concerns when needed
-- REJECT: Include every verified finding row and aggregate locations with the same cause
+- REJECT: Include every verified finding row and group locations only within the same finding
 {{include:output-contracts/base-review-adjudicated-out-of-scope-reporting}}

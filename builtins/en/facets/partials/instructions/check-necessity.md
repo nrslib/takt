@@ -1,0 +1,1 @@
+Consider omitting each proposed operation in turn. Where it overlaps existing behavior, check whether omitting it would cause a failure for any input. If so, identify the input and what would break. Prefer the version without the redundant operation if all entry points still provide the required guarantees through the point of use.

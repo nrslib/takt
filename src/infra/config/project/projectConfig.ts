@@ -127,6 +127,7 @@ function normalizeProjectConfig(configPath: string, loadedTrace: ReturnType<type
     telemetry,
     pipeline,
     caccia,
+    pr_summary,
     merge,
     assistant,
     manager,
@@ -204,9 +205,10 @@ function normalizeProjectConfig(configPath: string, loadedTrace: ReturnType<type
     language: language as ProjectConfig['language'],
     pipeline: normalizedPipeline,
     caccia,
+    prSummary: pr_summary,
     merge,
     assistant: normalizeAssistantConfig(assistant),
-    manager: manager === undefined ? undefined : { permission: manager.permission, providerPermissions: manager.provider_permissions, patrolInterval: manager.patrol_interval, refreshIntervalMs: manager.refresh_interval_ms, autoRun: manager.auto_run, preserveGoalWorktree: manager.preserve_goal_worktree, workflows: manager.workflows, runtimeAssignments: manager.runtime_assignments, mainMerge: manager.main_merge, notifications: manager.notifications,
+    manager: manager === undefined ? undefined : { permission: manager.permission, providerPermissions: manager.provider_permissions, patrolInterval: manager.patrol_interval, refreshIntervalMs: manager.refresh_interval_ms, autoRun: manager.auto_run, preserveGoalWorktree: manager.preserve_goal_worktree, workflows: manager.workflows, runtimeAssignments: manager.runtime_assignments, mainMerge: manager.main_merge, finalReview: manager.final_review, notifications: manager.notifications,
       goalPrPushAuth: manager.goal_pr_push_auth,
       slack: manager.slack === undefined ? undefined : { channelId: manager.slack.channel_id } },
     taktProviders: normalizedTaktProviders,
@@ -341,10 +343,12 @@ export function saveProjectConfig(projectDir: string, config: ProjectConfig): vo
     if (config.pipeline.prBodyTemplate !== undefined) pr.pr_body_template = config.pipeline.prBodyTemplate;
     if (Object.keys(pr).length > 0) savePayload.pipeline = pr;
   }
+  delete savePayload.prSummary;
+  if (config.prSummary !== undefined) savePayload.pr_summary = config.prSummary;
   delete savePayload.caccia;
   delete savePayload.manager;
   if (config.manager !== undefined) {
-    savePayload.manager = { permission: config.manager.permission, provider_permissions: config.manager.providerPermissions, patrol_interval: config.manager.patrolInterval, refresh_interval_ms: config.manager.refreshIntervalMs, auto_run: config.manager.autoRun, preserve_goal_worktree: config.manager.preserveGoalWorktree, workflows: config.manager.workflows, runtime_assignments: config.manager.runtimeAssignments, main_merge: config.manager.mainMerge, notifications: config.manager.notifications,
+    savePayload.manager = { permission: config.manager.permission, provider_permissions: config.manager.providerPermissions, patrol_interval: config.manager.patrolInterval, refresh_interval_ms: config.manager.refreshIntervalMs, auto_run: config.manager.autoRun, preserve_goal_worktree: config.manager.preserveGoalWorktree, workflows: config.manager.workflows, runtime_assignments: config.manager.runtimeAssignments, main_merge: config.manager.mainMerge, final_review: config.manager.finalReview, notifications: config.manager.notifications,
       goal_pr_push_auth: config.manager.goalPrPushAuth,
       slack: config.manager.slack === undefined ? undefined : { channel_id: config.manager.slack.channelId } };
   }

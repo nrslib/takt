@@ -194,7 +194,8 @@ MockProvider.prototype.setup = function(config) {
     }
     const result = await agent.call(prompt, options);
     record({ event: 'provider_complete', agent: config.name });
-    return result;
+    return config.name === 'manager' && Array.isArray(options.outputSchema?.required) && options.outputSchema.required.includes('proposalAction')
+      ? { ...result, structuredOutput: { ...result.structuredOutput, proposalAction: null } } : result;
   } };
 };
 const observed = new WeakSet();

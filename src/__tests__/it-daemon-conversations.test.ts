@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync, existsSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expect, it, vi } from 'vitest';
@@ -25,8 +25,113 @@ import { ConversationImageStore } from '../infra/conversations/imageAttachments.
 import { createWorkspace } from '../infra/config/global/workspaceRegistry.js';
 import { removeManagerRepository } from '../features/manager/workspaceOperations.js';
 import { FileEventStore } from '../infra/daemon/eventStore.js';
+import { FileAsyncLock } from '../infra/daemon/lock.js';
+import { registerProject } from '../infra/config/global/projectRegistry.js';
+import { TaskStore } from '../infra/task/store.js';
+import { ConversationIpcClient } from '../features/manager/conversationIpcClient.js';
+import { createSessionImageAttachmentStore } from '../features/interactive/imageAttachments.js';
+import { TAKT_MANAGER_MCP_SERVER_NAME } from '../features/manager/managerMcp.js';
+import { readImageSaveDiagnostics, writeImageSaveProbe } from './helpers/image-save-diagnostics.js';
 
 const lifecycle = await import(pathToFileURL(join(process.cwd(), 'dist/features/daemon/lifecycle.js')).href) as typeof import('../features/daemon/lifecycle.js');
+
+it.each(['quiet', 'metadata', 'task-metadata', 'copy', 'read', 'retry', 'copy-error', 'log-error'] as const)(
+  'reports image task publication from the real Manager turn child (%s)', async (probe) => {
+    const fixture = managerDaemonFixture('en', []);
+    const assignment = { kind: 'repository' as const, repositoryDirectory: fixture.repository };
+    const id = conversationId(assignment);
+    const images = new ConversationImageStore(fixture.repository, id);
+    const client = new ConversationIpcClient(assignment, { provider: 'mock' }, {
+      reconnect: false, globalConfigDirectory: fixture.directory,
+      connectDaemon: (configDirectory) => lifecycle.ensureDaemon({ retainConnection: true, configDirectory }),
+    });
+    const temporary = createSessionImageAttachmentStore(fixture.repository);
+    let unlock: (() => Promise<void>) | undefined;
+    try {
+      await registerProject({ globalConfigDirectory: fixture.directory, projectDirectory: fixture.repository, command: 'manager', managerUsed: true });
+      const goal = await new GoalStore(fixture.repository).create(goalRecord());
+      execFileSync('git', ['update-ref', `refs/heads/${goal.branch}`, 'HEAD'], { cwd: fixture.repository, stdio: 'pipe' });
+      mkdirSync(join(fixture.repository, '.takt', 'workflows'), { recursive: true });
+      writeFileSync(join(fixture.repository, '.takt', 'config.yaml'),
+        'provider: mock\nmanager:\n  auto_run: false\n  workflows: [inspect-image]\nbranch_name_strategy: romaji\n');
+      writeFileSync(join(fixture.repository, '.takt', 'workflows', 'inspect-image.yaml'),
+        'name: inspect-image\ninitial_step: inspect\nsteps:\n  - name: inspect\n    persona: coder\n    instruction: "{task}"\n    rules:\n      - condition: "when(true)"\n        next: COMPLETE\n');
+      const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('private test image')]);
+      const expectedImage = images.path('image-1.png');
+      const preload = writeImageSaveProbe(fixture.directory, 'daemon-turn', probe, expectedImage);
+      appendFileSync(join(fixture.directory, 'observe.mjs'), `\nimport ${JSON.stringify(preload)};\n`);
+      writeFileSync(join(fixture.directory, 'scenario.json'), JSON.stringify([{
+        persona: 'manager', content: '', structured_output: { message: 'Registered image task', summary: null },
+        mcp_tool_calls: [{ server: TAKT_MANAGER_MCP_SERVER_NAME, tool: 'takt_enqueue_goal_task', arguments: {
+          cwd: fixture.repository, goalId: goal.id, purpose: 'Inspect screenshot', workflow: 'inspect-image',
+          task: `Inspect private task body \`${expectedImage}\``,
+        } }],
+      }]));
+      await fixture.startDaemon(true);
+      await client.connect();
+      const source = await temporary.saveImage(png, 'image/png');
+      const image = await client.prepareImage(source.tempPath);
+      expect(image.path).toBe(expectedImage);
+      const admission = await client.submit({ kind: 'message', text: `Inspect ${image.placeholder}`, imageAttachmentIds: [image.id] });
+      if (admission.kind !== 'accepted') throw new Error(`Image message was not accepted (${admission.kind})`);
+      if (probe === 'retry') unlock = await new FileAsyncLock().acquire(join(images.directory, '.lock'), {
+        signal: new AbortController().signal, timeoutMs: 5_000,
+      });
+      fixture.release();
+      if (unlock !== undefined) {
+        await vi.waitFor(() => expect(readImageSaveDiagnostics(fixture.directory)).toEqual([
+          expect.stringMatching(/attempt=1 outcome=retry lockWaitMs=30000 writeMs=0$/u),
+        ]), { timeout: 15_000 });
+        await unlock();
+        unlock = undefined;
+      }
+      const events = new FileEventStore(fixture.directory);
+      await vi.waitFor(async () => expect((await events.readTurns(id)).find(({ operationId }) =>
+        operationId === admission.operationId)?.outcome).toMatchObject({
+        kind: 'completed', result: { kind: probe === 'copy-error' ? 'error' : 'reply' },
+      }),
+      { timeout: 15_000 });
+      const tasks = new TaskStore(fixture.repository).read().tasks;
+      const references = (await images.read()).workflows ?? [];
+      if (probe === 'copy-error') {
+        expect(tasks).toEqual([]);
+        expect(references).toEqual([]);
+        const taskDirectory = join(fixture.repository, '.takt', 'tasks');
+        expect(existsSync(taskDirectory) ? readdirSync(taskDirectory) : []).toEqual([]);
+      } else {
+        expect(tasks).toHaveLength(1);
+        expect(references).toHaveLength(1);
+        expect(references[0]?.imageIds).toEqual([image.id]);
+        expect(readFileSync(join(fixture.repository, tasks[0]!.task_dir!, 'attachments', 'image-1.png'))).toEqual(png);
+        expect((await new GoalStore(fixture.repository).get(goal.id)).workLog).toHaveLength(1);
+      }
+      client.close();
+      expect((await fixture.runCli(['daemon', 'stop'])).code).toBe(0);
+      const messages = readImageSaveDiagnostics(fixture.directory);
+      if (probe === 'retry') {
+        expect(messages).toEqual([
+          expect.stringMatching(/attempt=1 outcome=retry lockWaitMs=30000 writeMs=0$/u),
+          expect.stringMatching(/attempt=2 outcome=saved lockWaitMs=0 writeMs=0$/u),
+        ]);
+      } else if (probe === 'quiet' || probe === 'read' || probe === 'log-error') {
+        expect(messages).toEqual([]);
+        if (probe === 'log-error') expect(existsSync(join(fixture.directory, 'image-save-log-failed'))).toBe(true);
+      } else {
+        const outcome = probe === 'copy-error' ? 'failed' : 'saved';
+        expect(messages).toEqual([expect.stringMatching(new RegExp(`attempt=1 outcome=${outcome} lockWaitMs=0 writeMs=6000$`, 'u'))]);
+      }
+      for (const message of messages) {
+        expect(message).not.toContain('private test image');
+        expect(message).not.toContain('private task body');
+        expect(message).not.toContain(fixture.repository);
+      }
+    } finally {
+      await unlock?.();
+      client.close();
+      await fixture.cleanup();
+      temporary.cleanup();
+    }
+  }, 60_000);
 
 it('reuses the same resident daemon for a conversation after idle startup and keeps it alive after TUI exit', async () => {
   const fixture = managerDaemonFixture('en', ['Resident conversation completed']);
@@ -533,7 +638,7 @@ it('releases a persisted same-revision reservation and accepts dismissal, messag
       { cwd: fixture.repository, encoding: 'utf8', stdio: 'pipe' }).trim()).toBe('');
 
     await tui.ready(null);
-    tui.key('\x1b');
+    tui.key('\r');
     const dismissed = [{ proposalId: originalPending.proposalId, revision: originalPending.revision,
       repositoryDirectory: fixture.repository, state: 'dismissed' }];
     await vi.waitFor(async () => expect((await conversations.read(saved.id))?.record)
@@ -708,6 +813,198 @@ it.each(['ja', 'en'] as const)('shows a short summary status without displaying 
   } finally { await fixture.cleanup(); }
 });
 
+it('saves two new Manager proposals from an indented TUI batch request with a comment', async () => {
+  const fixture = managerDaemonFixture('en');
+  const existing = conversationRecord(fixture.repository);
+  const comment = 'Create one proposal for each report action';
+  const summaries = ['Export each report', 'Search archived reports'].map((objective) => ({
+    ...fixture.summary, objective,
+  }));
+  fixture.setResponses([{ message: 'The two proposals are ready.', summary: summaries }]);
+  await new ConversationStateStore(fixture.directory).create(existing);
+  fixture.release();
+
+  try {
+    const tui = await fixture.start(fixture.repository, undefined);
+    await waitForManager(tui, existing.proposals[0]!.summary.objective);
+    await submitManagerText(tui, `    /make-goals ${comment}`);
+    const completedTurns = () => fixture.readObservations().filter(({ event, agent }) => event === 'provider_complete' && agent === 'manager');
+    await vi.waitFor(() => expect(completedTurns()).toHaveLength(1), { timeout: 30000 });
+    expect(completedTurns()).toEqual([
+      expect.objectContaining({ goalProposalRequest: { mode: 'batch', comment }, requestProposalBatch: true }),
+    ]);
+    for (const { objective } of summaries) await waitForManager(tui, objective);
+
+    await vi.waitFor(async () => {
+      const saved = await fixture.state();
+      expect(saved).toMatchObject({ id: existing.id, running: null, approvals: [], turn: null });
+      expect(saved?.proposals).toEqual([
+        ...existing.proposals,
+        ...summaries.map((summary) => expect.objectContaining({ repositoryDirectory: fixture.repository, summary })),
+      ]);
+      expect(new Set(saved?.proposals.map(({ proposalId }) => proposalId)).size).toBe(3);
+    }, { timeout: 30000 });
+    expect(await new GoalStore(fixture.repository).list()).toEqual({ goals: [], errors: [] });
+    await tui.exit();
+  } finally { await fixture.cleanup(); }
+});
+
+async function pendingProposalDialog(tui: ManagerTuiProcess): Promise<string> {
+  const frame = stripVTControlCharacters(await tui.frame());
+  const end = frame.indexOf(getLabel('manager.summary.confirmation', 'en'));
+  return end === -1 ? '' : frame.slice(frame.lastIndexOf('╭', end), end);
+}
+
+it.each([
+  { index: 1, decision: 'registered' }, { index: 0, decision: 'registered' },
+  { index: 1, decision: 'dismissed' }, { index: 0, decision: 'dismissed' },
+] as const)('redisplays proposal $index through the daemon and records it as $decision', async ({ index, decision }) => {
+  const fixture = managerDaemonFixture('en');
+  const existing = conversationRecord(fixture.repository);
+  const [first] = existing.proposals;
+  const second = { ...first!, proposalId: randomUUID(), revision: existing.revision + 1,
+    summary: { ...first!.summary, objective: 'Search archived reports' } };
+  const proposals = [first!, second];
+  const target = proposals[index]!;
+  const remaining = proposals[1 - index]!;
+  const message = 'The saved proposal is ready to review.';
+  fixture.setResponses([{ message, summary: null, proposalAction: { kind: 'redisplay' } }]);
+  await new ConversationStateStore(fixture.directory).create({ ...existing, revision: second.revision, proposals });
+
+  try {
+    const tui = await fixture.start(fixture.repository, undefined);
+    const dialog = () => pendingProposalDialog(tui);
+    await vi.waitFor(async () => expect(await dialog()).toContain(first!.summary.objective), { timeout: 30000 });
+    tui.key('\x1b');
+    await vi.waitFor(async () => expect(await dialog()).toBe(''), { timeout: 30000 });
+    tui.key('\x10');
+    await vi.waitFor(async () => expect(await dialog()).toContain(first!.summary.objective), { timeout: 30000 });
+    if (index === 1) {
+      tui.key('\x10');
+    }
+    await vi.waitFor(async () => expect(await dialog()).toContain(target.summary.objective), { timeout: 30000 });
+    for (let step = 0; step < 3; step++) tui.key('\x1b[A');
+    tui.key('\r');
+    await waitForManager(tui, `Proposal ${target.proposalId.slice(0, 8)} v${target.revision}`);
+    await submitManagerText(tui, '/make-goal Show the saved proposal');
+    await vi.waitFor(() => expect(fixture.readObservations()).toContainEqual(expect.objectContaining({
+      event: 'provider_start', agent: 'manager', summaryRequest: true,
+    })), { timeout: 30000 });
+    tui.key('\x10');
+    await vi.waitFor(async () => expect(await dialog()).toContain(remaining.summary.objective), { timeout: 30000 });
+    fixture.release();
+
+    await waitForManager(tui, message);
+    await vi.waitFor(async () => {
+      const opened = await dialog();
+      expect(opened).toContain(target.summary.objective);
+      expect(opened).not.toContain(remaining.summary.objective);
+    }, { timeout: 30000 });
+    const events = new FileEventStore(fixture.directory);
+    await vi.waitFor(async () => expect(await events.readTurns(existing.id)).toContainEqual(expect.objectContaining({
+      outcome: expect.objectContaining({ kind: 'completed', result: { kind: 'reply', message },
+        proposalEvent: expect.objectContaining({ proposals, reopenProposal: { proposalId: target.proposalId, revision: target.revision } }) }),
+    })), { timeout: 30000 });
+    expect(await fixture.state()).toMatchObject({ proposals, approvals: [] });
+    const goals = new GoalStore(fixture.repository);
+    expect(await goals.list()).toEqual({ goals: [], errors: [] });
+
+    await tui.ready(null);
+    if (decision === 'registered') {
+      tui.key('\x1b[A');
+      tui.key('\r');
+      await waitForManager(tui, getLabel('manager.summary.issueQuestion', 'en'));
+    }
+    tui.key('\r');
+    await vi.waitFor(async () => expect(await fixture.state()).toMatchObject({ running: null, proposals: [remaining],
+      approvals: [{ state: decision, proposalId: target.proposalId, revision: target.revision }] }), { timeout: 30000 });
+    expect((await goals.list()).goals.map(({ objective }) => objective)).toEqual(decision === 'registered' ? [target.summary.objective] : []);
+    await tui.exit();
+  } finally { await fixture.cleanup(); }
+});
+
+it.each(['same proposal', 'unselected', 'different proposal'] as const)(
+  'applies the current workspace selection to /verify after redisplay (%s)', async (selection) => {
+    const fixture = managerDaemonFixture('en');
+    const otherRepository = fixture.createRepository(join(fixture.directory, 'other-repository'));
+    mkdirSync(join(otherRepository, '.takt'));
+    writeFileSync(join(otherRepository, '.takt', 'config.yaml'), 'assistant:\n  formal_spec: true\n');
+    const workspace = await createWorkspace({ globalConfigDirectory: fixture.directory, name: 'Verification workspace',
+      repositoryDirectories: [fixture.repository, otherRepository] });
+    const assignment = { kind: 'workspace' as const, workspaceId: workspace.id };
+    const id = conversationId(assignment);
+    const existing = conversationRecord(fixture.repository);
+    const first = { ...existing.proposals[0]!, revision: 3 };
+    const second = { ...first, proposalId: randomUUID(), revision: 4, repositoryDirectory: otherRepository,
+      summary: { ...first.summary, objective: 'Search archived reports' } };
+    const reference = { proposalId: second.proposalId, revision: second.revision };
+    const message = 'The saved proposal is ready to verify.';
+    // A parse error retains the verifier's files and avoids requiring a model checker.
+    const specification = 'module verification { val incomplete = }';
+    const verificationRuns = join(otherRepository, '.takt', 'runs');
+    fixture.setResponses([
+      { message, summary: null, proposalAction: { kind: 'redisplay' } },
+      { message: 'Verification generation completed.', summary: null, content: `\`\`\`quint\n${specification}\n\`\`\`` },
+      { message: 'Verification reached the parser.', summary: null },
+    ]);
+    await new ConversationStateStore(fixture.directory).create({ ...existing, id, assignment, proposals: [first, second], bindings: [] });
+    const timeout = { timeout: 30000 };
+
+    try {
+      const tui = await fixture.start(fixture.repository, undefined);
+      const observer = selection === 'unselected' ? await fixture.start(fixture.repository, undefined) : undefined;
+      await observer?.ready(null);
+      await vi.waitFor(async () => expect(await pendingProposalDialog(tui)).toContain(first.summary.objective), timeout);
+      tui.key('\x1b');
+      await vi.waitFor(async () => expect(await pendingProposalDialog(tui)).toBe(''), timeout);
+      tui.key('\x10');
+      await vi.waitFor(async () => expect(await pendingProposalDialog(tui)).toContain(first.summary.objective), timeout);
+      tui.key('\x10');
+      await vi.waitFor(async () => expect(await pendingProposalDialog(tui)).toContain(second.summary.objective), timeout);
+      for (let step = 0; step < 3; step++) tui.key('\x1b[A');
+      tui.key('\r');
+      await waitForManager(tui, `Proposal ${second.proposalId.slice(0, 8)} v${second.revision}`);
+      await submitManagerText(tui, '/make-goal Show the saved proposal');
+      await vi.waitFor(() => expect(fixture.readObservations()).toContainEqual(expect.objectContaining({
+        event: 'provider_start', agent: 'manager', summaryRequest: true,
+      })), timeout);
+      if (selection === 'different proposal') {
+        tui.key('\x10');
+        await vi.waitFor(async () => expect(await pendingProposalDialog(tui)).toContain(first.summary.objective), timeout);
+      }
+      fixture.release();
+
+      const verificationTui = observer ?? tui;
+      await waitForManager(verificationTui, message);
+      await vi.waitFor(async () => expect(await pendingProposalDialog(verificationTui)).toContain(second.summary.objective), timeout);
+      await submitManagerText(verificationTui, '/verify');
+      const events = new FileEventStore(fixture.directory);
+      const readVerification = async () => (await events.readTurns(id)).find((turn) => turn.message === '/verify')?.outcome;
+      await vi.waitFor(async () => expect(await readVerification()).toMatchObject({ kind: 'completed', result: { kind: 'reply' } }), timeout);
+      const observations = fixture.readObservations();
+      const submitted = observations.filter(({ event, pid, command, method }) =>
+        event === 'request' && pid === verificationTui.child.pid && method === 'submit' && command === 'message').at(-1);
+      const providerStarts = observations.filter(({ event }) => event === 'provider_start');
+      expect(submitted).toBeDefined();
+      if (selection === 'same proposal') {
+        expect(submitted?.proposalReference).toEqual(reference);
+        const runs = readdirSync(verificationRuns).filter((name) => name.startsWith('verify-'));
+        expect(runs).toHaveLength(1);
+        expect(readFileSync(join(verificationRuns, runs[0]!, 'specs', 'spec.qnt'), 'utf8').trim()).toBe(specification);
+      } else {
+        expect(submitted?.proposalReference).toBeUndefined();
+        expect(providerStarts).toHaveLength(1);
+        expect(existsSync(verificationRuns)).toBe(false);
+        expect(await readVerification()).toMatchObject({ result: {
+          message: getLabel('manager.verifyProposalSelectionRequired', 'en'),
+        } });
+        await waitForManager(verificationTui, 'Open the Manager for this workspace');
+      }
+      await observer?.exit();
+      await tui.exit();
+    } finally { await fixture.cleanup(); }
+  });
+
 it('accepts a busy TUI message and executes it after the active turn completes', async () => {
   const fixture = managerDaemonFixture('en');
   try {
@@ -793,7 +1090,8 @@ it.each(['ja', 'en'] as const)('updates the restored proposal on the same mounte
   const saved = conversationRecord(fixture.repository);
   const normalize = (text: string): string => text.replace(/\s+/gu, '').toLowerCase();
   const summaryValues = (summary: typeof fixture.summary): string[] => [
-    summary.objective, ...summary.outOfScope, ...summary.acceptanceCriteria, ...summary.constraints,
+    summary.objective, ...summary.outOfScope, ...summary.acceptanceCriteria,
+    ...(summary.compatibility === undefined ? [] : [summary.compatibility]), ...summary.constraints,
   ];
   const previousValues = summaryValues((saved.proposals[0] ?? null)!.summary);
   const nextValues = summaryValues(fixture.summary);
@@ -910,27 +1208,16 @@ it('reauthenticates and restores the proposal on the same mounted screen after a
     await tui.continueSummary((saved.proposals[0] ?? null)!.revision, 'Continue from the same screen');
     await waitForManager(tui, 'Continue from the same screen');
     const dismissals = () => fixture.readObservations().filter(({ command, pid }) => command === 'dismiss_summary' && pid === tui.child.pid);
-    await vi.waitFor(() => {
-      const observations = dismissals();
-      expect(observations.filter(({ event }) => event === 'submit'), JSON.stringify(observations))
-        .toEqual([expect.objectContaining({ revision: (saved.proposals[0] ?? null)!.revision,
-          connection: 'connected', readStatus: 'complete', running: false })]);
-    }, { timeout: 30000 });
-    await vi.waitFor(() => {
-      const observations = dismissals();
-      expect(observations.filter(({ event }) => event === 'request'), JSON.stringify(observations))
-        .toEqual([expect.objectContaining({ method: 'submit', revision: (saved.proposals[0] ?? null)!.revision })]);
-      expect(observations.filter(({ event }) => event === 'submit_result'), JSON.stringify(fixture.readObservations()))
-        .toEqual([expect.objectContaining({ kind: 'accepted', revision: (saved.proposals[0] ?? null)!.revision })]);
-      expect(observations.filter(({ event }) => event === 'submit_error')).toEqual([]);
-    }, { timeout: 30000 });
     await vi.waitFor(async () => {
-      expect((await fixture.state())).toMatchObject({ proposals: [], running: null });
+      expect((await fixture.state())).toMatchObject({ proposals: saved.proposals, running: null });
       expect(await tui.frame()).not.toContain('Working');
     }, { timeout: 30000 });
+    expect(dismissals()).toEqual([]);
     expect(fixture.readObservations().filter(({ event, command, pid }) => event === 'request' && command === 'message' && pid === tui.child.pid)).toEqual([]);
     tui.key('\r');
     await waitForManager(tui, 'The daemon completed this request.');
+    await vi.waitFor(async () => expect(await fixture.state()).toMatchObject({ proposals: saved.proposals, running: null }), { timeout: 30000 });
+    expect(dismissals()).toEqual([]);
     expect(fixture.readObservations().filter(({ event, command, pid }) => event === 'request' && command === 'message' && pid === tui.child.pid)).toHaveLength(1);
     await tui.exit(); await second.exit();
   } finally { await fixture.cleanup(); }

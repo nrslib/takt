@@ -20,16 +20,17 @@ function toHeadlessOptions(options: ProviderCallOptions): ClaudeHeadlessCallOpti
     : claudeOptions?.skills?.enabled;
   return {
     cwd: options.cwd,
-    callerManagedSession: options.callerManagedSession,
+    callerManagedSession: options.sessionRetryPolicy === 'single_attempt' ? true : options.callerManagedSession,
     abortSignal: options.abortSignal,
     sessionId: options.sessionId,
+    sessionDispatchGuard: options.sessionDispatchGuard,
     internalAgentIsolation: options.internalAgentIsolation,
     ...(options.allowReadonlyFileRead ? { allowReadonlyFileRead: true } : {}),
     ...(options.readonlyFileReadPaths === undefined
       ? {}
       : { readonlyFileReadPaths: options.readonlyFileReadPaths }),
     model: options.model,
-    anthropicApiKey: options.anthropicApiKey ?? resolveAnthropicApiKey(),
+    anthropicApiKey: options.anthropicApiKey ?? resolveAnthropicApiKey(options.projectCwd ?? options.cwd),
     baseUrl: claudeOptions?.baseUrl,
     effort: options.effort ?? claudeOptions?.effort,
     skillsEnabled,
@@ -50,6 +51,7 @@ function toHeadlessOptions(options: ProviderCallOptions): ClaudeHeadlessCallOpti
 }
 
 export class ClaudeHeadlessProvider implements Provider {
+  readonly validatesSessionAtDispatch = true;
   readonly nativeStructuredOutputToolName = PROVIDER_NATIVE_STRUCTURED_OUTPUT_TOOL_NAME;
   readonly supportsStructuredOutput = true;
   readonly supportsIsolatedStructuredExecution = true;

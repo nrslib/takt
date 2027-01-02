@@ -413,31 +413,10 @@ describe('workflow execution canonical entrypoints', () => {
     },
   );
 
-  it('should expose step-based transition APIs', async () => {
-    // When
-    const workflowModule = await vi.importActual<typeof import('../core/workflow/index.js')>(
-      '../core/workflow/index.js',
-    );
-
-    // Then
-    expect(typeof workflowModule.WorkflowEngine).toBe('function');
-    expect(typeof workflowModule.determineNextStepByRules).toBe('function');
-    expect('WorkflowEngine' in workflowModule).toBe(true);
-    expect('determineNextStepByRules' in workflowModule).toBe(true);
-  });
-
-  it('should expose executeWorkflow from the workflow execution module', async () => {
-    const executionModule = await import('../features/tasks/execute/workflowExecution.js');
-
-    expect(typeof executionModule.executeWorkflow).toBe('function');
-    expect('executeWorkflow' in executionModule).toBe(true);
-  });
-
   it('should expose executeWorkflow from the task feature index only', async () => {
     const tasksModule = await import('../features/tasks/index.js');
 
     expect(typeof tasksModule.executeWorkflow).toBe('function');
-    expect('executeWorkflow' in tasksModule).toBe(true);
   });
 
   it('should construct WorkflowEngine through executeWorkflow', async () => {

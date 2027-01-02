@@ -14,9 +14,12 @@ import { routeAssignment, type DaemonRouting } from '../daemon/routing.js';
 import { resolveManagerRepositories } from './managerRepositories.js';
 import { MAX_WATCH_ENTRIES } from '../daemon/watchers/files.js';
 import { saveManagerGithubAccount } from '../../infra/config/global/managerGithubAccounts.js';
+import type { MeasureSaveWrite } from '../../infra/daemon/lock.js';
+import type { DaemonSaveLockTiming } from '../../core/daemon/io.js';
 
 export async function addDirectorManager(conversations: Pick<DaemonConversations, 'routing' | 'ensure'>,
-  lockedDirectories: readonly string[], signal: AbortSignal, githubAccount?: string): Promise<{ managerId: string }> {
+  lockedDirectories: readonly string[], signal: AbortSignal,
+  assignmentLockTiming: DaemonSaveLockTiming, githubAccount?: string): Promise<{ managerId: string }> {
   const directories = await resolveManagerRepositories(lockedDirectories, signal);
   if (directories.some((directory, index) => directory !== lockedDirectories[index])) {
     throw new Error('Repository path changed after assignment locking');
@@ -42,7 +45,7 @@ export async function addDirectorManager(conversations: Pick<DaemonConversations
         throw new Error(`Repository already has a standalone manager (${managerId}): ${route.repositoryDirectory}`);
       }
     }
-    const workspace = await getOrCreateWorkspaceForRepositories(configDirectory, directories, signal);
+    const workspace = await getOrCreateWorkspaceForRepositories(configDirectory, directories, signal, assignmentLockTiming);
     assignment = { kind: 'workspace', workspaceId: workspace.id };
   }
   const managerId = conversationId(assignment);
@@ -57,7 +60,7 @@ export async function addDirectorManager(conversations: Pick<DaemonConversations
 
 export async function fireDirectorManager(routing: DaemonRouting, managerId: string, signal: AbortSignal): Promise<{ managerId: string }> {
   signal.throwIfAborted();
-  return withManagerLifecycleLock(routing.directory, managerId, signal, async () => {
+  return withManagerLifecycleLock(routing.directory, managerId, signal, async (measureWrite) => {
     const states = new DirectorManagerStateStore(routing.directory);
     const assignment = (await routing.assignments()).find((manager) => conversationId(manager) === managerId);
     if (assignment === undefined || assignment.kind === 'daemon' || await states.isFired(managerId)) {
@@ -76,17 +79,18 @@ export async function fireDirectorManager(routing: DaemonRouting, managerId: str
       }
       repositories.push({ directory, canonical });
     }
-    const fire = async () => {
+    const fire = async (measureStateWrite: MeasureSaveWrite) => {
       for (const { directory, canonical } of repositories) {
         for await (const goal of readDirectorManagerGoals(canonical, signal)) {
           if (!isGoalFinished(goal)) throw new Error(`Cannot fire manager: unfinished goal ${goal.id} in ${directory}`);
         }
       }
-      await states.setFired(managerId, true, signal);
+      await states.setFired(managerId, true, signal, measureStateWrite);
       return { managerId };
     };
-    return assignment.kind === 'repository' ? fire()
+    return assignment.kind === 'repository' ? fire(measureWrite)
       : withManagerLifecycleLocks(routing.directory, repositories.map(({ canonical }) =>
-        conversationId({ kind: 'repository', repositoryDirectory: canonical })), signal, fire);
-  });
+        conversationId({ kind: 'repository', repositoryDirectory: canonical })), signal, (measureRepositoryWrite) =>
+        fire((write) => measureWrite(() => measureRepositoryWrite(write))), { daemonSave: true });
+  }, { daemonSave: true });
 }

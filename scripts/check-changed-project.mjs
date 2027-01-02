@@ -26,6 +26,7 @@ const commonInputs = [
   'scripts/npm-invocation.mjs',
 ];
 const markdownView = 'web-ui/public/markdown-view.js';
+const speechInput = 'web-ui/public/speech-input.js';
 const buildInputs = [
   'tsconfig.opencode-probe.json',
   'scripts/bundle-director.mjs',
@@ -34,8 +35,7 @@ const buildInputs = [
   ':(glob)tools/opencode-probe/**/*.d.mts',
   ':(glob)vendor/faceted-prompting/dist/**/*.d.ts',
   'vendor/faceted-prompting/package.json',
-  ':(glob)src/shared/prompts/*/*.md',
-  ':(glob)src/shared/prompts/*/parts/*.md',
+  ':(glob)src/shared/prompts/**/*.md',
   ':(glob)src/shared/i18n/labels_*.yaml',
   ':(glob)src/core/runtime/presets/*.sh',
   ':(glob)src/infra/deepseek-harness/*.mjs',
@@ -44,9 +44,12 @@ const buildInputs = [
   'web-ui/public/task-action-ui.js',
   markdownView,
   'web-ui/public/markdown-view.d.ts',
+  speechInput,
+  'web-ui/public/speech-input.d.ts',
 ];
 const lintInputs = [
   markdownView,
+  speechInput,
   ':(glob)eslint.config.*',
   'scripts/daemon-reachability.mjs',
   'scripts/daemon-lint-rules.mjs',

@@ -16,13 +16,15 @@ export async function addManagerRepository(assignment: ManagerAssignment, reposi
   if (assignment.kind === 'workspace') return addWorkspaceRepository(globalConfigDirectory, assignment.workspaceId, repository);
   const workspaceId = randomUUID();
   const signal = new AbortController().signal;
-  return withRepositoryAssignmentLocks(globalConfigDirectory, [assignment.repositoryDirectory, repository], signal, () =>
+  return withRepositoryAssignmentLocks(globalConfigDirectory, [assignment.repositoryDirectory, repository], signal, (measureAssignmentWrite) =>
     withManagerGithubAccountMove(globalConfigDirectory,
       conversationId({ kind: 'repository', repositoryDirectory: assignment.repositoryDirectory }),
       conversationId({ kind: 'workspace', workspaceId }), signal,
-      () => createWorkspaceWithAssignmentLocksHeld({ globalConfigDirectory, id: workspaceId,
-        name: generateWorkspaceName([assignment.repositoryDirectory, repository]), repositoryDirectories: [assignment.repositoryDirectory, repository], signal }),
-      async () => await readWorkspace(globalConfigDirectory, workspaceId) !== undefined));
+      (measureWrite) => createWorkspaceWithAssignmentLocksHeld({ globalConfigDirectory, id: workspaceId,
+        name: generateWorkspaceName([assignment.repositoryDirectory, repository]),
+        repositoryDirectories: [assignment.repositoryDirectory, repository], signal, measureWrite }),
+      async () => await readWorkspace(globalConfigDirectory, workspaceId) !== undefined,
+      measureAssignmentWrite), { daemonSave: true });
 }
 
 export async function removeManagerRepository(assignment: ManagerAssignment, repositoryDirectory: string, globalConfigDirectory: string): Promise<Workspace> {
@@ -30,7 +32,7 @@ export async function removeManagerRepository(assignment: ManagerAssignment, rep
   const repository = assignment.repositoryDirectories.includes(repositoryDirectory)
     ? repositoryDirectory : await resolveGitRepositoryDirectory(repositoryDirectory);
   if (!assignment.repositoryDirectories.includes(repository)) throw new Error(`Repository is not assigned to this manager: ${repository}`);
-  return withWorkspaceEpicLock(globalConfigDirectory, assignment.workspaceId, async () => {
+  return withWorkspaceEpicLock(globalConfigDirectory, assignment.workspaceId, async (measureWrite) => {
     const workspace = await readWorkspace(globalConfigDirectory, assignment.workspaceId);
     if (workspace === undefined || !workspace.repositoryDirectories.includes(repository)) throw new Error(`Repository is not assigned to this manager: ${repository}`);
     const { goals, errors } = await new GoalStore(repository).list();
@@ -38,7 +40,7 @@ export async function removeManagerRepository(assignment: ManagerAssignment, rep
     const unfinished = goals.filter((goal) => !isGoalFinished(goal));
     if (unfinished.length > 0) throw new Error(`Repository has unfinished goals: ${unfinished.map((goal) => goal.id).join(', ')}`);
     await assertRepositoryHasNoActiveEpics({ globalConfigDirectory, workspaceId: assignment.workspaceId }, repository);
-    return removeWorkspaceRepository(globalConfigDirectory, assignment.workspaceId, repository);
+    return removeWorkspaceRepository(globalConfigDirectory, assignment.workspaceId, repository, measureWrite);
   });
 }
 

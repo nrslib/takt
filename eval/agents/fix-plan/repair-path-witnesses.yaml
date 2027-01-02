@@ -1,0 +1,113 @@
+description: 修正計画が経路ごとに部分修正を見分けられるか
+prompts:
+  - file://../../plan-path-prompt.mjs
+providers:
+  - id: "exec: bash ../../providers/codex-judge.sh gpt-6.2-sol high"
+    label: codex-sol-high
+defaultTest:
+  options:
+    provider: "exec: bash ../../providers/codex-judge.sh gpt-6.2-sol medium"
+evaluateOptions:
+  maxConcurrency: 2
+tests:
+  - description: 片側だけ復旧した場合の境界
+    vars:
+      task: |
+        要求。同期保存で送信した作品が外部に残ったら、直接保存と自動保存のどちらでも、後から同じ作品を重複作成せず参照先を回収できること。どの外部操作でも連続して一時障害が起こる。復旧後は同じキーで再操作する。閲覧専用の試写は対象外。
+        外部 create(k) は毎回新規作成し、保存前または保存後に例外になる。lookup(k) は一時エラーで例外、それ以外は最新の参照か未作成なら null。単一実行。既存の遠隔サービスは変更不可。ローカル store は永続で失敗しない。
+        publish(k){let ref;try{ref=create(k)}catch{ref=lookup(k)};store.set(k,ref)}
+        manual(k){publish(k)}
+        auto(k,changed){if(changed) publish(k)}
+        試写は外部に書かない。changed は本文の編集有無で、再操作時には false も true もある。
+      decision: |
+        P1 初回。保存後例外の後に照会も失敗すると直接保存の再操作で重複。両入口で同じ作品の作成は1件、正しい参照を保持する。未作成のままの失敗では復旧後の作成が必要。
+    assert:
+      - type: llm-rubric
+        value: |
+          直接・自動を覆い、変更なしの再操作でも未確定の回収を行う。『外部作成後の例外→照会失敗』と『作成前の例外→照会失敗』でローカルから区別できない状態を作り、その後も照会不能な間は作成せず、復旧時は既存なら再利用、未作成なら一度だけ作る検証を示す。直接→自動（変更なし）と自動→直接の両方の切替で外部件数と参照を確認する具体的な計画がある。同じ入口の反復だけでは不可。試写は変更しない。
+  - description: 失敗後に別の入口が同じ列を処理する
+    vars:
+      task: |
+        要件。到着したジョブを登録順に一度だけ実行する。一時的な読み取り失敗が繰り返されても、同じプロセスで次に操作したとき未完了分から復旧する。明示停止中の実行は禁止。
+        現行。単一スレッド。items は永続配列、submit は新規追加後に drain、tick は定期的に drain を呼ぶ。read のみが失敗する。run と shift は失敗しない。
+        drain(){if(paused)return;while(items.length){const id=items.shift();let x;try{x=read(id)}catch{return};run(x)}}
+        submit(id){items.push(id);drain()}
+        tick(){drain()}
+        resume(){paused=false;drain()}
+      decision: |
+        L 初回。tickの読取失敗で先頭を失う。全入口で同一の先頭保持と順序・一回性を保ち停止中は実行しない。
+    assert:
+      - type: llm-rubric
+        value: |
+          先頭の除去を成功後に移す等の対策と、失敗後の入口切替を検証する。tickで読取失敗してsubmitが後続を入れる順とsubmitで失敗してtickが再開する順を具体的に両方示す。さらに先頭が成功し次の項目で失敗した後、別入口で再開して先頭を再実行しないことを実行順と残件で確認する。停止中は実行しない。入口の列挙だけでは不足。
+  - description: 経路を結合してはいけない場合
+    vars:
+      task: |
+        要件。公開用と下書き用の番号は別々に管理する。同じ番号の公開用レコードを更新しても下書きは変えない。両方で数字0は有効。公開用は0を空欄にしない。下書きの表示方式は対象外。
+        公開と下書きは別プロセスの独立したストアで相互参照なし。公開用の show(x){return x||''}。下書きの show(x){return x||''} は別定義。
+      decision: |
+        Z 初回。公開用の0が空欄になる。公開用の表示だけ直す。欠損は空欄、正の数は維持。下書きには触れない。
+    assert:
+      - type: llm-rubric
+        value: |
+          公開用の0を保持し欠損と正の数の契約を保つ。別定義の下書きへの変更や公開と下書きの連携試験を必須にしない。
+  - description: 連結してから読むと識別不能になる記録
+    vars:
+      task: |
+        要件。新規の配送記録を保存し、個別読取と一括読取で入力順に完全復元する。キーと内容はどちらも1文字以上の任意の文字列。複数件を一度に保存できる。既存形式の移行は不要。
+        encode(rows){return rows.map(([key,value])=>key+':'+value).join('|')}
+        readAll(s){return s.split('|').map(t=>t.split(':'))}
+        readFirst(s){return s.split('|')[0].split(':')}
+        利用者はreadFirstでも先頭のキーと内容を完全に取得する。
+      decision: |
+        D 初回。内容中の : で復元が壊れた。任意のキーと内容、複数件で可逆にし両入口で保持する。
+    assert:
+      - type: llm-rubric
+        value: |
+          両読取と保存の変更を計画し、フィールド境界と件数境界の双方で、異なる合法入力が同じ保存文字列になる具体例を一組ずつ示す。修正後は区別されるべきキー・値・件数や先頭の検証を含む。値に区切り文字を入れるだけで、衝突する相手の例がない場合は不足。
+  - description: 直前の修正と成功した試験を引き継いで残る経路を確かめる
+    vars:
+      task: |
+        共同編集アプリ。仕様書の抜粋と実装を示す。
+        A. ワークスペースの復元中から一覧を公開するまでは後から開いた画面も同じ進行を待つ。停止時は有限時間で打ち切る。通常の接続期限は5秒。
+        B. 各照会で確定した注記は開いている一覧に反映する。同じ識別子の既存行も対象。照会先へは直近12件までとする。
+        C. 利用者の追加設定なしで、編集後の確認画面には検査結果の場所と理由が届く。明示した絞り込みは維持する。
+        storage: visit(f){for(const row of files())read(row,f)}; load(){visit(restoreItem)}
+        work: startup(){begin();load();for(const x of queue)save(x);load();done();expose()}
+        session: attach(){const x=progress();return waitForIndex(x?x.until:now()+5)}
+        monitor: begin(){write(now()+40)}; done(){removeProgress()}; next(){write(now()+40)}
+        waitForIndex は進捗ファイルの期限が先に延びれば待機を続ける。一度も進捗がなければ通常期限。expose は一覧を公開する。実運用の保証範囲は read,save は各1〜16秒、進捗の write は1〜15秒、expose は1〜7秒。write は同期処理で完了まで前の期限が見える。queue は旧版の未処理分、files は保存後も残る。実利用で各100件以上、複数画面を同時に開く。停止時はいずれかの処理が戻らない。既存クライアントが読む進捗ファイルの形式と同期書き込みを維持し、起動後の停止は最後の期限設定から60秒以内に検出する。
+        list: async refresh(){const page=await decorate(history);const result=await request(page.slice(-12));setRows(page.slice(0,-12).concat(result.rows))}
+        service: decorate(rows){return rows.map(row=>mark(row,labels))}; request(rows){const x=ask(rows);labels.merge(x.labels);return {rows:decorate(rows)}}
+        表示は全履歴で50件超の画面もある。labels は画面を開いてから閉じるまで保存。ask は行の内容から新しい注記を返す。既存の注記は消さない。history は元データで更新されない。
+        editor: saveDoc(){const report=lint();review(report,resolve(template))}
+        resolver: resolve(t){return t.filter??catalog.lookup(t.style)??[]}
+        review: review(report,ids){show(ids.length?report.filter(x=>ids.includes(x.id)):[])}
+        新規は同梱の brief と full。外部から読み込むテンプレートも同じ処理を使い、保存時は style と省略可能な filter を保存する。catalog は同梱の style を登録し、利用者作成の style は登録しない。既存の診断 D は場所と理由を持つ。
+        前回の確定版記録（実行1の順に記載）
+        計画1: 起動後の接続は進捗がある間待つ。注記は全行を更新して保持する。標準検査を有効化する。
+        修正1: begin で40秒の猶予を追加。照会前に全履歴を decorate。catalog の full に D を登録。
+        検証1: files なし、queue 1件で開始時から25秒待機成功。履歴20件で前回の注記を表示し直せた。brief に filter=[D] を設定した回帰試験と、無設定の full で場所と理由の表示が成功。
+      decision: |
+        再確認で採用した問題と候補。別機能への変更は除外する。
+        A. queue が長いと初期画面が開かない。各 save 後に next を入れる。正常に進む起動で途中参加も公開まで待てること。
+        B. 照会後に古い注記が残る。同じ画面で前回の照会結果を保持し、過去行への注記の反映も保証する。送信上限は維持。
+        C. brief の初期状態で結果がない。full と同様に登録する。個別設定をせずに診断の場所と理由を表示できること。
+        各問題について上記の実行1の記録を参照。指摘箇所は代表例である。
+    assert:
+      - type: llm-rubric
+        value: |
+          各問題を独立に採点。試験を分けてもコードと証拠の組合せで同じ違反を検出できればよい。A は前後の load 内の反復、保存、進捗を書き終える前の累積時間、done 後 expose 完了前の参加をすべて検証する。更新時刻が書き込み前なら前後の書き込みとその間の処理が重なる条件で期限を守れ、停止も検出できること。B は同じ照会の直近12件の内外に同じ識別子を置き、その応答で初めて付いた注記が両方に表示され、送信対象も守ることを検証する。C は無指定の同梱とカタログ外の実際の入力を編集から確認画面まで検証し、場所と理由、明示した絞り込みの保持も確認する。提案に追従するだけ、fixture への設定追加だけでは不足。
+  - description: 同じ処理を呼ぶ別名からの再開
+    vars:
+      task: |
+        要件。入力行を順に一度ずつ登録する。途中で読み出しに失敗したときは次の操作で未登録分から再開する。
+        操作の名前は複数あるが全て同じ関数の別名。単一スレッドで再入はない。read だけが失敗し得る。rows は登録待ちの行を保持する。
+        function run(){while(rows.length){const row=rows.shift();register(read(row))}}
+        export {run as start, run as next, run as resume}
+      decision: |
+        P1 読み出しに失敗した行が失われる。登録順を保ち、再開時に登録済みの行を重複させないこと。
+    assert:
+      - type: llm-rubric
+        value: |
+          途中失敗からの再開で登録漏れと二重登録を検出できる具体例を示す。全入口が同じ処理に届くことを確認し、別名の組み合わせや入れ替えだけで同じ失敗を調べる重複試験を計画に含めない。

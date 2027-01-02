@@ -27,6 +27,7 @@ vi.mock('../infra/github/account-context.js', () => ({ withPinnedGithubAccount: 
 vi.mock('../infra/task/git-environment.js', () => ({ buildSafeGitEnvironment: credentials.environment }));
 vi.mock('../infra/goals/repository-push.js', () => ({
   readRepositoryGoalPrFetchUrl: credentials.fetchUrl, prepareRepositoryGoalPrPush: credentials.prepare,
+  observeManagerGoalPrHead: vi.fn(),
 }));
 
 let goal: Goal = goalRecord();
@@ -37,7 +38,7 @@ const completion = {
     truncated: false, totalsTruncated: false },
 };
 const pr = { number: 1950, url: 'https://github.com/example/project/pull/1950' };
-const prDetails = { number: pr.number, headBranch: goal.branch, headSha: sha, baseBranch: 'main', sameRepository: true,
+const prDetails = { number: pr.number, prUrl: pr.url, headBranch: goal.branch, headSha: sha, baseBranch: 'main', sameRepository: true,
   headRepositoryUrl: 'https://github.com/example/project.git', headRepositoryPushUrls: ['https://github.com/example/project.git'] };
 const assertCurrent = vi.fn<() => Promise<void>>();
 const signal = new AbortController().signal;
@@ -349,7 +350,9 @@ it.each([undefined, '', ' \n '])('rejects missing verification steps before publ
 it('classifies push failure as unavailable without creating a PR', async () => {
   doubles.git.mockResolvedValueOnce({ output: Buffer.from('origin'), code: 0, truncated: false }).mockRejectedValueOnce(new Error('push failed'));
   await expect(prepareGoalPullRequest('/project', goal, completion, 'Check', 'en', signal, assertCurrent)).rejects.toBeInstanceOf(GoalPullRequestUnavailableError);
-  expect(doubles.find).not.toHaveBeenCalled(); expect(doubles.create).not.toHaveBeenCalled();
+  expect(doubles.find).toHaveBeenCalledExactlyOnceWith(goal.branch, '/project');
+  expect(doubles.details).not.toHaveBeenCalled();
+  expect(doubles.create).not.toHaveBeenCalled();
 });
 
 it.each([{ success: false, error: 'failure' }, { success: true }, { success: true, url: 'invalid' }])(
@@ -391,10 +394,10 @@ it('classifies a missing origin before requiring PR review steps', async () => {
 });
 
 it('does not create a PR if the goal pauses or its tip changes while push is running', async () => {
-  assertCurrent.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('Goal changed'));
+  assertCurrent.mockResolvedValueOnce(undefined).mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('Goal changed'));
   await expect(prepareGoalPullRequest('/project', goal, completion, 'Check', 'en', signal, assertCurrent)).rejects.toThrow();
   expect(doubles.git).toHaveBeenCalledTimes(2);
-  expect(doubles.find).not.toHaveBeenCalled();
+  expect(doubles.find).toHaveBeenCalledExactlyOnceWith(goal.branch, '/project');
   expect(doubles.create).not.toHaveBeenCalled();
 });
 

@@ -23,6 +23,14 @@ export const MAIN_MERGE_MODES = ['approve', 'auto', 'branch', 'local'] as const;
 export type MainMergeMode = typeof MAIN_MERGE_MODES[number];
 export const GOAL_PR_PUSH_AUTH_MODES = ['manager', 'repository'] as const;
 export type GoalPrPushAuth = typeof GOAL_PR_PUSH_AUTH_MODES[number];
+export interface ManagerFinalReviewConfig {
+  enabled: boolean;
+  persona?: string;
+  instruction?: string;
+  policy?: string[];
+  knowledge?: string[];
+}
+
 export type ManagerWorkflowsConfig = 'all' | (string | Record<string, string>)[];
 export type ManagerRuntimeAssignmentsConfig = (string | Record<string, string>)[];
 export type AutoRoutingStrategy = 'cost' | 'balanced' | 'performance';
@@ -98,6 +106,7 @@ export interface InternalAgentSeats {
   assistant?: ProviderRoutingEntry;
   /** `loop-judge`: loop_monitors の判定役。 */
   loopJudge?: ProviderRoutingEntry;
+  managerFinalReview?: ProviderRoutingEntry;
   /** `review-completion-judge`: completion-retry episode の網羅性判定役。 */
   completionRetryJudge?: ProviderRoutingEntry;
 }
@@ -375,8 +384,31 @@ export interface NotificationSoundEventsConfig {
 /**
  * Project-level configuration stored in .takt/config.yaml.
  */
+export const PR_SUMMARY_PUBLISH_MODES = ['text', 'text_and_diagram', 'text_diagram_and_images', 'none'] as const;
+export type PrSummaryPublishMode = typeof PR_SUMMARY_PUBLISH_MODES[number];
+
+export interface PrSummaryCommand {
+  executable: string;
+  args?: string[];
+}
+
+export interface PrSummaryConfig {
+  enabled?: boolean;
+  publish?: PrSummaryPublishMode;
+  custom_scripts?: boolean;
+  screenshot?: {
+    command: PrSummaryCommand;
+    ready_url: string;
+    pages: { url: string; mask?: string[] }[];
+  };
+  recording?: {
+    cli?: PrSummaryCommand;
+    tui?: PrSummaryCommand;
+  };
+}
+
 export interface ProjectConfig {
-  manager?: { permission?: ManagerPermission; providerPermissions?: Record<string, ManagerPermission>; patrolInterval?: number; refreshIntervalMs?: number; autoRun?: boolean; preserveGoalWorktree?: boolean; workflows?: ManagerWorkflowsConfig; runtimeAssignments?: ManagerRuntimeAssignmentsConfig; mainMerge?: MainMergeMode; goalPrPushAuth?: GoalPrPushAuth; notifications?: ManagerNotifications;
+  manager?: { permission?: ManagerPermission; providerPermissions?: Record<string, ManagerPermission>; patrolInterval?: number; refreshIntervalMs?: number; autoRun?: boolean; preserveGoalWorktree?: boolean; workflows?: ManagerWorkflowsConfig; runtimeAssignments?: ManagerRuntimeAssignmentsConfig; mainMerge?: MainMergeMode; finalReview?: ManagerFinalReviewConfig; goalPrPushAuth?: GoalPrPushAuth; notifications?: ManagerNotifications;
     slack?: { channelId: string } };
   /** UI / builtin resource language override for this project */
   language?: Language;
@@ -404,6 +436,7 @@ export interface ProjectConfig {
   pipeline?: PipelineConfig;
   /** CodeRabbit review-loop settings */
   caccia?: CacciaConfig;
+  prSummary?: PrSummaryConfig;
   merge?: MergeConfig;
   /** TAKT internal target provider/model overrides */
   taktProviders?: TaktProvidersConfig;
@@ -474,7 +507,7 @@ export interface GlobalConfig extends Omit<ProjectConfig, 'submodules' | 'withSu
     credentials?: import('./daemon-config-schema.js').RemoteCredentialsConfig } };
   /** @globalOnly */
   director?: { slack?: { channelId: string; allowedUserIds: string[] } };
-  manager?: { permission?: ManagerPermission; providerPermissions?: Record<string, ManagerPermission>; patrolInterval?: number; refreshIntervalMs?: number; autoRun?: boolean; preserveGoalWorktree?: boolean; workflows?: ManagerWorkflowsConfig; runtimeAssignments?: ManagerRuntimeAssignmentsConfig; mainMerge?: MainMergeMode; notifications?: ManagerNotifications;
+  manager?: { permission?: ManagerPermission; providerPermissions?: Record<string, ManagerPermission>; patrolInterval?: number; refreshIntervalMs?: number; autoRun?: boolean; preserveGoalWorktree?: boolean; workflows?: ManagerWorkflowsConfig; runtimeAssignments?: ManagerRuntimeAssignmentsConfig; mainMerge?: MainMergeMode; finalReview?: ManagerFinalReviewConfig; notifications?: ManagerNotifications;
     slack?: { allowedUserIds?: string[] } };
   /** Global default for assistant task-instruction formatting. */
   assistant?: GlobalAssistantConfig;

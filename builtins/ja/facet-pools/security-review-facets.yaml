@@ -1,7 +1,3 @@
-knowledge:
-  security-web: ../facets/knowledge/security-web.md
-  security-api: ../facets/knowledge/security-api.md
-  security-local: ../facets/knowledge/security-local.md
 candidates:
   - id: web
     description: 低信頼のブラウザ・HTTP 入力、またはブラウザで解釈される値が、認証・認可、resource 選択、interpreter、origin、外部接続、永続化、実行可能な browser sink へ到達する変更で選ぶ。

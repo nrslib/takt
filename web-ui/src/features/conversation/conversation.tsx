@@ -1,4 +1,5 @@
 import { ComposerImage } from './composer-image.js';
+import { t } from '../../../public/i18n.js';
 import { GoalProposalDialog } from './goal-proposal-dialog.js';
 import { RELEASE_UNCONFIRMED_LABEL } from '../../shared/acceptance.js';
 import { Component, createRef, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react';
@@ -14,6 +15,8 @@ import { PendingOperations } from '../../shared/pending-operations.js';
 import { MarkdownView } from '../../shared/markdown-view.js';
 import { managerTargetLabel } from '../../shared/director-target.js';
 import { SavedGoalDetailsPanel } from '../goal-controls/saved-goal-details.js';
+import { useSpeechInput } from '../../shared/use-speech-input.js';
+import { SpeechInputButton } from '../../shared/speech-input-button.js';
 
 const EDITOR_MIN_HEIGHT = 52;
 const EDITOR_MAX_HEIGHT = 240;
@@ -61,6 +64,7 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
   const requestedInterrupts = useRef(new Map<string, RunningResponse>());
   const [interrupts, setInterrupts] = useState<ReadonlyMap<string, InterruptAttempt>>(() => new Map());
   const editor = useRef<HTMLTextAreaElement>(null);
+  const speech = useSpeechInput(JSON.stringify([target, scope]), visible && composer.canCompose, composer.onAppendDraft);
   const proposal = composer.proposal;
   const goalDetails = useRef<HTMLDetailsElement>(null);
   const goalSummary = useRef<HTMLElement>(null);
@@ -81,6 +85,11 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
   const interruptMessage = matchesInterrupt ? interrupt?.error : undefined;
   const interrupting = matchesInterrupt && interruptMessage === undefined;
   const heading = isDirector ? 'Director' : name === undefined ? 'Manager' : managerTargetLabel(name);
+  const model = page?.conversationModel;
+  const modelLabel = page === null || model === 'loading' ? t('conversation.loading')
+    : !conversationAvailable || model === null ? t('conversation.unavailable')
+      : model === undefined ? t('conversation.legacy')
+        : `${model.provider} · ${model.model ?? t('conversation.default')}`;
   const task = goal?.activity !== undefined && 'tasks' in goal.activity ? goal.activity.tasks[0] : undefined;
 
   function interruptResponse(): void {
@@ -109,7 +118,15 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
       <header className="conversation-header">
         <div className="heading actions">
           <h1 id="conversation-title" tabIndex={-1} ref={headingRef}>{heading}</h1>
-          {goal !== null && <button type="button" aria-label="パネルを閉じる" onClick={onClose}>×</button>}
+          {goal !== null && <button type="button" className="close-conversation" aria-label="パネルを閉じる" onClick={onClose}>×</button>}
+          <div className="conversation-model small">
+            <span title={modelLabel}><span className="model-label">{t('conversation.model')} · </span>{modelLabel}</span>
+            <button type="button" disabled={!visible || !conversationAvailable || !composer.canClear}
+              onClick={() => { if (visible && conversationAvailable) composer.onClear(heading); }}>
+              {t('conversation.clear')}
+            </button>
+          </div>
+          {composer.clearStatus && <span className="small" role="alert">{composer.clearStatus}</span>}
         </div>
         {goal !== null && (
           <div className="chat-tools">
@@ -141,7 +158,7 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
         )}
       </header>
       <div className="conversation-content">
-        {visible && <ConversationFeed key={positionKey} name={name ?? 'Manager'} loaded={page !== null} board={goal !== null} feed={feed}
+        {visible && <ConversationFeed key={positionKey} name={name ?? 'Manager'} loaded={page !== null} historyStatus={page?.historyStatus} board={goal !== null} feed={feed}
           {...history} jump={latestJump} position={feedPositions.current.get(positionKey)} onPosition={(position) => {
             const saved = feedPositions.current;
             saved.delete(positionKey);
@@ -164,6 +181,7 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
         </div>}
         <form id="composer" className="composer" onSubmit={(event) => {
           event.preventDefault();
+          speech.cancel();
           composer.onSend();
         }}>
           <button type="button" className="composer-resize" aria-label="入力欄の高さを調整（上下キー）"
@@ -233,11 +251,14 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
             }}
             onChange={(event) => composer.onDraft(event.currentTarget.value)} />
           <div className="actions">
-            {proposal !== undefined && <button type="button" aria-haspopup="dialog" disabled={!proposal.canOpen} onClick={(event) => {
-              event.currentTarget.focus();
-              proposal.onOpen();
-            }}>ゴール案を作成</button>}
-            <button type="submit" className="primary" id="send" disabled={!composer.canSend}>送信</button>
+            <SpeechInputButton speech={speech} />
+            <div className="composer-send-actions">
+              {proposal !== undefined && <button type="button" aria-haspopup="dialog" disabled={!proposal.canOpen} onClick={(event) => {
+                event.currentTarget.focus();
+                proposal.onOpen();
+              }}>{t('director.proposal.open')}</button>}
+              <button type="submit" className="primary" id="send" disabled={!composer.canSend}>送信</button>
+            </div>
           </div>
         </form>
         {visible && proposal !== undefined && <GoalProposalDialog proposal={proposal} composerInput={editor} />}

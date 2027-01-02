@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadWorkflowFromFile } from '../infra/config/loaders/workflowFileLoader.js';
 import { resolveWorkflowCallTarget } from '../infra/config/loaders/workflowCallResolver.js';
-import { getAllParallelSubSteps, type WorkflowConfig } from '../core/models/types.js';
+import { getAllParallelSubSteps, type WorkflowConfig, type WorkflowStep } from '../core/models/types.js';
 import { getBuiltinWorkflowsDir } from '../infra/config/paths.js';
 import { invalidateAllResolvedConfigCache, invalidateGlobalConfigCache } from '../infra/config/index.js';
 import { InstructionBuilder } from '../core/workflow/instruction/InstructionBuilder.js';
@@ -47,41 +47,6 @@ describe('builtin implementation report input contracts', () => {
   });
 
   for (const language of ['ja', 'en'] as const) {
-    it('passes the prior declined guarantee body into the follow-up reviewer (' + language + ')', () => {
-      writeFileSync(join(root, '.takt', 'config.yaml'), `language: ${language}\n`);
-      const workflow = loadWorkflowFromFile(join(getBuiltinWorkflowsDir(language), 'peer-review.yaml'), root);
-      const adjudication = workflow.steps.find((step) => step.name === 'review-adjudication')!;
-      const followUp = workflow.steps.find((step) => step.name === 'reviewers')!;
-      if (followUp.kind !== 'workflow_call') throw new Error('Expected follow-up reviewer call');
-      const suite = resolveWorkflowCallTarget(workflow, followUp, root)!;
-      const reviewer = suite.steps.flatMap((step) => step.parallel ? getAllParallelSubSteps(step.parallel) : [])
-        .find((step) => step.name === 'coding-review')!;
-      expect(reviewer).toBeDefined();
-      const previous = reportInputEntries(followUp.inputReports)
-        .find((entry) => entry.fromStep === adjudication.name && entry.previousOnly);
-      expect(previous).toBeDefined();
-      const store = new ReportExecutionStore(root);
-      const identity = buildWorkflowStepParticipationIdentity(getWorkflowReference(workflow), adjudication.name, []);
-      const body = '# Previous decision\nDeclined guarantee: literal path match\nSource: human review\nReason: two-message usage\nScope: human-turn directory registration';
-      const id = store.begin(identity, adjudication.name, root, ['review-resolution.md']);
-      writeFileSync(join(root, 'review-resolution.md'), body);
-      store.capture(root, 'review-resolution.md', body);
-      store.finish(id, true);
-      const participation = new WorkflowStepParticipationIndex(new Map());
-      participation.record(workflow, adjudication.name, [], ['review-resolution.md']);
-      const inputs = resolveDeclaredReportInputs({ ...followUp, inputReports: [previous!] }, {
-        workflow, state: createInitialState(workflow, { projectCwd: root }),
-        projectCwd: root, lookupCwd: root, reportDir: root, resumeStackPrefix: [],
-        sharedRuntime: { startedAtMs: 0, reportExecutions: store, workflowStepParticipationIndex: participation,
-          workflowCallInvocationEvidence: { kind: 'exact', index: new WorkflowCallInvocationIndex(new Map()) } },
-      })!;
-      const prompt = new InstructionBuilder(reviewer, makeInstructionContext({
-        reportDir: root, language, declaredReportInputs: [inputs],
-      })).prepare().text;
-      expect(prompt).toContain(body);
-      expect(prompt).toContain(`execution=${inputs.reports[0]!.execution!.id}`);
-    });
-
     it('passes the actual parent decision and its history into the builtin fix plan (' + language + ')', () => {
       writeFileSync(join(root, '.takt', 'config.yaml'), `language: ${language}\n`);
       const workflow = loadWorkflowFromFile(join(getBuiltinWorkflowsDir(language), 'peer-review.yaml'), root);
@@ -118,6 +83,81 @@ describe('builtin implementation report input contracts', () => {
       const pinned = join(root, store.executions(identity)[0]!.reports['review-resolution.md']!);
       expect(history.content).toContain(pinned);
       expect(readFileSync(pinned, 'utf8')).toBe('PRIOR-DECISION-ONLY');
+    });
+
+    it('passes the decision that triggered each repair to both the planner and follow-up reviewer (' + language + ')', () => {
+      writeFileSync(join(root, '.takt', 'config.yaml'), `language: ${language}\n`);
+      const workflow = loadWorkflowFromFile(join(getBuiltinWorkflowsDir(language), 'peer-review.yaml'), root);
+      const call = workflow.steps.find((step) => step.name === 'remediation')!;
+      if (call.kind !== 'workflow_call') throw new Error('Expected remediation call');
+      const planner = resolveWorkflowCallTarget(workflow, call, root)!.steps.find((step) => step.name === 'fix-plan')!;
+      const state = createInitialState(workflow, { projectCwd: root });
+      const participation = new WorkflowStepParticipationIndex(new Map());
+      const store = new ReportExecutionStore(root);
+      const record = (producer: string, content: string) => {
+        const identity = buildWorkflowStepParticipationIdentity(getWorkflowReference(workflow), producer, []);
+        const names = producer === 'final-gate' ? ['review-resolution.md', 'summary.md'] : ['review-resolution.md'];
+        const id = store.begin(identity, producer, root, names);
+        for (const name of names) {
+          const body = name === 'summary.md' ? 'GATE_SUMMARY' : content;
+          writeFileSync(join(root, name), body);
+          store.capture(root, name, body);
+        }
+        store.finish(id, true);
+        participation.record(workflow, producer, [], names);
+        state.stepOutputs.set(producer, { persona: producer, status: 'done', content, timestamp: new Date(0) });
+      };
+      const followUp = workflow.steps.find((step) => step.name === 'reviewers')!;
+      if (followUp.kind !== 'workflow_call') throw new Error('Expected follow-up reviewer call');
+      const suite = resolveWorkflowCallTarget(workflow, followUp, root)!;
+      const reviewer = suite.steps.flatMap((step) => step.parallel ? getAllParallelSubSteps(step.parallel) : [])
+        .find((step) => step.name === 'coding-review')!;
+      expect(reviewer).toBeDefined();
+      const decision = reportInputEntries(followUp.inputReports)
+        .find((entry) => entry.fromStep === 'review-adjudication')!;
+      const prepare = (consumer: WorkflowStep, step: WorkflowStep) => {
+        const inputs = resolveDeclaredReportInputs(consumer, {
+          workflow, state, projectCwd: root, lookupCwd: root, reportDir: root, resumeStackPrefix: [],
+          sharedRuntime: { startedAtMs: 0, reportExecutions: store, workflowStepParticipationIndex: participation,
+            workflowCallInvocationEvidence: { kind: 'exact', index: new WorkflowCallInvocationIndex(new Map()) } },
+        })!;
+        const text = new InstructionBuilder(step, makeInstructionContext({
+          reportDir: root, language, declaredReportInputs: [inputs],
+        })).prepare().text;
+        expect(text).toContain(`execution=${inputs.reports[0]!.execution!.id}`);
+        return text;
+      };
+      const plan = () => prepare(call, planner);
+      const review = () => prepare({ ...followUp, inputReports: [decision] }, reviewer);
+      const declined = '# Previous decision\nDeclined guarantee: literal path match\nSource: human review\nReason: two-message usage\nScope: human-turn directory registration';
+      record('review-adjudication', declined);
+      expect(review()).toContain(declined);
+      record('final-gate', 'REJECT_FOUR_FINDINGS');
+      const followUpPrompt = review();
+      expect(followUpPrompt).toContain('REJECT_FOUR_FINDINGS');
+      expect(followUpPrompt).toContain(declined);
+      expect(followUpPrompt).not.toContain('GATE_SUMMARY');
+      const rejection = plan();
+      expect(rejection).toContain('REJECT_FOUR_FINDINGS');
+      expect(rejection).toContain(declined);
+      expect(rejection).toContain('review-adjudication/review-resolution.md');
+      expect(rejection).not.toContain('GATE_SUMMARY');
+      const judge = workflow.loopMonitors!.find((monitor) => monitor.cycle.includes('final-gate'))!.judge;
+      expect(reportInputEntries(judge.inputReports).find((entry) => entry.fromStep === 'review-adjudication'))
+        .toEqual(reportInputEntries(call.inputReports)[0]);
+
+      record('review-adjudication', 'NEXT_ROUND_FINDING');
+      const nextReview = review();
+      expect(nextReview).toContain('NEXT_ROUND_FINDING');
+      expect(nextReview).not.toContain('REJECT_FOUR_FINDINGS');
+      const next = plan();
+      expect(next).toContain('NEXT_ROUND_FINDING');
+      expect(next).not.toContain('REJECT_FOUR_FINDINGS');
+
+      const gate = buildWorkflowStepParticipationIdentity(getWorkflowReference(workflow), 'final-gate', []);
+      store.begin(gate, 'final-gate', root, ['review-resolution.md']);
+      expect(plan).toThrow(/incomplete/);
+      expect(review).toThrow(/incomplete/);
     });
 
     it('resolves builtin report input declarations (' + language + ')', () => {
@@ -690,6 +730,22 @@ describe('multiple report input declarations', () => {
     else await expect(result).resolves.toBeUndefined();
   });
 
+  it.each([false, true])('checks the alternate cycle boundary only for select_latest=%s', async (latest) => {
+    const workflow = rawWorkflow(declaration('adjudicate', ['resolution.md']));
+    workflow.steps[0]!.output_contracts!.report[0]!.name = 'resolution.md';
+    workflow.steps[2]!.instruction = 'Read the decision\n{report:resolution.md}';
+    const raw = { ...workflow, loop_monitors: [{
+      cycle: ['adjudicate', 'consumer'], threshold: 2,
+      judge: { instruction: 'Inspect progress', input_reports: {
+        ...declaration('adjudicate', ['resolution.md']), fallback_from_step: 'remediation',
+        ...(latest ? { select_latest: true } : {}),
+      }, rules: [{ condition: 'done', next: 'COMPLETE' }] },
+    }] };
+    const result = doctorWorkflowCommand([saveWorkflow(raw)], root);
+    if (latest) await expect(result).rejects.toThrow();
+    else await expect(result).resolves.toBeUndefined();
+  });
+
   it('rejects a judge source outside its cycle through workflow doctor', async () => {
     const raw = { ...rawWorkflow(declaration('remediation', ['fix-plan.md'])), loop_monitors: [{
       cycle: ['adjudicate', 'consumer'], threshold: 2,
@@ -785,6 +841,59 @@ describe('primary-first reviewer report selection', () => {
     expect(fixture.resolve().reports[0]).toMatchObject({ producer: 'follow-up', content: 'EARLIER-SAVED' });
   });
 
+  it.each(['review', 'follow-up'])('rejects duplicate basenames on either latest producer (%s)', (producer) => {
+    const workflow = { name: 'latest-review', initialStep: 'review', maxSteps: 20,
+      steps: ['review', 'follow-up'].map((name) => makeStep({ name,
+        outputContracts: (name === producer ? ['left/review.md', 'right/review.md'] : ['review.md'])
+          .map((path) => ({ name: path, format: 'Review' })),
+      })) };
+    expect(() => reportInputNames(workflow, { name: 'consume', inputReports: {
+      fromStep: 'review', fallbackFromStep: 'follow-up', selectLatest: true, reports: ['review.md'],
+    } }, { projectCwd: root, lookupCwd: root })).toThrow(/exactly one output/);
+  });
+
+  it.each(['review.md', 'decisions/review.md'])('resolves rebound latest producer for %s and rejects missing evidence', (reportName) => {
+    const workflow = { name: 'latest-review', initialStep: 'review', maxSteps: 20,
+      steps: ['review', 'gate'].map((name) => makeStep({ name, outputContracts: [{ name: reportName, format: 'Review' }] })) };
+    const state = createInitialState(workflow, { projectCwd: root });
+    const participation = new WorkflowStepParticipationIndex(new Map());
+    const store = new ReportExecutionStore(root);
+    const producers = ['review', 'gate'].map((name) => {
+      const savedIdentity = buildWorkflowStepParticipationIdentity('old', name, []);
+      const id = store.begin(savedIdentity, name, root, [reportName]);
+      store.capture(root, reportName, name);
+      store.finish(id, true);
+      participation.record(workflow, name, [], [reportName]);
+      state.restoredStepIterationNames.add(name);
+      return { identity: buildWorkflowStepParticipationIdentity(getWorkflowReference(workflow), name, []),
+        savedIdentity, reportName, reportPath: reportName };
+    });
+    const resolve = () => {
+      const restored = new ReportExecutionStore(root);
+      restored.restoreInheritedReports(producers);
+      return resolveDeclaredReportInputs({ name: 'consume', inputReports: {
+        fromStep: 'review', fallbackFromStep: 'gate', selectLatest: true, reports: ['review.md'],
+      } }, { workflow, state, projectCwd: root, lookupCwd: root, reportDir: root, resumeStackPrefix: [],
+        sharedRuntime: { startedAtMs: 0, reportExecutions: restored, workflowStepParticipationIndex: participation,
+          workflowCallInvocationEvidence: { kind: 'exact', index: new WorkflowCallInvocationIndex(new Map()) } },
+      })!;
+    };
+    expect(resolve().reports).toMatchObject([
+      { reference: 'review.md', content: 'gate' },
+      { reference: 'review/review.md', content: 'review' },
+    ]);
+    store.begin(producers[0]!.savedIdentity, 'review', root, [reportName]);
+    const retried = store.begin(producers[1]!.savedIdentity, 'gate', root, [reportName]);
+    store.capture(root, reportName, 'NEW_GATE');
+    store.finish(retried, true);
+    expect(resolve().reports).toMatchObject([{ reference: 'review.md', content: 'NEW_GATE' }]);
+
+    const pending = store.begin(producers[1]!.savedIdentity, 'gate', root, [reportName]);
+    expect(resolve).toThrow(/incomplete/);
+    store.finish(pending, true);
+    expect(resolve).toThrow(/Missing required report/);
+  });
+
   it('selects an inherited child report when the workflow-call execution has no report body', () => {
     const child = { name: 'child', initialStep: 'child-review', maxSteps: 5, steps: [
       makeStep({ name: 'child-review', outputContracts: [{ name: 'review.md', format: 'Review' }] }),
@@ -860,6 +969,203 @@ describe('report execution versions', () => {
     store = new ReportExecutionStore(root);
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  it('keeps selected fixed inputs after restart and excludes unfinished, overwritten and later output', () => {
+    const identity = (step: string) => buildWorkflowStepParticipationIdentity('workflow', step, []);
+    const saved = store.begin(identity('decision'), 'decision', root, ['decision.md']);
+    store.capture(root, 'decision.md', 'ADOPTED-DECISION\nAPI_KEY=fixture-secret-key');
+    store.finish(saved, true);
+    const selected = store.current(identity('decision'), 'decision.md')!;
+    const resumed = new ReportExecutionStore(root);
+    const evidenceFor = resumed.enableReviewEvidence();
+    const publish = (step: string, name: string, body: string, completed = true) => {
+      const execution = resumed.begin(identity(step), step, root, [name]);
+      resumed.capture(root, name, body, step);
+      resumed.finish(execution, completed);
+      return execution;
+    };
+    publish('plan', 'plan.md', 'SUPERSEDED-PLAN');
+    publish('plan', 'plan.md', 'INCOMPLETE-PLAN', false);
+    const verify = publish('verify', 'verification.md', 'VERIFIED-CONDITION');
+    const later = publish('verify', 'verification.md', 'LATER-VERIFICATION');
+    writeFileSync(join(root, 'verification.md'), 'OVERWRITTEN-PUBLIC-REPORT');
+    const evidence = evidenceFor(resumed.prepareStepReportExecution(verify, [
+      { ...selected, reference: 'decision.md', scope: 'declared-producer' },
+      { reference: 'public.md', scope: 'declared-producer', content: 'UNVERSIONED-PUBLIC-REPORT', legacyPublicBody: true },
+    ]));
+    expect(evidence?.reportsAtCompletion).toEqual([expect.objectContaining({
+      report: 'verification.md', excerpt: 'VERIFIED-CONDITION',
+      execution: expect.objectContaining({ id: expect.stringContaining(verify), producer: 'verify', completionOrder: expect.any(Number) }),
+    })]);
+    expect(evidence?.reportsAtPreviousCompletion).toEqual([]);
+    expect(evidence?.declaredInputs).toEqual([expect.objectContaining({
+      report: 'decision.md', excerpt: expect.stringContaining('ADOPTED-DECISION'),
+      execution: selected.origin,
+    })]);
+    const serialized = JSON.stringify(evidence);
+    expect(serialized).not.toMatch(/fixture-secret-key|LATER-VERIFICATION|SUPERSEDED-PLAN|INCOMPLETE-PLAN|PUBLIC-REPORT/);
+    expect(evidenceFor({ id: later })?.reportsAtPreviousCompletion.map(({ excerpt }) => excerpt))
+      .toEqual([expect.stringContaining('ADOPTED-DECISION'), 'VERIFIED-CONDITION']);
+  });
+
+  it('uses a declared producer over a same-named output and rejects a producer blocked by a gate', () => {
+    const evidenceFor = store.enableReviewEvidence();
+    const identity = (step: string) => buildWorkflowStepParticipationIdentity('workflow', step, []);
+    const publish = (step: string, report: string, body: string, pending?: true) => {
+      const id = store.begin(identity(step), step, root, [report]);
+      store.capture(root, report, body, step);
+      store.finish(id, true, pending);
+      return id;
+    };
+    publish('selected', 'plan.md', 'SELECTED-PLAN');
+    publish('other', 'plan.md', 'DIFFERENT-PLAN');
+    const blocked = publish('rejected', 'result.md', 'FAILED-GATE-RESULT', true);
+    const id = publish('verify', 'verify.md', 'CHECK-REPORT');
+    const evidence = evidenceFor(store.prepareStepReportExecution(id, [
+      { ...store.current(identity('selected'), 'plan.md')!, scope: 'declared-producer', reference: 'plan.md' },
+      { ...store.current(identity('rejected'), 'result.md')!, scope: 'declared-producer', reference: 'result.md' },
+    ]));
+    expect(evidence?.declaredInputs.map(({ excerpt }) => excerpt)).toEqual(['SELECTED-PLAN']);
+    expect(evidence?.reportsAtCompletion.map(({ excerpt }) => excerpt)).toEqual(['CHECK-REPORT']);
+    expect(evidenceFor({ id: blocked })).toBeUndefined();
+  });
+
+  it('keeps a rejected report origin ineligible after restoring a completed call for a restart', () => {
+    const saved = buildWorkflowStepParticipationIdentity('old-workflow', 'review', []);
+    const restart = buildWorkflowStepParticipationIdentity('edited-workflow', 'review', []);
+    const leaf = buildWorkflowStepParticipationIdentity('child-workflow', 'adjudicate', []);
+    const namespace = `subworkflows/${buildWorkflowCallNamespaceSegment('review', 'child-workflow', 1)}`;
+    const reportName = `${namespace}/decision.md`;
+    const call = store.begin(saved, 'review', root, []);
+    const rejected = store.begin(leaf, 'adjudicate', join(root, namespace), ['decision.md']);
+    store.capture(join(root, namespace), 'decision.md', 'REJECTED-BY-GATE', 'adjudicate');
+    store.finish(rejected, true, true);
+    store.finish(call, true);
+
+    const restored = new ReportExecutionStore(root);
+    restored.restoreInheritedReports([{ identity: restart, savedIdentity: saved, reportName, reportPath: reportName }]);
+    const input = restored.readInherited(restart, reportName)!;
+    expect(input.content).toBe('REJECTED-BY-GATE');
+    expect(input.execution?.reviewGatePending).toBeUndefined();
+    expect(input.origin).toMatchObject({ id: expect.stringContaining(rejected), reviewGatePending: true });
+
+    const evidenceFor = restored.enableReviewEvidence();
+    const consumer = buildWorkflowStepParticipationIdentity('edited-workflow', 'verify', []);
+    const id = restored.begin(consumer, 'verify', root, ['verification.md']);
+    restored.capture(root, 'verification.md', 'RESTART-CONSUMER', 'verify');
+    restored.finish(id, true);
+    const evidence = evidenceFor(restored.prepareStepReportExecution(id, [
+      { ...input, scope: 'declared-producer', reference: 'decision.md' },
+    ]));
+    expect(evidence?.declaredInputs).toEqual([]);
+    expect(evidence?.reportsAtCompletion.map(({ excerpt }) => excerpt)).toEqual(['RESTART-CONSUMER']);
+  });
+
+  it('compares the versions selected by each verification rather than the latest same-named outputs', () => {
+    const evidenceFor = store.enableReviewEvidence();
+    const prefix = [{
+      workflow: 'parent-workflow', workflow_ref: 'parent-workflow', step: 'remediate',
+      kind: 'workflow_call' as const, call_instance: 1, occurrence: 1,
+    }];
+    const identity = (name: string) => buildWorkflowStepParticipationIdentity('repair-workflow', name, prefix);
+    const publish = (step: string, report: string, body: string) => {
+      const id = store.begin(identity(step), step, root, [report]);
+      store.capture(root, report, body, step);
+      store.finish(id, true);
+      return id;
+    };
+    const round = (number: number) => {
+      publish('choose-plan', 'plan.md', `SELECTED-PLAN-${number}`);
+      const plan = store.current(identity('choose-plan'), 'plan.md')!;
+      publish('other-plan', 'plan.md', `UNSELECTED-PLAN-${number}`);
+      publish('repair', 'result.md', `RESULT-${number}`);
+      const result = store.current(identity('repair'), 'result.md')!;
+      const id = publish('verify', 'check.md', `CHECK-${number}`);
+      const completion = store.prepareStepReportExecution(id, [
+        { ...plan, scope: 'declared-producer', reference: 'plan.md' },
+        { ...result, scope: 'declared-producer', reference: 'result.md' },
+      ]);
+      return { completion, plan, result };
+    };
+    const first = round(1);
+    const second = round(2);
+    const evidence = evidenceFor(second.completion);
+    expect(evidence?.declaredInputs.map(({ excerpt, execution }) => [excerpt, execution.id]))
+      .toEqual([['SELECTED-PLAN-2', second.plan.origin.id], ['RESULT-2', second.result.origin.id]]);
+    expect(evidence?.reportsAtPreviousCompletion).toEqual([
+      expect.objectContaining({ excerpt: 'SELECTED-PLAN-1', execution: first.plan.origin }),
+      expect.objectContaining({ excerpt: 'RESULT-1', execution: first.result.origin }),
+      expect.objectContaining({ excerpt: 'CHECK-1' }),
+    ]);
+    expect(JSON.stringify(evidence)).not.toContain('UNSELECTED-PLAN');
+  });
+
+  it('finds the previous verified attempt across unfinished and late-completing attempts', () => {
+    const evidenceFor = store.enableReviewEvidence();
+    const identity = buildWorkflowStepParticipationIdentity('workflow', 'verify', []);
+    const publish = (content: string) => {
+      const id = store.begin(identity, 'verify', root, ['verification.md']);
+      store.capture(root, 'verification.md', content, 'verify');
+      return id;
+    };
+    const previous = publish('PREVIOUS-VERIFICATION');
+    store.finish(previous, true);
+    store.finish(publish('INTERRUPTED-VERIFICATION'), false);
+    const overlapping = publish('LATE-VERIFICATION');
+    const current = publish('CURRENT-VERIFICATION');
+    store.finish(current, true);
+
+    const precedingReports = () => evidenceFor({ id: current })?.reportsAtPreviousCompletion;
+    const expected = [expect.objectContaining({
+      excerpt: 'PREVIOUS-VERIFICATION',
+      execution: expect.objectContaining({ id: expect.stringContaining(previous) }),
+    })];
+    expect(precedingReports()).toEqual(expected);
+    store.finish(overlapping, true);
+    expect(precedingReports()).toEqual(expected);
+  });
+
+  it('gives a parallel branch its own evidence and completed upstream context without sibling reports', () => {
+    const evidenceFor = store.enableReviewEvidence();
+    const add = (step: string, report: string, scope?: string) =>
+      store.begin(buildWorkflowStepParticipationIdentity('workflow', step, [], scope), step, root, [report]);
+    const plan = add('plan', 'plan.md');
+    store.capture(root, 'plan.md', 'EARLIER-PLAN', 'plan');
+    store.finish(plan, true);
+    const sibling = add('other', 'other.md', 'parallel');
+    const branch = add('verify', 'verification.md', 'parallel');
+    store.capture(root, 'other.md', 'SIBLING-RESULT', 'other');
+    store.finish(sibling, true);
+    store.capture(root, 'verification.md', 'OWN-RESULT', 'verify');
+
+    expect(evidenceFor({ id: branch })).toBeUndefined();
+    store.finish(branch, true);
+    expect(evidenceFor({ id: branch })?.reportsAtCompletion.map(({ excerpt }) => excerpt))
+      .toEqual(['OWN-RESULT', 'EARLIER-PLAN']);
+  });
+
+  it('omits an unfinished primary when a later alternate completed', () => {
+    const primary = buildWorkflowStepParticipationIdentity('current', 'review', []);
+    const alternate = buildWorkflowStepParticipationIdentity('current', 'gate', []);
+    store.begin(primary, 'review', root, ['review.md']);
+    const gate = store.begin(alternate, 'gate', root, ['review.md']);
+    store.capture(root, 'review.md', 'REJECT');
+    store.finish(gate, true);
+    expect(store.latestProducers(primary, alternate)).toEqual({ useAlternate: true, hasPrimary: false });
+  });
+
+  it('detects an interrupted first gate without inherited participation in a rebound workflow', () => {
+    const saved = buildWorkflowStepParticipationIdentity('old', 'review', []);
+    const review = store.begin(saved, 'review', root, ['review.md']);
+    store.capture(root, 'review.md', 'REVIEW');
+    store.finish(review, true);
+    store.begin(buildWorkflowStepParticipationIdentity('old', 'gate', []), 'gate', root, ['review.md']);
+    const primary = buildWorkflowStepParticipationIdentity('new', 'review', []);
+    const alternate = buildWorkflowStepParticipationIdentity('new', 'gate', []);
+    const restored = new ReportExecutionStore(root);
+    restored.restoreInheritedReports([{ identity: primary, savedIdentity: saved, reportName: 'review.md', reportPath: 'review.md' }]);
+    expect(() => restored.latestProducers(primary, alternate)).toThrow(/incomplete/);
+  });
 
   it('reads the adopted fixed version and its history without requiring a public file', () => {
     const saved = buildWorkflowStepParticipationIdentity('old-definition', 'plan', []);

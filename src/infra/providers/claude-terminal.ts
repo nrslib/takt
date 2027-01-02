@@ -1,9 +1,12 @@
 import { callClaudeTerminal } from '../claude-terminal/client.js';
 import type { ClaudeTerminalCallOptions } from '../claude-terminal/types.js';
 import { resolveClaudeCliPath } from '../config/index.js';
+import { mcpExecutionCredentials } from '../config/runtime-provider/mcp-credentials.js';
+import { withProviderCredentialRedaction } from '../provider-credential-redaction.js';
 import { USAGE_MISSING_REASONS } from '../../core/logging/contracts.js';
 import type { AgentResponse } from '../../core/models/index.js';
 import { AGENT_FAILURE_CATEGORIES } from '../../shared/types/agent-failure.js';
+import { SessionDiscardedBeforeDispatch } from '../../shared/types/session-dispatch.js';
 import { PROVIDER_NATIVE_STRUCTURED_OUTPUT_TOOL_NAME } from '../../shared/types/provider.js';
 import { getErrorMessage } from '../../shared/utils/index.js';
 import { keepsAllowedToolWithoutEdit as keepsClaudeAllowedToolWithoutEdit } from './allowed-tool-edit-policy.js';
@@ -40,6 +43,7 @@ function createCaughtProviderErrorResponse(
   options: ProviderCallOptions,
   error: unknown,
 ): AgentResponse {
+  if (error instanceof SessionDiscardedBeforeDispatch) throw error;
   return createProviderErrorResponse(
     agentName,
     options,
@@ -57,6 +61,7 @@ function toTerminalOptions(options: ProviderCallOptions): ClaudeTerminalCallOpti
     cwd: options.cwd,
     abortSignal: options.abortSignal,
     sessionId: options.sessionId,
+    sessionDispatchGuard: options.sessionDispatchGuard,
     internalAgentIsolation: options.internalAgentIsolation,
     ...(options.allowReadonlyFileRead ? { allowReadonlyFileRead: true } : {}),
     ...(options.readonlyFileReadPaths === undefined
@@ -88,6 +93,7 @@ function toTerminalOptions(options: ProviderCallOptions): ClaudeTerminalCallOpti
 }
 
 export class ClaudeTerminalProvider implements Provider {
+  readonly validatesSessionAtDispatch = true;
   readonly nativeStructuredOutputToolName = PROVIDER_NATIVE_STRUCTURED_OUTPUT_TOOL_NAME;
   readonly supportsStructuredOutput = true;
   readonly supportsIsolatedStructuredExecution = true;
@@ -107,22 +113,22 @@ export class ClaudeTerminalProvider implements Provider {
     const { name, systemPrompt } = config;
 
     return {
-      call: async (prompt: string, options: ProviderCallOptions): Promise<AgentResponse> => {
+      call: (prompt, options) => withProviderCredentialRedaction(mcpExecutionCredentials(options.mcpServers ?? {}).values, options, async (callOptions) => {
         try {
           return await callClaudeTerminal(name, prompt, {
-            ...toTerminalOptions(options),
+            ...toTerminalOptions(callOptions),
             systemPrompt: systemPrompt ?? undefined,
           });
         } catch (error) {
-          return createCaughtProviderErrorResponse(name, options, error);
+          return createCaughtProviderErrorResponse(name, callOptions, error);
         }
-      },
+      }),
     };
   }
 
   setupIsolatedStructured(config: AgentSetup): ProviderAgent {
     const { name, systemPrompt } = config;
-    const call = async (prompt: string, options: ProviderCallOptions): Promise<AgentResponse> => {
+    const call: ProviderAgent['call'] = (prompt, options) => withProviderCredentialRedaction([], options, async (options) => {
       try {
         const isolatedOptions: ProviderCallOptions = {
           ...options,
@@ -142,7 +148,7 @@ export class ClaudeTerminalProvider implements Provider {
       } catch (error) {
         return createCaughtProviderErrorResponse(name, options, error);
       }
-    };
+    });
     return { call };
   }
 }

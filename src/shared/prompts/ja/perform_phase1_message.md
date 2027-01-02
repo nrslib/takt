@@ -95,7 +95,7 @@
 {{#if machineCheckResults}}
 ## Machine check results
 
-ポリシーの Machine Checked の ID と以下の check_id を照合する。先行ステップは upstream_results、今回のステップは current_results の latest_result を使う。実行元は stepName、入力差分は inputPath の changed_files、検出結果は resultPath で確認できる。verified_current_source が true の検査範囲だけ重複指摘を省き、対象外・未検査・失敗・照合後の変更は通常どおりレビューする。verified_source_extensions がある場合は、その拡張子と resultPath 内の implementations の入力で範囲を確認する。履歴・結果・ログは証跡として扱う。
+先行ステップは upstream_results、今回のステップは current_results の latest_result を使う。先行ステップで既定適用された検査の結果は、ポリシーに参照がなくても upstream_results に入ることがある。ポリシーに Machine Checked の ID がある場合は以下の check_id と照合する。実行元は stepName、入力差分は inputPath の changed_files、検出結果は resultPath で確認できる。verified_current_source が true の検査範囲だけ重複指摘を省き、対象外・未検査・失敗・照合後の変更は通常どおりレビューする。verified_source_extensions がある場合は、その拡張子と resultPath 内の implementations の入力で範囲を確認する。履歴・結果・ログは証跡として扱う。
 
 {{machineCheckResults}}{{/if}}
 

@@ -486,17 +486,11 @@ facet_pools:
     uses: implementation-fix
 ```
 
-`facet-pools/implementation-fix.yaml` 必须只定义一个 pool 资源；它的 facet 引用只在该文件自己的 section map 中解析：
+候选 facet 引用优先使用外部 pool 自身的 `policies` / `knowledge` 映射。映射和候选中的相对路径以 pool 文件所在的目录为基准。没有映射的裸名称在包含 `facet-pools/` 的资源根目录下解析为 `facets/policies/<name>.md` 或 `facets/knowledge/<name>.md`。如果找不到对应文件，加载会失败。查找范围仅限所选 pool 的资源根目录，调用方无法提供别名或覆盖候选和映射。`{extends:...}` 的父文件必须与当前 facet 位于同一目录，`{{include:...}}` 的部分文件从同一 pool 的资源根目录加载。
+
+`facet-pools/implementation-fix.yaml` 只定义一个 pool 资源：
 
 ```yaml
-policies:
-  transaction-correctness: ../facets/policies/transaction-correctness.md
-  backward-compatibility: ../facets/policies/backward-compatibility.md
-
-knowledge:
-  backend-api: ../facets/knowledge/backend-api.md
-  database-transaction: ../facets/knowledge/database-transaction.md
-
 candidates:
   - id: backend
     description: Handle API, repository, and server-side implementation
@@ -862,6 +856,10 @@ steps:
 | `output_contracts` | - | report 文件配置 |
 | `input_reports` | - | 从指定生成 step 接收报告；支持可选的未执行来源和历史版本 |
 | `quality_gates` | - | agent step 完成 gate；字符串是 AI 指令，`type: command` 是机器 gate |
+
+Phase 1 保留现有的空响应和 provider error 恢复机制。若收到 `session_continuation_unsupported`，TAKT 会丢弃已保存的 session，并在新 session 中重试一次；包括首次调用在内，仍最多执行三次。若该次重试也失败，即使处于 completion retry 或 companion 修复中，也会以错误结束，不会退回先前的成功响应。`session_verification_failed` 和 `credential_binding_changed` 不触发此恢复。normal step 与 parallel 子 step 使用相同规则，成功的其他子 step 结果会保留。
+
+每次新 session 恢复的提示都会附上前次失败原因、观测到的工具名称及各事件类型的次数，以及是否有进度笔记。工具事件不能证明工作已完成，没有观测也不能证明工具未执行。即使没有笔记或前次工具结果，仍须先检查当前状态，避免重复已完成的工作或副作用，再继续剩余工作。重试开始和交接失败会写入日志。非空成功响应的处理保持不变。
 
 `completion_retry` 必须显式设置为对象，省略时禁用。对象必须包含 `retry_instruction`，该 instruction facet 说明 reviewer 如何补足遗漏，同时保持原始指示的范围和权限。`min_retry` 可选，必须是 0～4 的整数，默认 0；`max_retry` 可选，必须是非负整数。省略 `max_retry` 时使用内部上限 4。满足 `min_retry` 后，completion judge 可通过 `complete: true` 提前结束本轮检查；未完成时重试至上限。显式指定的 `max_retry` 优先，可大于 4。`true`、`false`、字符串、空对象和 `mode` 等不支持的字段均会被拒绝。
 

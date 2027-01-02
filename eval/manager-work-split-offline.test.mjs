@@ -19,7 +19,7 @@ for (const { variant, filtered } of [{ variant: 'red', filtered: false }, { vari
       const instructionRoot = join(root, 'instructions');
       for (const lang of ['ja', 'en']) {
         mkdirSync(join(instructionRoot, lang), { recursive: true });
-        const path = `builtins/${lang}/facets/instructions/manager.md`;
+        const path = `src/shared/prompts/${lang}/manager/instructions/conversation.md`;
         const instruction = readFileSync(join(repoRoot, path), 'utf8');
         const body = variant === 'red' ? `${instructionMarker}_${lang}\n${instruction}` : instruction;
         writeFileSync(join(instructionRoot, lang, 'manager.md'), body);

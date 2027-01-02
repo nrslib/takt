@@ -5,6 +5,8 @@
 import type { AskUserQuestionHandler, PermissionHandler, SkillPermissionHandler } from '../../core/workflow/types.js';
 import type { Language, OpenCodeGuardOptions, PermissionMode } from '../../core/models/index.js';
 import type { ProviderActivityCallback, StreamCallback } from '../../shared/types/provider.js';
+import type { Phase1SessionRetryPolicy } from '../../shared/types/phase1-recovery.js';
+import type { SessionDispatchGuard } from '../../shared/types/session-dispatch.js';
 import { mapsToOpenCodeEditPermission } from './allowedTools.js';
 import {
   normalizeOpenCodeExternalDirectories,
@@ -468,7 +470,9 @@ function toOpenCodeAllowedPermission(tool: string): string | null {
 
 /** Options for calling OpenCode */
 export interface OpenCodeCallOptions {
+  sessionDispatchGuard?: SessionDispatchGuard;
   callerManagedSession?: true;
+  sessionRetryPolicy?: Phase1SessionRetryPolicy;
   stopOnCompaction?: true;
   cwd: string;
   /** Exact TAKT-owned context directories approved for external reads. */
@@ -488,6 +492,8 @@ export interface OpenCodeCallOptions {
   strictToolAllowlist?: OpenCodeAllowedTools;
   /** Trusted task-state MCP tools in OpenCode's normalized permission names. */
   allowedMcpTools?: readonly string[];
+  /** Original MCP server names associated with the approved individual tools. */
+  allowedMcpToolServers?: readonly string[];
   /** Conversation-approved MCP server names as assigned (every tool of each server is allowed). */
   allowedMcpServers?: readonly string[];
   permissionMode?: PermissionMode;
@@ -519,6 +525,7 @@ export interface OpenCodeCallOptions {
 export interface OpenCodeCompactSessionOptions {
   cwd: string;
   sessionId: string;
+  validateSessionForDispatch?: SessionDispatchGuard['validate'];
   /** Exact TAKT-owned context directories approved for external reads. */
   externalDirectoryAllowlist?: readonly string[];
   model?: string;

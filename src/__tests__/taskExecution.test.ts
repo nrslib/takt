@@ -112,6 +112,7 @@ vi.mock('../shared/utils/index.js', async (importOriginal) => ({
   createLogger: () => ({
     info: vi.fn(),
     debug: vi.fn(),
+    warn: vi.fn(),
     error: vi.fn(),
   }),
   getErrorMessage: vi.fn((error: unknown) => String(error)),

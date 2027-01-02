@@ -4,7 +4,7 @@ import { getManagerOutputSchema } from '../features/manager/turnResponse.js';
 import { assertStrictStructuredOutputSchema, validateStructuredOutputAgainstSchema } from '../core/workflow/engine/structured-output-schema-validator.js';
 
 const summary = { title: 'Article publication', managerId: `manager-${'a'.repeat(64)}`, repositoryDirectory: '/blog',
-  objective: 'Publish articles', outOfScope: ['Editing'], acceptanceCriteria: ['List articles'], constraints: [] };
+  objective: 'Publish articles', compatibility: 'Keep CSV headers, drop the old flag', outOfScope: ['Editing'], acceptanceCriteria: ['List articles'], constraints: [] };
 const response = { persona: 'director', status: 'done' as const, content: 'reply', timestamp: new Date() };
 
 it.each(['mock', 'codex'] as const)('requires an assignment in the %s output schema without modifying the manager schema', (provider) => {
@@ -158,6 +158,11 @@ it.each(['mock', 'codex'] as const)('accepts new proposal lists only in the expl
   expect(parseDirectorResponse({ ...response, structuredOutput: wire }, provider, undefined, true))
     .toEqual({ message: wire.message, summary: null, proposalAction: { kind: 'create_batch', summaries: drafts } });
   expect(() => parseDirectorResponse({ ...response, structuredOutput: wire }, provider)).toThrow();
+  const single = { message: 'One proposal', proposalAction: { kind: 'create' }, summary: wire.summary[0] };
+  expect(() => validateStructuredOutputAgainstSchema(single, batchSchema)).toThrow();
+  expect(() => parseDirectorResponse({ ...response, structuredOutput: single }, provider, undefined, true)).toThrow();
+  expect(parseDirectorResponse({ ...response, structuredOutput: single }, provider))
+    .toMatchObject({ proposalAction: { kind: 'create' }, summary });
   expect(() => parseDirectorResponse({ ...response, structuredOutput: { ...wire, summary: [...wire.summary, { ...summary, repositoryDirectory: 'relative' }] } },
     provider, undefined, true)).toThrow();
   expect(() => parseDirectorResponse({ ...response, structuredOutput: { ...wire, summary: [] } }, provider, undefined, true)).toThrow();

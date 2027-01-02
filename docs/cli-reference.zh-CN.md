@@ -91,9 +91,16 @@ takt update codex     # 仅更新指定提供者
 
 ## manager
 
-在 manager TUI 中，`Ctrl+R` 打开询问，`Ctrl+G` 打开进行中的目标。manager 处理过程中也可使用这两个键。输入 `/make-goal` 并按 `Enter`，可根据当前对话生成目标提案。已有提案时只会重新生成，不会注册目标。用 `↑↓` 选择注册目标或不注册并返回对话，再按 `Enter` 确定。默认返回对话并撤回提案；需要注册时请明确选择注册。信息不足时会提示，可继续对话。输入 `/` 可显示 `/make-goal` 补全候选，按 `Tab` 接受。
+在 manager TUI 中，`Ctrl+R` 打开询问，`Ctrl+G` 打开进行中的目标。manager 处理过程中也可使用这两个键。
 
-发送 `/clear` 可重新开始对话。manager 的 AI 使用新 session，不再显示此前的对话，目标和提案仍然保留。除 `/make-goal`、`/verify` 和 `/clear` 外，以 `/` 开头的输入作为普通消息发送给 manager。菜单操作参阅[目标管理指南](./goal-management.md)。
+在输入框中输入以下任一命令，按 `Enter` 发送，即可根据当前对话请求创建目标提案。两个命令都可以省略补充说明。
+
+- `/make-goal [补充说明]` 创建或更新一份提案。补充说明仅适用于这一份提案。
+- `/make-goals [补充说明]` 批量新建提案。有补充说明时按说明指定的范围创建，省略时为对话中达成一致的所有事项创建提案。
+
+旧版 Director 将附带说明的 `/make-goal` 视为批量创建请求。旧版 Manager 只将不带说明且完全匹配的 `/make-goal` 识别为创建命令，附带说明的输入会作为普通消息处理。现在请使用 `/make-goals` 请求批量创建。新建的提案分别等待人工批准，批准后才注册为目标。信息不足时会提示，可继续对话。输入 `/` 可显示 `/make-goal`、`/make-goals`、`/verify` 和 `/clear` 补全候选。按 `Tab` 确认当前选项。
+
+发送 `/clear` 可重新开始对话。manager 的 AI 使用新 session，不再显示此前的对话，目标和提案仍然保留。以 `/` 开头但不匹配上述命令的输入作为普通消息发送给 manager。普通讨论不会创建新提案。菜单操作参阅[目标管理指南](./goal-management.md)。
 
 打开 manager 时会按需启动 daemon，并等待准备就绪。TUI 向 daemon 发送对话请求并显示结果。已接受的轮次在 TUI 关闭后仍继续执行。重新打开同一仓库或 workspace，或为同一负责对象打开第二个 TUI，都会连接到同一对话，重新显示待批准的摘要。会话日志也会按每轮的发言、已完成工具记录、回复的顺序恢复显示，不包括 Thinking 和工具调用之间的中间正文。消息接受与等待、保存内容及 daemon 重启后的中断处理参阅[目标管理指南](./goal-management.md)。
 
@@ -195,6 +202,8 @@ manager 列表（`takt_list_managers`）会列出无法读取的 project 及原�
 ## Web UI 启动与执行记录
 
 `takt ui` 在 `http://127.0.0.1:20525` 启动实验性本地 Web UI，可用 `--port` 修改端口。启动时会提示规格可能随时变更。同一 `TAKT_CONFIG_DIR` 已有实例运行时，不启动第二个进程，而是显示实际 URL 和 PID。使用 `takt ui stop` 正常停止，或使用 `takt ui restart [--port <number>]` 停止后重新启动。
+
+Web UI 服务器会在 `$TAKT_CONFIG_DIR/logs/web-ui-exit.jsonl`（默认位置为 `~/.takt/logs/web-ui-exit.jsonl`）中记录停止请求、收到的 `SIGINT`、`SIGTERM` 和 `SIGHUP`，以及未捕获异常和导致退出的未处理 Promise 拒绝。每行包含时间、PID 和原因，可识别的内置异常类型和已知的系统错误码也会记录。进程被 `SIGKILL` 等信号立即终止或文件无法写入时，可能没有记录。
 
 Director 连接到同一 `TAKT_CONFIG_DIR` 下运行的 daemon。如果 daemon 尚未运行，首次连接时会启动常驻 daemon。daemon 独立于 Web UI 运行，可用 `takt daemon stop` 停止。
 

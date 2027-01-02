@@ -82,6 +82,7 @@ function ProposalCard({ proposal, headingRef, canDecide, showDecisions, createIs
   const { goalRevisionDetails, specifications } = proposal;
   const fields = [
     ['受け入れ条件', proposal.acceptanceCriteria],
+    ['互換性', [proposal.compatibility ?? '未確認']],
     ['制約', proposal.constraints],
     ['対象外', proposal.outOfScope],
   ] as const;

@@ -14,10 +14,10 @@ import {
 import { basename, isAbsolute, join, resolve, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
-import { createIsolatedEnv, updateIsolatedConfig, type IsolatedEnv } from '../helpers/isolated-env';
-import { createTestRepo, type TestRepo } from '../helpers/test-repo';
-import { formatTaktRunResult, runTakt } from '../helpers/takt-runner';
-import { startTaktPty, type TaktPtySession } from '../helpers/takt-pty-runner';
+import { createIsolatedEnv, updateIsolatedConfig, type IsolatedEnv } from '../helpers/isolated-env.js';
+import { createTestRepo, type TestRepo } from '../helpers/test-repo.js';
+import { formatTaktRunResult, runTakt } from '../helpers/takt-runner.js';
+import { startTaktPty, type TaktPtySession } from '../helpers/takt-pty-runner.js';
 import { REPORT_INTERNAL_NAMESPACE } from '../../src/core/models/reserved-report-names.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -240,6 +240,13 @@ describe('E2E: Ink TUI', () => {
     ));
   }
 
+  function lastLineStartingWith(lines: readonly string[], prefix: string, end = lines.length): number {
+    for (let index = end - 1; index >= 0; index -= 1) {
+      if (lines[index]!.startsWith(prefix)) return index;
+    }
+    return -1;
+  }
+
   /**
    * Match only inside the last live input frame, ending at its bottom border.
    * Conversation inputs start their window on the caret row, below the top
@@ -247,9 +254,9 @@ describe('E2E: Ink TUI', () => {
    */
   function hasCurrentPromptLine(screen: string, expected: string): boolean {
     const lines = screen.split('\n');
-    const promptBottom = lines.findLastIndex((line) => line.startsWith('╰'));
+    const promptBottom = lastLineStartingWith(lines, '╰');
     if (promptBottom < 0) return false;
-    const promptStart = lines.findLastIndex((line, index) => index < promptBottom && line.startsWith('│ ❯ '));
+    const promptStart = lastLineStartingWith(lines, '│ ❯ ', promptBottom);
     if (promptStart < 0) return false;
     const promptLines = lines.slice(promptStart, promptBottom);
     return hasExactVisibleLine(promptLines.join('\n'), expected);
@@ -278,7 +285,7 @@ describe('E2E: Ink TUI', () => {
    */
   function hasBusyStatus(screen: string): boolean {
     const lines = screen.split('\n');
-    const promptBottom = lines.findLastIndex((line) => line.startsWith('╰'));
+    const promptBottom = lastLineStartingWith(lines, '╰');
     return promptBottom >= 0 && lines.slice(promptBottom + 1).some((line) => {
       const firstCharacter = line.trimStart().charAt(0);
       return firstCharacter !== '' && SPINNER_FRAMES.includes(firstCharacter);
@@ -987,16 +994,21 @@ steps:
     await expect(tui.waitForExit()).resolves.toBe(0);
   }, 120_000);
 
-  it('should execute Workflow Maker directly in the approved artifact and return to the TUI', async () => {
+  it.each(['existing', 'unborn'] as const)('should execute Workflow Maker in the approved artifact with %s HEAD', async (headState) => {
+    if (headState === 'unborn') {
+      const path = join(testRepo.path, 'unborn-maker');
+      mkdirSync(path);
+      execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: path, stdio: 'pipe' });
+      testRepo = { ...testRepo, path, branch: 'main' };
+    }
+    const repoOptions = { cwd: testRepo.path, encoding: 'utf-8' as const, stdio: 'pipe' as const };
+    if (headState === 'unborn') expect(() => execFileSync('git', ['rev-parse', '--verify', 'HEAD'], repoOptions)).toThrow();
     const tui = start('workflow-maker-execute.json', ['make']);
     const initialBranch = execFileSync('git', ['branch', '--show-current'], {
       cwd: testRepo.path,
       encoding: 'utf-8',
     }).trim();
-    const initialCommit = execFileSync('git', ['rev-parse', 'HEAD'], {
-      cwd: testRepo.path,
-      encoding: 'utf-8',
-    }).trim();
+    const initialCommit = headState === 'unborn' ? undefined : execFileSync('git', ['rev-parse', 'HEAD'], repoOptions).trim();
 
     await tui.waitForOutput('New workflow', 5_000);
     tui.write(ENTER);
@@ -1040,10 +1052,11 @@ steps:
       cwd: testRepo.path,
       encoding: 'utf-8',
     }).trim()).toBe(initialBranch);
-    expect(execFileSync('git', ['rev-parse', 'HEAD'], {
-      cwd: testRepo.path,
-      encoding: 'utf-8',
-    }).trim()).toBe(initialCommit);
+    if (initialCommit === undefined) {
+      expect(() => execFileSync('git', ['rev-parse', '--verify', 'HEAD'], repoOptions)).toThrow();
+    } else {
+      expect(execFileSync('git', ['rev-parse', 'HEAD'], repoOptions).trim()).toBe(initialCommit);
+    }
     const doctorReport = await waitForFile(artifactRoot, 'workflow-maker-doctor.md');
     const reviewReport = await waitForFile(artifactRoot, 'workflow-maker-review.md');
     expect(readFileSync(doctorReport, 'utf-8')).toContain('Result: PASS');
@@ -1051,6 +1064,19 @@ steps:
     const completedScreen = compactScreen(await tui.visibleScreen());
     expect(completedScreen).toContain(artifactRoot);
     expect(completedScreen).toContain(doctorReport);
+    const summaryDirectory = join(testRepo.path, '.takt', 'summaries');
+    const [firstSummary] = readdirSync(summaryDirectory).filter((name) => name.endsWith('.html'));
+    expect(firstSummary).toBeDefined();
+    const firstSummaryPath = join(summaryDirectory, firstSummary!);
+    const firstHtml = readFileSync(firstSummaryPath, 'utf-8');
+    expect(firstHtml).toContain(initialCommit ?? 'Commit unavailable');
+    expect(firstHtml).toContain('workflows/review.yaml');
+    expect(firstHtml).toContain('+name: revised-review');
+    expect(firstHtml).toContain('workflow-maker-doctor.md — PASS');
+    expect(firstHtml).toContain('workflow-maker-review.md — approved');
+    expect(firstHtml).not.toContain('workflows/executed-maker-flow.yaml');
+    expect(firstHtml).not.toContain('Internal-only fixture');
+    expect(firstHtml).not.toContain('internal.txt');
     const firstSnapshot = snapshotDirectory(artifactRoot);
 
     await submitLine(tui, 'run the same approved request again');
@@ -1075,6 +1101,9 @@ steps:
     expect(artifacts).toHaveLength(2);
     expect(snapshotDirectory(artifactRoot)).toEqual(firstSnapshot);
     expect(artifacts[1]).not.toBe(artifacts[0]);
+    const successfulSummaries = readdirSync(summaryDirectory).filter((name) => name.endsWith('.html'));
+    expect(successfulSummaries).toHaveLength(2);
+    expect(readFileSync(firstSummaryPath, 'utf-8')).toBe(firstHtml);
 
     await submitLine(tui, 'run a request that fails');
     await tui.waitForOutput('TUI-MAKER-THIRD-REPLY-OK');
@@ -1107,6 +1136,7 @@ steps:
     expect(failedScreen).toContain(failedArtifactRoot);
     expect(failedScreen).toContain(failedDoctorReport);
     expect(failedScreen).toContain('SimulatedWorkflowMakerfixfailure');
+    expect(readdirSync(summaryDirectory).filter((name) => name.endsWith('.html'))).toEqual(successfulSummaries);
 
     await submitLine(tui, 'continue after the failed workflow');
     await tui.waitForOutput('TUI-AFTER-FAILURE-REPLY');
@@ -1158,8 +1188,9 @@ steps:
     await expect(tui.waitForExit()).resolves.toBe(0);
   }, 120_000);
 
-  it.each(['missing', 'unreadable'] as const)(
+  it.for(['missing', 'unreadable'] as const)(
     'should route a %s Doctor report through needs_fix before returning to the Maker TUI',
+    { timeout: 120_000 },
     async (doctorState, context) => {
       const scenarioPath = join(testRepo.path, `workflow-maker-doctor-${doctorState}.json`);
       writeFileSync(scenarioPath, JSON.stringify([
@@ -1266,7 +1297,6 @@ steps:
       await submitLine(tui, '/cancel');
       await expect(tui.waitForExit()).resolves.toBe(0);
     },
-    120_000,
   );
 
   it('should offer every interactive mode and cancel out of the selector', async () => {

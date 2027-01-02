@@ -1,0 +1,3 @@
+Match every submitted finding to the affected requirement, failing path and observable outcome. Preserve each source ID. When several findings describe the same failure, inspect the shared evidence once and apply it to each ID.
+
+For a previously settled issue, identify what changed in the requirement, code or evidence before reopening it. Distinguish a regression introduced by the repair from an existing defect and assess both against the current task scope. Investigate an adjacent path when it can change a required decision. Once all required items have a disposition or an explicit unresolved question, return the decision in the required format.
