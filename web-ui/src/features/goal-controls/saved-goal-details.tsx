@@ -1,5 +1,6 @@
-import { useEffect, useState, type RefObject } from 'react';
-import { getDirectorSavedGoalDetails } from '../../../public/api.js';
+import { useEffect, useRef, useState, type RefObject } from 'react';
+import { getDirectorSavedGoalDetails, getGoalSummary } from '../../../public/api.js';
+import { renderSummaryMedia, type SummaryPresentation } from '../../../public/summary-media.js';
 import type { SavedGoalDetails } from '../../../../src/features/web-ui/director-api.js';
 import { pollWhileVisible } from '../../shared/poll-while-visible.js';
 import { SpecificationButtons } from '../../shared/specification-buttons.js';
@@ -15,6 +16,25 @@ export function SavedGoalDetailsPanel({ goalId, acceptanceCriteriaVersion, fallb
 }) {
   const [state, setState] = useState<ReadState>({ kind: 'loading' });
   const [attempt, setAttempt] = useState(0);
+  const [summaryOpen, setSummaryOpen] = useState(false);
+  const [summary, setSummary] = useState<SummaryPresentation | 'failed'>();
+  const mediaContainer = useRef<HTMLDivElement>(null);
+  const hasSummary = state.kind === 'loaded' && state.details.hasSummary === true;
+  useEffect(() => {
+    const container = mediaContainer.current;
+    if (container === null) return;
+    renderSummaryMedia(container, summaryOpen && summary !== 'failed' ? summary?.media : undefined);
+  }, [summary, summaryOpen, hasSummary]);
+  useEffect(() => {
+    if (!summaryOpen) return;
+    const controller = new AbortController();
+    setSummary(undefined);
+    void getGoalSummary(goalId, acceptanceCriteriaVersion, controller.signal).then(
+      (value) => { if (!controller.signal.aborted) setSummary(value); },
+      () => { if (!controller.signal.aborted) setSummary('failed'); },
+    );
+    return () => controller.abort();
+  }, [goalId, acceptanceCriteriaVersion, summaryOpen]);
 
   useEffect(() => pollWhileVisible(async (signal) => {
     try {
@@ -55,6 +75,14 @@ export function SavedGoalDetailsPanel({ goalId, acceptanceCriteriaVersion, fallb
       {pullRequest !== undefined && <a href={pullRequest.url} target="_blank" rel="noopener noreferrer">PR #{pullRequest.number}</a>}
       {trackingIssue !== undefined && <a href={trackingIssue.url} target="_blank" rel="noopener noreferrer">Issue #{trackingIssue.number}</a>}
     </div>}
+    {state.details.hasSummary === true && <details onToggle={(event) => setSummaryOpen(event.currentTarget.open)}>
+      <summary>成果のまとめ</summary>
+      {summary === 'failed' ? <p role="status">成果のまとめを読み込めませんでした。</p>
+        : summary === undefined ? <p role="status">読み込み中</p>
+          : <iframe title="成果のまとめ" sandbox="" width="100%" height="480"
+            srcDoc={`<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'">${summary.html}`} />}
+      <div className="summary-media" ref={mediaContainer} />
+    </details>}
     {specifications !== undefined && <SpecificationButtons specifications={specifications} fallbackFocus={fallbackFocus} />}
   </>;
 }

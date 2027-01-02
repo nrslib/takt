@@ -9,6 +9,7 @@
 
 import { execFileSync } from 'node:child_process';
 import type { VcsProviderType } from '../../core/models/vcs-types.js';
+import { GIT_TRACE2_DISABLED } from '../task/git-environment-settings.js';
 
 export { VCS_PROVIDER_TYPES } from '../../core/models/vcs-types.js';
 export type { VcsProviderType } from '../../core/models/vcs-types.js';
@@ -104,6 +105,7 @@ export function getOriginRemoteUrl(cwd: string): string | undefined {
     const url = String(
       execFileSync('git', ['remote', 'get-url', 'origin'], {
         cwd,
+        env: { ...process.env, ...GIT_TRACE2_DISABLED },
         encoding: 'utf-8',
         stdio: ['ignore', 'pipe', 'ignore'],
       }),

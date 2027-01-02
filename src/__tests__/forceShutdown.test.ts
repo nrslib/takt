@@ -1,8 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { preparePoolForForcedShutdown } = vi.hoisted(() => ({
+const { preparePoolForForcedShutdown, stopSummaryCaptures, stopSummaryPublications } = vi.hoisted(() => ({
   preparePoolForForcedShutdown: vi.fn<() => Promise<void>>(),
+  stopSummaryCaptures: vi.fn<() => Promise<void>>(),
+  stopSummaryPublications: vi.fn<() => Promise<void>>(),
 }));
+
+vi.mock('../infra/pr-summary/capture.js', () => ({ stopSummaryCaptures }));
+vi.mock('../infra/pr-summary/publication-lifecycle.js', () => ({ stopSummaryPublications }));
 
 vi.mock('../infra/opencode/server-pool.js', () => ({
   prepareSharedServerPoolForForcedShutdown: preparePoolForForcedShutdown,
@@ -37,6 +42,8 @@ describe('forceExitAfterOpenCodeCleanup', () => {
   beforeEach(() => {
     vi.resetModules();
     preparePoolForForcedShutdown.mockReset();
+    stopSummaryCaptures.mockReset().mockResolvedValue(undefined);
+    stopSummaryPublications.mockReset().mockResolvedValue(undefined);
   });
 
   afterEach(() => {
@@ -70,6 +77,22 @@ describe('forceExitAfterOpenCodeCleanup', () => {
     expect(exit).toHaveBeenCalledWith(130);
   });
 
+  it('waits for capture cleanup even when the server cleanup rejects', async () => {
+    const capture = deferred<void>();
+    stopSummaryCaptures.mockReturnValue(capture.promise);
+    preparePoolForForcedShutdown.mockRejectedValueOnce(new Error('server stop not confirmed'));
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    const forceExitAfterOpenCodeCleanup = await getForceExitAfterOpenCodeCleanup();
+
+    const request = forceExitAfterOpenCodeCleanup();
+    await expectPromisePending(request);
+    expect(exit).not.toHaveBeenCalled();
+
+    capture.resolve();
+    await request;
+    expect(exit).toHaveBeenCalledWith(130);
+  });
+
   it('bounds a forced exit even when OpenCode cleanup never settles', async () => {
     vi.useFakeTimers();
     preparePoolForForcedShutdown.mockReturnValueOnce(new Promise(() => {}));
@@ -81,6 +104,39 @@ describe('forceExitAfterOpenCodeCleanup', () => {
     await vi.advanceTimersByTimeAsync(1);
     await request;
     expect(exit).toHaveBeenCalledOnce();
+    expect(exit).toHaveBeenCalledWith(130);
+  });
+
+  it('continues waiting for capture cleanup after the OpenCode deadline', async () => {
+    vi.useFakeTimers();
+    const capture = deferred<void>();
+    stopSummaryCaptures.mockReturnValue(capture.promise);
+    preparePoolForForcedShutdown.mockReturnValueOnce(new Promise(() => {}));
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    const forceExitAfterOpenCodeCleanup = await getForceExitAfterOpenCodeCleanup();
+
+    const request = forceExitAfterOpenCodeCleanup();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(exit).not.toHaveBeenCalled();
+
+    capture.resolve();
+    await request;
+    expect(exit).toHaveBeenCalledWith(130);
+  });
+
+  it('waits for PR summary publication cleanup after the OpenCode deadline', async () => {
+    vi.useFakeTimers();
+    const publication = deferred<void>();
+    stopSummaryPublications.mockReturnValue(publication.promise);
+    preparePoolForForcedShutdown.mockReturnValueOnce(new Promise(() => {}));
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    const forceExitAfterOpenCodeCleanup = await getForceExitAfterOpenCodeCleanup();
+
+    const request = forceExitAfterOpenCodeCleanup();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(exit).not.toHaveBeenCalled();
+    publication.resolve();
+    await request;
     expect(exit).toHaveBeenCalledWith(130);
   });
 

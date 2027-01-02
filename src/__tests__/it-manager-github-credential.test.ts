@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, existsSync, realpathSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, readdirSync, existsSync, realpathSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -14,6 +14,8 @@ import { prepareRuntimeEnvironment } from '../core/runtime/runtime-environment.j
 import { connectTestManagerMcp } from './helpers/manager-mcp.js';
 import { registerFixtureGoal } from './helpers/registered-goal.js';
 import { GoalStore } from '../infra/goals/store.js';
+import * as prCommand from '../infra/github/pr-command.js';
+import { readSummaryPage, summaryKey, withSummaryPublication } from '../infra/pr-summary/store.js';
 import { getGlobalConfigDir } from '../infra/config/paths.js';
 import { conversationId } from '../infra/conversations/identity.js';
 import { goalId, goalRecord } from './helpers/goal-fixtures.js';
@@ -47,11 +49,13 @@ const args = process.argv.slice(2);
 const repo = args.includes('--repo') ? args[args.indexOf('--repo') + 1] : process.env.TAKT_FIXTURE_GH_DEFAULT_REPO;
 const prListUrl = process.env.TAKT_FIXTURE_PR_LIST_URL;
 const prDetails = process.env.TAKT_FIXTURE_PR_DETAILS ? JSON.parse(process.env.TAKT_FIXTURE_PR_DETAILS) : undefined;
+const prBodyPath = process.env.TAKT_FIXTURE_PR_BODY_PATH;
 const finishPr = process.env.TAKT_FIXTURE_FINISH_PR ? JSON.parse(process.env.TAKT_FIXTURE_FINISH_PR) : undefined;
 if (process.env.TAKT_FIXTURE_GH_CALLS && args[0] === 'pr') {
   require('node:fs').appendFileSync(process.env.TAKT_FIXTURE_GH_CALLS, JSON.stringify({
     subcommand: args[1], hasAssignedToken: process.env.GH_TOKEN === 'fixture-account-a-value', repo,
     url: ['view', 'edit', 'comment'].includes(args[1]) ? args[2] : undefined,
+    fields: args[1] === 'view' ? args[4] : undefined,
     body: ['edit', 'comment'].includes(args[1]) ? args[args.indexOf('--body') + 1] : undefined,
   }) + '\\n');
 }
@@ -59,7 +63,7 @@ if (args[0] === 'auth' && args[1] === 'token') {
   if (process.env.GH_TOKEN || process.env.GITHUB_TOKEN) process.exit(90);
   if (args.at(-1) === 'missing') { process.stderr.write('untrusted-fixture-diagnostic'); process.exit(1); }
   if (args.at(-1) === 'slow-account') {
-    require('node:fs').writeFileSync(${JSON.stringify(join(root, 'slow-lookup'))}, '');
+    require('node:fs').writeFileSync(${JSON.stringify(join(root, 'slow-lookup'))}, String(process.pid));
     process.on('SIGTERM', () => {});
     setTimeout(() => process.stdout.write('fixture-slow-account-value'), 16_000);
     return;
@@ -108,11 +112,43 @@ if (args[0] === 'auth' && args[1] === 'token') {
 } else if (finishPr && args[0] === 'pr' && args[1] === 'comment') {
   if (process.env.GH_TOKEN !== 'fixture-account-a-value') process.exit(96);
 } else if (args[0] === 'pr' && args[1] === 'list') {
+  if (prDetails?.fixtureFailPrePushList) {
+    const actualHead = require('node:child_process').execFileSync('git', ['--git-dir', prDetails.fixtureRemote, 'rev-parse',
+      'refs/heads/' + prDetails.headRefName], { encoding: 'utf8' }).trim();
+    if (actualHead === prDetails.headRefOid) process.exit(1);
+  }
   process.stdout.write(JSON.stringify(prListUrl ? [{ number: 9, url: prListUrl }] : []));
 } else if (args[0] === 'pr' && args[1] === 'view' && prDetails) {
+  if (prBodyPath && require('node:fs').existsSync(prBodyPath)) {
+    prDetails.body = require('node:fs').readFileSync(prBodyPath, 'utf8');
+  }
+  if (prDetails.fixtureRemote && (args[4]?.includes('baseRefOid') || args[4]?.includes('isCrossRepository'))) {
+    const actualHead = require('node:child_process').execFileSync('git', ['--git-dir', prDetails.fixtureRemote, 'rev-parse',
+      'refs/heads/' + prDetails.headRefName], { encoding: 'utf8' }).trim();
+    if (prDetails.fixtureFailPrePushDetails && args[4].includes('baseRefOid') && actualHead === prDetails.headRefOid) {
+      process.exit(1);
+    }
+    if (actualHead !== prDetails.headRefOid) {
+      const fs = require('node:fs');
+      const marker = prBodyPath + (args[4].includes('baseRefOid') ? '.seen-summary-push' : '.seen-body-push');
+      if (prDetails.fixtureResponse === 'current SHA'
+        || (fs.existsSync(marker) && prDetails.fixtureResponse !== 'deadline')) prDetails.headRefOid = actualHead;
+      else fs.writeFileSync(marker, '');
+      if (args[4].includes('isCrossRepository')) {
+        if (prDetails.fixtureResponse === 'base') Object.assign(prDetails, { headRefOid: actualHead, baseRefName: 'release' });
+        if (prDetails.fixtureResponse === 'stale base') prDetails.baseRefName = 'release';
+        if (prDetails.fixtureResponse === 'head') prDetails.headRefName = 'another-branch';
+        if (prDetails.fixtureResponse === 'number') prDetails.url = prDetails.url.replace('/pull/9', '/pull/10');
+        if (prDetails.fixtureResponse === 'repository') prDetails.url = prDetails.url.replace('/project/', '/other/');
+        if (prDetails.fixtureResponse === 'fork') prDetails.isCrossRepository = true;
+        if (prDetails.fixtureResponse === 'third SHA') prDetails.headRefOid = 'c'.repeat(40);
+      }
+    }
+  }
   process.stdout.write(JSON.stringify(prDetails));
 } else if (args[0] === 'pr' && args[1] === 'edit' && prDetails) {
   if (process.env.GH_TOKEN !== 'fixture-account-a-value') process.exit(95);
+  if (prBodyPath) require('node:fs').writeFileSync(prBodyPath, args[args.indexOf('--body') + 1]);
 } else if (args[0] === 'pr' && args[1] === 'create') {
   if (process.env.GH_TOKEN !== 'fixture-account-a-value') process.exit(93);
   process.stdout.write(process.env.TAKT_FIXTURE_CREATE_PR_URL || (repo
@@ -150,6 +186,26 @@ async function createFixtureWorkerGoal() {
     'name: held\nsteps:\n  - name: hold\n    persona: coder\n    instruction: "{task}"\n    rules:\n      - condition: when(true)\n        next: COMPLETE\n');
   return goal;
 }
+
+it('closes a PR summary worker and its running credential subprocess', async () => {
+  const goal = await createFixtureWorkerGoal();
+  assignFixtureAccount('slow-account');
+  const host = new BuiltinProjectHost(root, getGlobalConfigDir(), vi.fn());
+  const refresh = expect(host.refreshPrSummary({ goalId: goal.id, number: 9, url: 'https://github.com/example/project/pull/9',
+    managerId: conversationId({ kind: 'repository', repositoryDirectory: root }),
+    head: fixtureGit('rev-parse', 'HEAD'), headBranch: goal.branch, baseBranch: 'main',
+  })).rejects.toBeInstanceOf(Error);
+  try {
+    const marker = join(root, 'slow-lookup');
+    await vi.waitFor(() => expect(existsSync(marker)).toBe(true), { timeout: 15_000 });
+    const pid = Number(readFileSync(marker, 'utf8'));
+    expect(pid).toBeGreaterThan(0);
+    expect(() => process.kill(pid, 0)).not.toThrow();
+    await host.close();
+    await refresh;
+    expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }));
+  } finally { await host.close(); }
+}, 30_000);
 
 it('answers IPC during a stalled account lookup and lets the running sibling complete after preparation fails', async () => {
   const goal = await createFixtureWorkerGoal();
@@ -492,7 +548,7 @@ it.each(['inherited', 'missing', 'empty'] as const)('preserves non-secret multi-
   }
 });
 
-async function createFixtureGoalPublication(managerSettings = '') {
+async function createFixtureGoalPublication(managerSettings = '', summaryEnabled = true) {
   const git = (args: string[], input?: string) => execFileSync('git', args, { cwd: root, input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim();
   const tree = git(['mktree'], '');
   const author = ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test'];
@@ -500,7 +556,8 @@ async function createFixtureGoalPublication(managerSettings = '') {
   git(['update-ref', 'refs/heads/main', initial]);
   mkdirSync(join(root, '.takt'));
   writeFileSync(join(root, '.takt', 'config.yaml'),
-    'provider: mock\nvcs_provider: github\nbranch_name_strategy: romaji\nmanager:\n  main_merge: approve\n  auto_run: false\n' + managerSettings);
+    'provider: mock\nvcs_provider: github\nbranch_name_strategy: romaji\nmanager:\n  main_merge: approve\n  auto_run: false\n'
+    + managerSettings + (summaryEnabled ? '' : 'pr_summary:\n  enabled: false\n'));
   const remote = join(root, '.takt', 'origin.git'); git(['init', '--bare', '--quiet', remote]);
   git(['remote', 'add', 'origin', remote]); git(['push', 'origin', 'main']);
   const goal = await registerFixtureGoal(root);
@@ -542,7 +599,7 @@ type RepositoryPushScenario = 'matched' | 'mismatched' | 'unknown-login' | 'expi
   | 'existing-base-mismatch' | 'created-url-mismatch' | 'cleanup-failed' | 'mismatch-with-cleanup-failed';
 
 interface RepositorySshCall {
-  operation: 'config' | 'authenticate' | 'close' | 'push';
+  operation: 'config' | 'authenticate' | 'close' | 'observe' | 'push';
   socket?: string;
   args: string[];
   tokenKeys: string[];
@@ -597,8 +654,9 @@ const net = require('node:net');
 const args = process.argv.slice(2);
 const scenario = ${JSON.stringify(scenario)};
 const socket = args.includes('-S') ? args[args.indexOf('-S') + 1] : undefined;
+const command = args.at(-1);
 const operation = args.includes('-G') ? 'config' : args.includes('-M') ? 'authenticate'
-  : args.includes('-O') ? 'close' : 'push';
+  : args.includes('-O') ? 'close' : command.startsWith('git-upload-pack ') ? 'observe' : 'push';
 const config = Array.from({ length: Number(process.env.GIT_CONFIG_COUNT || 0) }, (_, index) => process.env['GIT_CONFIG_KEY_' + index]);
 fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ operation, socket, args,
   tokenKeys: Object.keys(process.env).filter((key) => ['GH_TOKEN', 'GITHUB_TOKEN', 'TAKT_REMOTE_GIT_TOKEN'].includes(key)),
@@ -637,10 +695,14 @@ if (operation === 'config') {
 } else {
   if (scenario === 'expired-socket') {
     if (args.includes('-oProxyCommand=false')) process.exit(255);
-  } else if (!fs.statSync(socket).isSocket() || args.at(-1) !== "git-receive-pack 'example/project.git'") {
+  } else if (!fs.statSync(socket).isSocket() || command !== (operation === 'observe'
+    ? "git-upload-pack 'example/project.git'" : "git-receive-pack 'example/project.git'")) {
     process.exit(255);
   }
-  const received = cp.spawnSync(${JSON.stringify(git)}, ['receive-pack', ${JSON.stringify(remote)}], { stdio: 'inherit' });
+  if (operation === 'observe' && process.env.TAKT_FIXTURE_FAIL_REF === '1') process.exit(1);
+  const received = cp.spawnSync(${JSON.stringify(git)}, [
+    operation === 'observe' ? 'upload-pack' : 'receive-pack', ${JSON.stringify(remote)},
+  ], { stdio: 'inherit' });
   process.exit(received.status === null ? 255 : received.status);
 }
 `, { mode: 0o700 });
@@ -652,7 +714,11 @@ it.runIf(process.platform !== 'win32').each<RepositoryPushScenario>([
   'cleanup-failed', 'mismatch-with-cleanup-failed',
 ])(
   'uses the repository push transport at the goal publication boundary (%s)', async (scenario) => {
-    const { git, remote, goal, sha } = await createFixtureGoalPublication('  goal_pr_push_auth: repository\n');
+    const { git, remote, goal, sha } = await createFixtureGoalPublication('  goal_pr_push_auth: repository\n', scenario === 'existing-with-alias');
+    const baseSha = git(['--git-dir', remote, 'rev-parse', 'main']);
+    if (scenario === 'existing-with-alias') {
+      git(['--git-dir', remote, 'update-ref', `refs/heads/${goal.branch}`, baseSha]);
+    }
     if (scenario === 'unassigned') {
       vi.stubEnv('GH_TOKEN', 'fixture-account-a-value');
       git(['config', 'credential.helper', '!gh auth git-credential']);
@@ -684,9 +750,12 @@ it.runIf(process.platform !== 'win32').each<RepositoryPushScenario>([
       vi.stubEnv('TAKT_FIXTURE_PR_LIST_URL', listedUrl);
       vi.stubEnv('TAKT_FIXTURE_PR_DETAILS', JSON.stringify({
         url: expectedPr, headRefName: goal.branch,
+        headRefOid: scenario === 'existing-with-alias' ? baseSha : sha, baseRefOid: baseSha,
+        ...(scenario === 'existing-with-alias' ? { fixtureRemote: remote } : {}),
         baseRefName: scenario === 'existing-base-mismatch' ? 'other-base' : 'main', isCrossRepository: false,
         body: 'Before\n<!-- takt:goal-pr:start -->\nOld evidence\n<!-- takt:goal-pr:end -->\n' + releaseNote + '\nAfter',
       }));
+      if (scenario === 'existing-with-alias') vi.stubEnv('TAKT_FIXTURE_PR_BODY_PATH', join(root, 'pr-body'));
     }
     if (scenario === 'created-url-mismatch') vi.stubEnv('TAKT_FIXTURE_CREATE_PR_URL', 'https://github.com/example/other/pull/9');
     vi.stubEnv('TAKT_REMOTE_GIT_TOKEN', 'unrelated-fixture-credential');
@@ -718,7 +787,7 @@ it.runIf(process.platform !== 'win32').each<RepositoryPushScenario>([
       const records = <T>(path: string): T[] => existsSync(path)
         ? readFileSync(path, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as T) : [];
       const ssh = records<RepositorySshCall>(sshCalls);
-      const gh = records<{ subcommand: string; hasAssignedToken: boolean; repo?: string; url?: string; body?: string }>(ghCalls);
+      const gh = records<{ subcommand: string; hasAssignedToken: boolean; repo?: string; url?: string; body?: string; fields?: string }>(ghCalls);
       if (scenario === 'changed-goal-branch') {
         expect(response.isError).toBe(true);
         expect(saved.status).toBe('created');
@@ -739,16 +808,30 @@ it.runIf(process.platform !== 'win32').each<RepositoryPushScenario>([
       expect(ref).toBe(received ? `${sha}\trefs/heads/${goal.branch}` : '');
       if (scenario === 'existing-with-alias') {
         expect(saved.pullRequest?.url).toBe(expectedPr);
-        expect(gh.map(({ subcommand, hasAssignedToken, url }) => ({ subcommand, hasAssignedToken, url }))).toEqual([
+        const firstEdit = gh.findIndex(({ subcommand }) => subcommand === 'edit');
+        expect(gh.slice(0, firstEdit).filter(({ fields }) => fields?.includes('isCrossRepository'))).toHaveLength(2);
+        expect(gh.slice(0, firstEdit + 1).map(({ subcommand, hasAssignedToken, url }) => ({ subcommand, hasAssignedToken, url }))).toEqual([
           { subcommand: 'list', hasAssignedToken: true },
+          { subcommand: 'view', hasAssignedToken: true, url: expectedPr },
+          { subcommand: 'list', hasAssignedToken: true },
+          { subcommand: 'view', hasAssignedToken: true, url: expectedPr },
           { subcommand: 'view', hasAssignedToken: true, url: expectedPr },
           { subcommand: 'edit', hasAssignedToken: true, url: expectedPr },
         ]);
-        expect(gh[0]?.repo).toBe(expectedRepo);
-        expect(gh[2]?.body).toContain('Before\n<!-- takt:goal-pr:start -->');
-        expect(gh[2]?.body).toContain('Verified result');
-        expect(gh[2]?.body).toContain('<!-- takt:goal-pr:end -->\n' + releaseNote + '\nAfter');
-        expect(gh[2]?.body).not.toContain('Old evidence');
+        expect(gh.filter(({ subcommand }) => subcommand === 'list').map(({ repo }) => repo)).toEqual([expectedRepo, expectedRepo]);
+        expect(gh[firstEdit]?.body).toContain('Before\n<!-- takt:goal-pr:start -->');
+        expect(gh[firstEdit]?.body).toContain('Verified result');
+        expect(gh[firstEdit]?.body).toContain('<!-- takt:goal-pr:end -->\n' + releaseNote + '\nAfter');
+        expect(gh[firstEdit]?.body).not.toContain('Old evidence');
+        const summaryCalls = gh.slice(firstEdit + 1);
+        expect(summaryCalls.map(({ subcommand }) => subcommand)).toEqual(['view', 'view', 'view', 'view', 'view', 'edit']);
+        expect(summaryCalls.every(({ hasAssignedToken, url }) => hasAssignedToken && url === expectedPr)).toBe(true);
+        expect(summaryCalls.at(-1)?.body).toContain('<!-- takt:pr-summary:start -->');
+        expect(summaryCalls.at(-1)?.body).toContain('Verified result');
+        const directory = join(root, '.takt', 'summaries');
+        const pages = readdirSync(directory).filter((name) => name.endsWith('.html'));
+        expect(pages).toHaveLength(1);
+        expect(readFileSync(join(directory, pages[0]!), 'utf8')).toContain(sha);
       } else if (scenario === 'existing-base-mismatch') {
         expect(gh.map(({ subcommand }) => subcommand)).toEqual(['list', 'view']);
         expect(gh[0]?.repo).toBe(expectedRepo);
@@ -812,6 +895,126 @@ it.runIf(process.platform !== 'win32').each<RepositoryPushScenario>([
     }
   },
 );
+
+it.runIf(process.platform !== 'win32').each([
+  ['resubmission', 'deadline', true, 'none'], ['preparation retry', 'deadline', true, 'none'],
+  ['preparation retry', 'delayed', true, 'none'], ['resubmission', 'base', true, 'none'],
+  ['resubmission', 'head', true, 'none'], ['resubmission', 'number', true, 'none'],
+  ['resubmission', 'repository', true, 'none'], ['resubmission', 'fork', true, 'none'],
+  ['resubmission', 'third SHA', true, 'none'], ['resubmission', 'delayed', false, 'none'],
+  ['preparation retry', 'delayed', false, 'none'], ['resubmission', 'stale base', false, 'none'],
+  ['preparation retry', 'number', false, 'none'], ['resubmission', 'repository', false, 'none'],
+  ['resubmission', 'head', false, 'none'], ['resubmission', 'fork', false, 'none'],
+  ['resubmission', 'delayed', true, 'details'], ['preparation retry', 'delayed', true, 'details'],
+  ['preparation retry', 'deadline', true, 'details'], ['resubmission', 'third SHA', true, 'details'],
+  ['preparation retry', 'number', true, 'details'],
+  ['resubmission', 'delayed', true, 'list'], ['resubmission', 'deadline', true, 'list'],
+  ['resubmission', 'third SHA', true, 'list'], ['resubmission', 'number', true, 'list'],
+  ['resubmission', 'stale SHA', true, 'ref'], ['preparation retry', 'stale SHA', true, 'ref'],
+  ['resubmission', 'current SHA', true, 'ref'], ['preparation retry', 'current SHA', true, 'ref'],
+  ['resubmission', 'stale base', true, 'ref'],
+] as const)('checks repository-authenticated goal %s with %s (summary enabled: %s, pre-push failure: %s)',
+async (phase, response, summaryEnabled, prePushFailure) => {
+  const { git, remote, goal, sha } = await createFixtureGoalPublication('  goal_pr_push_auth: repository\n', summaryEnabled);
+  const oldHead = git(['rev-parse', 'main']);
+  git(['--git-dir', remote, 'update-ref', `refs/heads/${goal.branch}`, oldHead]);
+  git(['remote', 'set-url', 'origin', 'git@github-fixture:example/project.git']);
+  assignFixtureAccount('account-a');
+  vi.stubEnv('GH_REPO', undefined);
+  vi.stubEnv('GIT_SSH', undefined);
+  vi.stubEnv('GIT_SSH_COMMAND', undefined);
+  vi.stubEnv('GIT_SSH_VARIANT', undefined);
+  vi.stubEnv('GIT_ALLOW_PROTOCOL', 'file:ssh');
+  const sshCalls = join(root, 'ssh-calls');
+  const ghCalls = join(root, 'gh-calls');
+  const bodyPath = join(root, 'pr-body');
+  const pullRequest = { url: 'https://github.com/example/project/pull/9', number: 9 };
+  const hasPublishedSummary = summaryEnabled || phase === 'resubmission';
+  const oldSummary = '<!-- takt:pr-summary:start -->\nOld summary\n<!-- takt:pr-summary:end -->';
+  const bodySuffix = hasPublishedSummary ? `\nAfter\n${oldSummary}` : '\nAfter';
+  const oldBody = 'Before\n<!-- takt:goal-pr:start -->\nOld verification\n<!-- takt:goal-pr:end -->' + bodySuffix;
+  writeFileSync(bodyPath, oldBody);
+  writeRepositorySshFixture(remote, goal.branch, 'existing-with-alias', sshCalls);
+  vi.stubEnv('TAKT_FIXTURE_FAIL_REF', prePushFailure === 'ref' ? '1' : undefined);
+  vi.stubEnv('TAKT_FIXTURE_GH_CALLS', ghCalls);
+  vi.stubEnv('TAKT_FIXTURE_PR_LIST_URL', pullRequest.url);
+  vi.stubEnv('TAKT_FIXTURE_PR_BODY_PATH', bodyPath);
+  vi.stubEnv('TAKT_FIXTURE_PR_DETAILS', JSON.stringify({ url: pullRequest.url, headRefOid: oldHead, baseRefOid: oldHead,
+    headRefName: goal.branch, baseRefName: 'main', isCrossRepository: false, fixtureRemote: remote, fixtureResponse: response,
+    fixtureFailPrePushDetails: prePushFailure === 'details' || prePushFailure === 'ref',
+    fixtureFailPrePushList: prePushFailure === 'list' }));
+  const key = summaryKey('pr', pullRequest.url);
+  const savedHtml = hasPublishedSummary ? `<h1>${oldHead}</h1>` : undefined;
+  if (savedHtml !== undefined) {
+    await withSummaryPublication(root, key, new AbortController().signal, (write) =>
+      write(savedHtml, { head: oldHead, title: 'Old verification', published: true }));
+  }
+  const humanChecks = 'Inspect result.txt';
+  await new GoalStore(root).update(goal.id, (current) => ({ ...current, status: 'awaiting_merge',
+    pullRequest: phase === 'resubmission' ? pullRequest : undefined,
+    completion: { goalBranch: goal.branch, goalSha: phase === 'resubmission' ? oldHead : sha, targetBranch: 'main',
+      summary: 'Verified result', humanChecks, instructions: [], changeSummary: { filesChanged: 1, additions: 1, deletions: 0,
+        files: [{ path: 'result.txt', additions: 1, deletions: 0 }], truncated: false, totalsTruncated: false } },
+  }));
+  const deadline = new AbortController();
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  const command = prCommand.runPrCommand;
+  const commandSpy = vi.spyOn(prCommand, 'runPrCommand');
+  const timeoutSpy = vi.spyOn(AbortSignal, 'timeout');
+  if (response === 'deadline') {
+    timeoutSpy.mockImplementation((ms) => ms === 90_000 ? deadline.signal : timeout(ms));
+    let reads = 0;
+    commandSpy.mockImplementation(async (...args) => {
+      const result = await command(...args);
+      const fields = args[0][4];
+      if (fields?.includes('headRefOid') && fields.includes('isCrossRepository') && ++reads === 2) deadline.abort();
+      return result;
+    });
+  }
+  const connection = await connectTestManagerMcp(root);
+  try {
+    const result = await connection.client.callTool({ name: 'takt_complete_goal', arguments: {
+      cwd: root, goalId: goal.id, expectedSha: sha, summary: 'Verified result', humanChecks,
+    } });
+    expect(git(['--git-dir', remote, 'rev-parse', goal.branch])).toBe(sha);
+    expect(readFileSync(sshCalls, 'utf8').trim().split('\n').map((line) => JSON.parse(line).operation)
+      .filter((operation) => operation === 'push')).toHaveLength(1);
+    const updatesBody = response === 'delayed' || response === 'current SHA';
+    const associatesPr = response === 'deadline' || updatesBody;
+    const succeeds = associatesPr || response === 'stale SHA';
+    expect(result.isError, firstTextContent(result.content)).toBe(succeeds ? undefined : true);
+    const saved = await new GoalStore(root).get(goal.id);
+    expect(saved).toMatchObject({ status: 'awaiting_merge', completion: { goalSha: sha } });
+    expect(saved.pullRequest).toEqual(phase === 'resubmission' || associatesPr ? pullRequest : undefined);
+    const commands = readFileSync(ghCalls, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    expect(commands.filter(({ subcommand }) => subcommand === 'list')).toHaveLength(summaryEnabled ? 2 : 1);
+    const edits = commands.filter(({ subcommand }) => subcommand === 'edit');
+    const body = readFileSync(bodyPath, 'utf8');
+    if (updatesBody) {
+      expect(edits).toHaveLength(summaryEnabled ? 2 : 1);
+      expect(edits[0]).toMatchObject({ url: pullRequest.url, hasAssignedToken: true });
+      expect(body).toContain('Verified result');
+    } else {
+      expect(edits).toEqual([]);
+      expect(body).toBe(oldBody);
+    }
+    if (!summaryEnabled) {
+      expect(commands.map(({ subcommand }) => subcommand)).toEqual(succeeds ? ['list', 'view', 'edit'] : ['list', 'view']);
+      expect(commands[1]).toMatchObject({ url: pullRequest.url, hasAssignedToken: true,
+        fields: expect.stringContaining('isCrossRepository') });
+      expect(body.slice(body.indexOf('<!-- takt:goal-pr:end -->') + '<!-- takt:goal-pr:end -->'.length)).toBe(bodySuffix);
+    }
+    if (summaryEnabled && updatesBody) {
+      expect((await readSummaryPage(root, key))?.toString()).toContain(sha);
+    } else {
+      expect((await readSummaryPage(root, key))?.toString()).toBe(savedHtml);
+    }
+  } finally {
+    commandSpy.mockRestore();
+    timeoutSpy.mockRestore();
+    await connection.dispose();
+  }
+});
 
 it.runIf(process.platform !== 'win32').each(['prepare', 'merge'] as const)(
   'uses repository SSH to retry the saved goal PR %s after an OAuth push refusal', async (until) => {
@@ -954,11 +1157,15 @@ ${repairsReview ? `  - name: review
       expect(git(['rev-parse', goal.branch])).toBe(head);
       expect(git(['--git-dir', remote, 'rev-parse', 'main'])).toBe(base);
       const ssh = readFileSync(sshCalls, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as RepositorySshCall);
-      const operations = ['config', 'authenticate', 'push', 'close'];
-      expect(ssh.map((call) => call.operation)).toEqual(repairsReview ? [...operations, ...operations] : operations);
+      const operations = ['config', 'authenticate', 'observe', 'push', 'close'];
+      expect(ssh.map((call) => call.operation)).toEqual(repairsReview
+        ? [...operations, 'config', 'authenticate', 'push', 'close'] : operations);
       for (const [index, call] of ssh.entries()) {
         if (call.operation === 'authenticate') expect(call.args.at(-1)).toBe(`git@${pushHost}`);
-        if (call.operation === 'push') {
+        if (call.operation === 'observe') {
+          expect(call.socket).toBe(ssh[index - 1]?.socket);
+          expect(call.args.at(-1)).toBe("git-upload-pack 'example/project.git'");
+        } else if (call.operation === 'push') {
           expect(call.socket).toBe(ssh[index - 1]?.socket);
           expect(call.args.at(-1)).toBe("git-receive-pack 'example/project.git'");
         }

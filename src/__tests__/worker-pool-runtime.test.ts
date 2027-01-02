@@ -1,3 +1,6 @@
+import { conversationId } from '../infra/conversations/identity.js';
+import { DirectorManagerStateStore } from '../infra/director/managerState.js';
+import { goalRecord } from './helpers/goal-fixtures.js';
 import { expect, it, vi } from 'vitest';
 import { doubles, prepareMergeRetry } from './helpers/worker-pool-runtime-fixture.js';
 import { BuiltinProjectRuntime } from '../features/workerPool/builtinProjectRuntime.js';
@@ -9,6 +12,61 @@ import { withManagerGithubAccountAsync } from '../features/manager/githubAccount
 import { GithubAccountUnavailableError } from '../infra/github/account-context.js';
 import { executionEnvironment, withExecutionEnvironment, withRefreshedExecutionEnvironment } from '../shared/utils/execution-env.js';
 import { TaskExecutionSupersededError } from '../infra/task/taskExecutionOwnership.js';
+import * as goalNotifications from '../features/manager/notifications.js';
+import * as goalIntegration from '../infra/goals/integration.js';
+import * as prSummary from '../infra/pr-summary/service.js';
+
+it.each(['stale assignment', 'fired Manager'] as const)('checks %s before resolving PR summary credentials', async (reason) => {
+  const cwd = '/project';
+  const managerId = conversationId({ kind: 'repository', repositoryDirectory: cwd });
+  const observation = { goalId: goalRecord().id, managerId,
+    url: 'https://github.com/team/project/pull/1', number: 1, headBranch: 'goal', baseBranch: 'main', head: 'a'.repeat(40) };
+  const fired = vi.spyOn(DirectorManagerStateStore.prototype, 'isFired').mockResolvedValue(reason === 'fired Manager');
+  const rejected = new BuiltinProjectRuntime(reason === 'stale assignment' ? '/formerly-assigned' : cwd, vi.fn(), vi.fn());
+  const active = new BuiltinProjectRuntime(cwd, vi.fn(), vi.fn());
+  try {
+    await expect(rejected.refreshPrSummary(observation, Date.now() + 30_000)).rejects.toThrow();
+    expect(fired).toHaveBeenCalledTimes(reason === 'fired Manager' ? 1 : 0);
+    expect(withManagerGithubAccountAsync).not.toHaveBeenCalled();
+
+    fired.mockResolvedValue(false);
+    vi.mocked(withManagerGithubAccountAsync).mockResolvedValueOnce(undefined);
+    await expect(active.refreshPrSummary(observation, Date.now() + 30_000)).resolves.toBeUndefined();
+    expect(withManagerGithubAccountAsync).toHaveBeenCalledExactlyOnceWith(
+      expect.any(String), managerId, expect.any(Function), expect.any(AbortSignal), expect.any(Number));
+  } finally {
+    fired.mockRestore();
+    await Promise.all([active.close(), rejected.close()]);
+  }
+});
+
+it('uses the PR refresh signal for a recovered publication notification', async () => {
+  const cwd = '/project';
+  const previous = goalRecord();
+  const pullRequest = { number: 1, url: 'https://github.com/team/project/pull/1' };
+  const current = { ...previous, pullRequest };
+  const observation = { ...pullRequest, goalId: previous.id, managerId: conversationId({ kind: 'repository', repositoryDirectory: cwd }),
+    headBranch: previous.branch, baseBranch: previous.integrationBranch, head: 'a'.repeat(40) };
+  const runtime = new BuiltinProjectRuntime(cwd, vi.fn(), vi.fn());
+  const fired = vi.spyOn(DirectorManagerStateStore.prototype, 'isFired').mockResolvedValue(false);
+  const recover = vi.spyOn(goalIntegration, 'recoverObservedGoalPullRequest').mockResolvedValue({ previous, current });
+  const notify = vi.spyOn(goalNotifications, 'sendSavedGoalNotifications').mockResolvedValue();
+  const refresh = vi.spyOn(prSummary, 'refreshObservedGoalPrSummary').mockResolvedValue();
+  vi.stubEnv('TAKT_NOTIFY_WEBHOOK', 'https://example.test/webhook');
+  try {
+    await runtime.refreshPrSummary(observation, Date.now() + 30_000);
+    const signal = recover.mock.calls[0]![4];
+    expect(notify).toHaveBeenCalledExactlyOnceWith(cwd, previous, current, 'https://example.test/webhook', false, signal);
+    expect(refresh).toHaveBeenCalledExactlyOnceWith(cwd, observation.goalId, observation, signal, expect.any(Function));
+  } finally {
+    vi.unstubAllEnvs();
+    refresh.mockRestore();
+    notify.mockRestore();
+    recover.mockRestore();
+    fired.mockRestore();
+    await runtime.close();
+  }
+});
 
 it('reports eligible tasks without claiming them and preserves project concurrency', async () => {
   const runtime = new BuiltinProjectRuntime('/project', vi.fn(), vi.fn());

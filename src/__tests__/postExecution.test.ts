@@ -23,6 +23,7 @@ const {
   mockWritePrivateFile,
   mockRunCaccia,
   mockRunLinkedMergeSafely,
+  mockSavePublishedPrSummary,
 } =
   vi.hoisted(() => ({
     mockAutoCommitAndPush: vi.fn(),
@@ -39,12 +40,18 @@ const {
     mockWritePrivateFile: vi.fn(),
     mockRunCaccia: vi.fn(),
     mockRunLinkedMergeSafely: vi.fn(),
+    mockSavePublishedPrSummary: vi.fn(),
     mockStripTaktManagedPrMarker: vi.fn((body: string) => body
       .split('<!-- takt:managed -->')
       .join('')
       .replace(/\n{3,}/g, '\n\n')
       .trimEnd()),
   }));
+
+vi.mock('../infra/pr-summary/service.js', async (original) => ({
+  ...await original<typeof import('../infra/pr-summary/service.js')>(),
+  savePublishedPrSummary: mockSavePublishedPrSummary,
+}));
 
 vi.mock('../shared/utils/private-file.js', () => ({
   readPrivateFileState: (...args: unknown[]) => mockReadPrivateFileState(...args),
@@ -100,6 +107,7 @@ vi.mock('../shared/utils/index.js', async (importOriginal) => ({
   createLogger: () => ({
     info: vi.fn(),
     debug: vi.fn(),
+    warn: vi.fn(),
     error: vi.fn(),
   }),
 }));
@@ -622,13 +630,21 @@ describe('postExecutionFlow', () => {
     });
     mockFindExistingPr.mockReturnValue(undefined);
 
+    const summaryRun = { task: baseOptions.task, runDirectory: '/clone/.takt/runs/example',
+      reportDirectory: '/clone/.takt/runs/example/reports' };
     const result = await postExecutionFlow({
       ...baseOptions,
+      summaryRun,
       shouldPublishBranchToOrigin: true,
     });
 
     expect(mockPushBranch).toHaveBeenCalledWith('/project', 'task/fix-the-bug');
     expect(mockCreatePullRequest).toHaveBeenCalled();
+    expect(mockSavePublishedPrSummary).toHaveBeenCalledWith(expect.objectContaining({
+      cwd: '/project', executionDirectory: '/clone', head: 'abc123'.padEnd(40, '0'),
+      url: 'https://github.com/org/repo/pull/1', headBranch: 'task/fix-the-bug', baseBranch: 'main', run: summaryRun,
+    }));
+    expect(mockCreatePullRequest.mock.invocationCallOrder[0]).toBeLessThan(mockSavePublishedPrSummary.mock.invocationCallOrder[0]!);
     expect(result.prUrl).toBe('https://github.com/org/repo/pull/1');
     expect(result.prFailed).toBeUndefined();
   });

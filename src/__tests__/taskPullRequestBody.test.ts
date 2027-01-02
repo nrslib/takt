@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildTaskPullRequestBody } from '../features/tasks/list/taskPullRequestActions.js';
-import type { RunReportSummary } from '../features/tasks/list/runReportSummary.js';
+import type { RunReportSummary } from '../core/workflow/run/run-report-summary.js';
 
 const reportSummary: RunReportSummary = {
   fulfilledRequirements: ['requirement forwarded to PR'],

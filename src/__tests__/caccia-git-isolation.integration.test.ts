@@ -57,6 +57,11 @@ vi.mock('../infra/github/pr.js', async (importOriginal) => {
   };
 });
 
+vi.mock('../infra/pr-summary/service.js', async (original) => ({
+  ...await original<typeof import('../infra/pr-summary/service.js')>(),
+  savePublishedPrSummary: vi.fn(),
+}));
+
 vi.mock('../features/tasks/execute/workflowExecutionApi.js', () => ({
   runWorkflowExecution: (...args: unknown[]) => Reflect.apply(mockRunWorkflowExecution, undefined, args),
 }));
@@ -415,7 +420,7 @@ describe('Caccia real Git isolation', () => {
     expect(existsSync(probe.markerPath)).toBe(true); rmSync(probe.markerPath);
     writeFileSync(join(fixture.projectCwd, '.takt/config.yaml'), `vcs_provider: github\nallow_git_filters: ${allowGitFilters}\n`);
     invalidateAllResolvedConfigCache();
-    mockFetchCacciaPullRequestDetails.mockReset().mockResolvedValue({ number: 42, title: 'Review fixes', body: '', headBranch: fixture.branch,
+    mockFetchCacciaPullRequestDetails.mockReset().mockResolvedValue({ number: 42, prUrl: 'https://github.com/org/repo/pull/42', title: 'Review fixes', body: '', headBranch: fixture.branch,
       headSha, headRepositoryUrl: fixture.bareRemote, headRepositoryPushUrls: [fixture.bareRemote] });
     mockFetchCodeRabbitReviewStatus.mockReset().mockReturnValue({ headSha, hasCodeRabbitPost: true, reviewedHeadShas: [headSha] });
     mockFetchCodeRabbitReviewThreads.mockReset().mockReturnValue([{ id: 'thread-42', author: 'coderabbitai', body: 'Correct the PR.', replies: [] }]);
@@ -474,6 +479,7 @@ describe('Caccia real Git isolation', () => {
       expect(prNumber).toBe(42);
       return {
         number: 42,
+        prUrl: 'https://github.com/org/repo/pull/42',
         title: 'Review fixes', body: '',
         headBranch: 'caccia/pr-42',
         headSha: 'head-sha',
@@ -537,6 +543,7 @@ describe('Caccia real Git isolation', () => {
 
     mockFetchCacciaPullRequestDetails.mockReturnValue({
       number: 42,
+      prUrl: 'https://github.com/org/repo/pull/42',
       title: 'Review fixes', body: '',
       headBranch: 'caccia/pr-42',
       headSha: 'head-sha',
@@ -644,6 +651,7 @@ describe('Caccia real Git isolation', () => {
       expect(prNumber).toBe(42);
       return {
         number: 42,
+        prUrl: 'https://github.com/org/repo/pull/42',
         title: 'Review fixes', body: '',
         headBranch: branch,
         headSha: initialHeadSha,

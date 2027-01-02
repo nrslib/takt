@@ -4,6 +4,11 @@ import { GITHUB_ACCOUNT_GIT_CONFIG } from '../../shared/utils/github-account-git
 import { hasAssignedGithubAccount } from '../../shared/utils/execution-env.js';
 
 export const FILTER_CONFIG_ARGS = ['config', '--name-only', '--get-regexp', '^filter\\..*\\.(clean|smudge|process|required)$'];
+export const GIT_TRACE2_DISABLED = {
+  GIT_TRACE2: '0',
+  GIT_TRACE2_PERF: '0',
+  GIT_TRACE2_EVENT: '0',
+};
 const assignedGithubAccountEnvironments = new WeakSet<NodeJS.ProcessEnv>();
 
 const VCS_TOKEN_KEYS = new Set([

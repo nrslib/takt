@@ -6,11 +6,12 @@ import { GoalStore } from '../../infra/goals/store.js';
 import { toTaskInfo } from '../../infra/task/mapper.js';
 import { isGoalPaused } from '../../infra/goals/state.js';
 import { resolveManagerConfig } from '../../infra/config/managerConfig.js';
-import { invalidateGlobalConfigCache, resolveWorkflowConfigValues } from '../../infra/config/index.js';
+import { invalidateGlobalConfigCache, resolveConfigValue, resolveWorkflowConfigValues } from '../../infra/config/index.js';
 import { acquireProjectExecutionLock, getProjectExecutionOwner, ProjectExecutionAlreadyRunningError,
   type ProjectExecutionLock } from '../../infra/task/project-execution-lock.js';
 import { saveManagerEvent } from '../../infra/goals/events.js';
-import { publishGoalTaskCompletion } from '../manager/notifications.js';
+import { publishGoalTaskCompletion, resolveManagerNotificationOptions, sendSavedGoalNotifications } from '../manager/notifications.js';
+import { deliverSlackPrState } from '../manager/slackPrFailureDelivery.js';
 import { executeRunTaskAndCompleteWithDetails } from '../tasks/execute/runTaskExecution.js';
 import { CLAIM_RETRY_INTERVAL_MS, failInterruptedTasksWithGoalEvents } from '../tasks/execute/claimTasks.js';
 import { checkQueuedTaskProviders } from '../tasks/execute/providerPreflight.js';
@@ -30,10 +31,14 @@ import { warn } from '../../shared/ui/index.js';
 import { sanitizeTerminalText } from '../../shared/utils/text.js';
 import { initGitProvider } from '../../infra/git/index.js';
 import type { RemoteProjectRequest, RemoteProjectReply } from '../../core/worker-pool/remoteProtocol.js';
+import type { ProjectSummaryRefresh } from '../../core/worker-pool/projectProtocol.js';
+import { recoverObservedGoalPullRequest } from '../../infra/goals/integration.js';
+import { refreshObservedGoalPrSummary } from '../../infra/pr-summary/service.js';
 import { prepareRemoteExecutionInput } from './remoteExecutionInput.js';
 import { resolveCurrentManagerAssignment } from '../manager/assignment.js';
 import { withManagerGithubAccountAsync } from '../manager/githubAccount.js';
 import { conversationId } from '../../infra/conversations/identity.js';
+import { DirectorManagerStateStore } from '../../infra/director/managerState.js';
 import { getGlobalConfigDir } from '../../infra/config/paths.js';
 import { GithubAccountUnavailableError } from '../../infra/github/account-context.js';
 import { executionEnvironmentSecrets, withExecutionEnvironmentRefresher } from '../../shared/utils/execution-env.js';
@@ -43,7 +48,7 @@ const log = createLogger('builtin-worker');
 const GITHUB_ACCOUNT_LOOKUP_LIMIT_MS = 10_000;
 const PROJECT_REQUEST_REPLY_MARGIN_MS = 5_000;
 // On Windows, taskkill and process settlement can each take up to five seconds.
-const REMOTE_PUSH_REPLY_MARGIN_MS = process.platform === 'win32' ? 12_000 : PROJECT_REQUEST_REPLY_MARGIN_MS;
+const PROJECT_SUBPROCESS_REPLY_MARGIN_MS = process.platform === 'win32' ? 12_000 : PROJECT_REQUEST_REPLY_MARGIN_MS;
 
 export class BuiltinProjectRuntime implements WorkerProject {
   private readonly ciWait = new PrCiWaitQueue();
@@ -219,6 +224,31 @@ export class BuiltinProjectRuntime implements WorkerProject {
     return this.trackPreparation(this.startTask(taskName, workerName, deadlineAt));
   }
 
+  async refreshPrSummary(observation: ProjectSummaryRefresh, deadlineAt: number): Promise<void> {
+    this.controller.signal.throwIfAborted();
+    const operationDeadline = deadlineAt - PROJECT_SUBPROCESS_REPLY_MARGIN_MS;
+    const remaining = operationDeadline - Date.now();
+    if (remaining <= 0) throw new Error('PR summary refresh deadline expired');
+    const signal = AbortSignal.any([this.controller.signal, AbortSignal.timeout(remaining)]);
+    const directory = getGlobalConfigDir();
+    const authorize = () => this.assertSummaryManager(directory, observation.managerId);
+    await this.trackPreparation(this.withAssignedGithubAccount(async () => {
+      const { policy, webhookUrl } = resolveManagerNotificationOptions(this.cwd);
+      const recovered = await recoverObservedGoalPullRequest(this.cwd, observation.goalId, observation,
+        resolveConfigValue(this.cwd, 'language'), signal, authorize, policy);
+      if (recovered !== undefined && webhookUrl !== undefined) {
+        signal.throwIfAborted();
+        await authorize();
+        if (recovered.previous.pullRequest === undefined) {
+          await sendSavedGoalNotifications(this.cwd, recovered.previous, recovered.current, webhookUrl, false, signal);
+        } else if (recovered.current.notifications?.some((notice) => notice.prFailure !== undefined)) {
+          await deliverSlackPrState(this.cwd, observation.goalId, webhookUrl, null, signal);
+        }
+      }
+      await refreshObservedGoalPrSummary(this.cwd, observation.goalId, observation, signal, authorize);
+    }, operationDeadline, signal, observation.managerId));
+  }
+
   private trackPreparation<T>(operation: Promise<T>): Promise<T> {
     const tracked = operation.finally(() => {
       this.starting.delete(tracked);
@@ -241,22 +271,33 @@ export class BuiltinProjectRuntime implements WorkerProject {
     }
   }
 
+  private async currentManagerId(directory: string): Promise<string> {
+    const assignment = await resolveCurrentManagerAssignment({ kind: 'repository', repositoryDirectory: this.cwd }, directory);
+    return conversationId(assignment);
+  }
+
+  private async assertSummaryManager(directory: string, managerId: string): Promise<void> {
+    if (await this.currentManagerId(directory) !== managerId) throw new Error('Manager assignment changed before PR summary refresh');
+    if (await new DirectorManagerStateStore(directory).isFired(managerId)) throw new Error('Manager was removed before PR summary refresh');
+  }
+
   private async withAssignedGithubAccount<T>(action: () => Promise<T>, latestLookupAt: number | undefined,
-    operationSignal?: AbortSignal): Promise<T> {
+    operationSignal?: AbortSignal, expectedManagerId?: string): Promise<T> {
     const signal = operationSignal === undefined ? this.controller.signal : AbortSignal.any([this.controller.signal, operationSignal]);
     signal.throwIfAborted();
     const directory = getGlobalConfigDir();
-    const assignment = await resolveCurrentManagerAssignment({ kind: 'repository', repositoryDirectory: this.cwd }, directory);
+    if (expectedManagerId !== undefined) await this.assertSummaryManager(directory, expectedManagerId);
+    const managerId = expectedManagerId ?? await this.currentManagerId(directory);
     const lookupLimit = Date.now() + GITHUB_ACCOUNT_LOOKUP_LIMIT_MS;
     const lookupDeadline = latestLookupAt === undefined ? lookupLimit : Math.min(lookupLimit, latestLookupAt);
-    return withManagerGithubAccountAsync(directory, conversationId(assignment), action, signal, lookupDeadline);
+    return withManagerGithubAccountAsync(directory, managerId, action, signal, lookupDeadline);
   }
 
   private async pushRemoteClaimBase(push: (signal: AbortSignal) => Promise<void>, deadlineAt: number | undefined): Promise<void> {
     const shutdown = this.controller.signal;
     if (deadlineAt === undefined) return this.withAssignedGithubAccount(() => push(shutdown), undefined);
 
-    const pushDeadlineAt = deadlineAt - REMOTE_PUSH_REPLY_MARGIN_MS;
+    const pushDeadlineAt = deadlineAt - PROJECT_SUBPROCESS_REPLY_MARGIN_MS;
     const remaining = pushDeadlineAt - Date.now();
     const failure = new Error('Remote claim base push timed out');
     if (remaining <= 0) throw failure;

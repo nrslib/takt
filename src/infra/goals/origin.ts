@@ -5,8 +5,8 @@ import { buildSafeGitEnvironment } from '../task/git-environment.js';
 import { prepareRepositoryGoalPrPush, readRepositoryGoalPrFetchUrl } from './repository-push.js';
 import { goalGitText, runGoalGit } from './git-command.js';
 
-export async function hasGoalOrigin(cwd: string, signal: AbortSignal | undefined): Promise<boolean> {
-  return (await goalGitText(cwd, ['remote'], signal)).split('\n').includes('origin');
+export async function hasGoalOrigin(cwd: string, signal: AbortSignal | undefined, env?: NodeJS.ProcessEnv): Promise<boolean> {
+  return (await goalGitText(cwd, ['remote'], signal, env)).split('\n').includes('origin');
 }
 
 export async function pushReviewedGoalBranchToOrigin(

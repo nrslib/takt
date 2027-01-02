@@ -1,3 +1,5 @@
+import { RED_PIXEL_PNG, TIMED_RECORDING } from './helpers/summary-media-fixture.js';
+import { summaryBrowserFixture } from './helpers/summary-browser.js';
 import * as agentUsecases from '../agents/agent-usecases.js';
 import { createElement } from 'react';
 import { render } from 'ink-testing-library';
@@ -45,6 +47,7 @@ import type { ConversationRuntime, PreparedConversationRuntime } from '../featur
 import { createManagerTurnExecutor } from '../features/manager/turnExecutor.js';
 import { RunMetaManager } from '../features/tasks/execute/runMeta.js';
 import { prepareWorkflowExecutionBundle, publishWorkflowExecutionBundle } from '../features/tasks/execute/workflowExecutionBundle.js';
+import { summaryKey } from '../infra/pr-summary/store.js';
 import { createWebUiServer, listenWebUiServer } from '../features/web-ui/server.js';
 import { DirectorConversations } from '../features/web-ui/director-conversations.js';
 import { DirectorDashboard } from '../features/web-ui/director-dashboard.js';
@@ -4842,6 +4845,36 @@ it('serves saved pull request and issue links for active and completed goals wit
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual(links);
   }
+});
+
+it('opens the saved PR summary from the authorized goal details and checks the agreement version', async () => {
+  const pullRequest = { number: 42, url: 'https://github.example.test/team/project/pull/42' };
+  const goal = await new GoalStore(repository).create({ ...goalRecord(), pullRequest });
+  const key = summaryKey('pr', pullRequest.url);
+  const htmlGeneration = randomUUID();
+  const directory = join(repository, '.takt', 'summaries');
+  const html = summaryBrowserFixture();
+  await mkdir(directory, { recursive: true });
+  await writeFile(join(directory, `${key}.${htmlGeneration}.html`), html);
+  await writeFile(join(directory, `${key}.json`), JSON.stringify({ title: goal.objective, head: 'a'.repeat(40) }));
+
+  const { inventory } = await json('state');
+  const entry = inventory.goals.find(({ goalId }) => goalId === goal.id)!;
+  const params = `goal=${entry.id}&acceptanceCriteriaVersion=${goal.acceptanceCriteriaVersion}`;
+  expect((await fetch(`${origin}/api/director/goal-summary?${params}`)).status).toBe(403);
+  await expect((await api(`goal-specifications?${params}`)).json()).resolves.not.toHaveProperty('hasSummary');
+  expect((await api(`goal-summary?${params}`)).status).toBe(404);
+  await writeFile(join(directory, `${key}.json`), JSON.stringify({ title: goal.objective, head: 'a'.repeat(40), published: true, htmlGeneration }));
+  await expect((await api(`goal-specifications?${params}`)).json()).resolves.toMatchObject({ hasSummary: true, pullRequest });
+  await expect((await api(`goal-summary?${params}`)).json()).resolves.toEqual({
+      html: expect.stringContaining('Verification complete'),
+      media: { screenshots: [RED_PIXEL_PNG], recordings: { cli: TIMED_RECORDING } },
+    });
+  expect((await api(`goal-summary?goal=${entry.id}&acceptanceCriteriaVersion=${goal.acceptanceCriteriaVersion + 1}`)).status)
+    .toBe(412);
+  await writeFile(join(directory, `${key}.json`), 'Invalid summary metadata');
+  await expect((await api(`goal-specifications?${params}`)).json()).resolves.toMatchObject({ hasSummary: true, pullRequest });
+  expect((await api(`goal-summary?${params}`)).status).toBe(503);
 });
 
 it('serves goal specifications with a daemon that omits agreement versions from its IPC snapshots', async () => {

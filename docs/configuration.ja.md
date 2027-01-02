@@ -644,6 +644,57 @@ blocked の応答にも、同じサニタイズ済みの理由を `reason` と�
 
 `until: prepare` は `merge.prepare_workflow`（未設定なら `merge-prepare`）を使います。`until: merge` は `merge.workflow`（未設定なら `merge-review-fix-simple`）を使い、manager はワークフロー名を指定しません。`merge.prepare_workflow` はこの manager の操作だけに適用され、`takt merge` の workflow 選択は変わりません。`merge.auto_start` は通常タスクの PR 公開後の起動を制御し、ゴール PR は manager が明示的にタスクを積みます。
 
+## 成果のまとめ
+
+`~/.takt/config.yaml` またはプロジェクトの `.takt/config.yaml` に `pr_summary` を設定します。プロジェクトにこのブロックがあれば、プロジェクト側が優先されます。省略した項目には以下の既定値を使います。
+
+```yaml
+pr_summary:
+  enabled: true
+  publish: text
+```
+
+TAKT が作成した PR と、PR を作成せず成功した `takt run` のまとめを `.takt/summaries/` に HTML で保存します。Web UI または保存先から開けます。ゴールの PR のまとめはゴール詳細からも開けます。生成を止めるには `enabled: false` を指定します。
+
+| `publish` | PR 本文に載せる内容 |
+|-----------|------------------|
+| `text` | 受け入れ条件ごとの結果と手元のまとめの開き方 |
+| `text_and_diagram` | 文と Mermaid の図 |
+| `text_diagram_and_images` | 文と Mermaid 図に加え、添付機能が使える場合は撮影したスクリーンショットを公開します。 |
+| `none` | 手元だけに保存します。すでに公開した要点は次回のまとめ更新時に取り除きます。 |
+
+エビデンスを収集するには元プロジェクトの `.takt/config.yaml` を設定します。`screenshot` と `recording` は任意です。指定したコマンドを実行するには、そのプロジェクトで `custom_scripts: true` を設定します。コマンドは照合済みコミットの作業コピー、または成功したローカル run の作業コピーで動きます。
+
+```yaml
+pr_summary:
+  custom_scripts: true
+  publish: text_diagram_and_images
+  screenshot:
+    command: { executable: sh, args: [scripts/preview-for-summary.sh] }
+    ready_url: http://127.0.0.1:4173/
+    pages:
+      - url: http://127.0.0.1:4173/
+        mask: ["[data-private]"]
+  recording:
+    cli: { executable: node, args: [examples/cli-demo.mjs] }
+    tui: { executable: node, args: [examples/tui-demo.mjs] }
+```
+
+PR の撮影時は、照合済みコミットから新しい detached worktree を作成します。元の作業コピーにある Git 管理外の依存関係やビルド成果物は引き継がれません。依存関係を準備してプレビューを起動するスクリプトをコミットし、上の設定から指定してください。次の例は npm の `build` と `preview` スクリプトを使います。
+
+```sh
+set -e
+npm ci
+npm run build
+exec npm run preview
+```
+
+依存関係の準備とビルドも20秒の起動待ち時間に含まれます。
+
+撮影には Playwright と Chromium が必要です。TAKT はシステムの `ps` と `lsof` を使って、準備確認 URL と撮影ページの接続先が起動したアプリであることを照合します。照合できない場合は理由を記録して撮影を省略します。`ready_url` の応答を待ち、`mask` で指定した要素を覆って PNG に保存し、アプリを停止します。録画には asciinema 3 と自動で終了するデモコマンドが必要です。手元の `.cast` ファイルは `asciinema play` で再生できます。ツール不足や収集の失敗は保存したまとめに表示されます。起動コマンドには環境を限定し、一時ホームディレクトリを渡します。
+
+閲覧者に見せてよいページとデモ出力を選んでください。録画は手元のまとめに保存します。画像付き公開ではマスク済み画像を対象 PR や MR の閲覧者に共有します。GitHub では PR 添付に対応した `gh` が必要です。GitLab の非公開・内部プロジェクトではアップロードファイルの認可確認が必要です。
+
 ## Manager による各 step の確認
 
 ゴールタスクでは既定で各 step の完了時に専任の判定エージェントが結果を確認します。並列実行では合流前に各子の結果も確認対象に含めます。ゴールの目的、対象外の事項、受け入れ条件、制約と担当タスクを基準にします。必要な調査や関連不具合の修正は許容し、レビュー指摘の採否は再裁定しません。裁定の採否が入力から確認できなければ、採否に依存する介入は保留します。ゴールのないタスクは対象外です。

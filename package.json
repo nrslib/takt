@@ -230,6 +230,8 @@
   ],
   "dependencies": {
     "@agentclientprotocol/sdk": "^1.9.0",
+    "@cucumber/gherkin": "43.1.2",
+    "@cucumber/messages": "35.0.0",
     "@informalsystems/quint": "0.32.0",
     "@modelcontextprotocol/sdk": "1.32.1",
     "@opentelemetry/api": "^1.9.1",
@@ -245,7 +247,9 @@
     "commander": "^12.1.0",
     "cross-spawn": "7.1.2",
     "ink": "7.1.1",
+    "marked": "18.0.11",
     "minimatch": "11.0.13",
+    "pele": "1.13.0",
     "react": "19.2.8",
     "semver": "^7.8.5",
     "smol-toml": "1.9.1",
@@ -284,8 +288,7 @@
     "@openai/codex-sdk": "0.172.0",
     "@opencode/client": "2.2.5",
     "@earendil-works/pi-ai": "1.11.0",
-    "@earendil-works/pi-coding-agent": "1.11.0",
-    "marked": "18.0.11"
+    "@earendil-works/pi-coding-agent": "1.11.0"
   },
   "bundleDependencies": [
     "@modelcontextprotocol/sdk",

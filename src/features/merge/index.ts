@@ -439,6 +439,7 @@ async function runPrMergeWorkflow(
       },
     };
   }
+  const prUrl = request.pullRequest?.url ?? details.prUrl;
   const fetchStatus = provider.fetchPrStatus.bind(provider);
   const fetchDetails = provider.fetchPrDetails.bind(provider);
   const fetchCurrentHead = async () => {
@@ -498,7 +499,8 @@ async function runPrMergeWorkflow(
     prContext, prExecutionContext: {
       ci: request.settings.ci,
       prNumber: request.prNumber, headBranch: details.headBranch, baseBranch: details.baseBranch,
-      ...(request.pullRequest === undefined ? {} : { prUrl: request.pullRequest.url }),
+      ...(prUrl === undefined ? {} : { prUrl }),
+      ...(request.pullRequest === undefined ? {} : { selectedPrUrl: request.pullRequest.url }),
       headSha,
       headRepositoryUrl: cloneGit.headRepositoryUrl, headRepositoryPushUrls: cloneGit.headRepositoryPushUrls,
       ...(reusePreparedHead ? { preparedHeadSha: headSha } : {}),

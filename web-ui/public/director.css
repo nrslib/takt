@@ -1381,6 +1381,16 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 .settings-field-help { display: grid; gap: 5px; min-width: 0; font-size: 13px; }
 .settings-field-reference { display: grid; grid-template-columns: 4em minmax(0, 1fr); gap: 6px; color: var(--quiet); }
 .settings-field-reference code { color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.summary-media canvas {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+.summary-media canvas[hidden] {
+  display: none;
+}
+
 .speech-input {
   display: flex;
   flex-wrap: wrap;

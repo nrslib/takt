@@ -1,3 +1,4 @@
+import type { SummaryPresentation } from './summary-media.js';
 import type {
   AcceptanceResult, AgentLog, CommandReceipt, DashboardState, DirectorCommand, DirectorOperationResult, HistoryCursor, LogSubject, OperationReceipt, SavedGoalDetails, WorkerListing, WorkerWorkflow,
 } from '../../src/features/web-ui/director-api.js';
@@ -32,6 +33,7 @@ export function saveDashboardSettingsYaml(file: SettingsYamlFile, project: strin
 export function requestSettingsChat(file: SettingsYamlFile, project: string | null, request: SettingsChatRequest, signal: AbortSignal): Promise<SettingsChatReply>;
 export function restartDashboardDaemon(): Promise<{ restarted: true }>;
 export function getDirectorState(target: string | null, before: HistoryCursor | null, signal: AbortSignal, board?: boolean, goals?: boolean): Promise<DashboardState>;
+export function getGoalSummary(goal: string, acceptanceCriteriaVersion: number | undefined, signal: AbortSignal): Promise<SummaryPresentation>;
 export function getDirectorSavedGoalDetails(goal: string, signal: AbortSignal, acceptanceCriteriaVersion?: number): Promise<SavedGoalDetails>;
 export function getDirectorWorkers(signal: AbortSignal): Promise<WorkerListing>;
 export function getDirectorLog(subject: LogSubject, signal: AbortSignal): Promise<AgentLog>;

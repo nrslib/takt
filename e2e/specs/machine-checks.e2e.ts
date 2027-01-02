@@ -67,6 +67,7 @@ const commandRunMarker = 'custom-check-runs.log';
 
 beforeEach(() => {
   isolatedEnv = createIsolatedEnv();
+  updateIsolatedConfig(isolatedEnv.taktDir, { pr_summary: { enabled: false } });
   repo = createLocalRepo();
 });
 

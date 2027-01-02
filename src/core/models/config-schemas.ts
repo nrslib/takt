@@ -7,7 +7,7 @@ import { DaemonConfigSchema } from './daemon-config-schema.js';
 import { DEFAULT_LANGUAGE } from '../../shared/constants.js';
 import { MAX_ASSISTANT_INIT_FILES } from './assistant-config.js';
 import { VCS_PROVIDER_TYPES } from './vcs-types.js';
-import { GOAL_PR_PUSH_AUTH_MODES, MAIN_MERGE_MODES, MAX_FORMAL_SPEC_MODEL_CHECK_TIMEOUT_SECONDS } from './config-types.js';
+import { GOAL_PR_PUSH_AUTH_MODES, MAIN_MERGE_MODES, PR_SUMMARY_PUBLISH_MODES, MAX_FORMAL_SPEC_MODEL_CHECK_TIMEOUT_SECONDS } from './config-types.js';
 import type { CacciaConfig, MergeConfig } from './config-types.js';
 import { PrListWhereRawSchema } from './workflow-system-schemas.js';
 import {
@@ -30,6 +30,15 @@ import {
   TaktProvidersSchema,
   TelemetryConfigSchema,
 } from './schema-base.js';
+
+const PrSummaryCommandSchema = z.strictObject({
+  executable: z.string().trim().min(1).max(4096).regex(/^[^\p{Cc}]+$/u),
+  args: z.array(z.string().max(4096).regex(/^[^\p{Cc}]*$/u)).max(100).optional(),
+});
+const PrSummaryUrlSchema = z.url({ protocol: /^https?$/u }).pipe(z.string().refine((value) => {
+  const url = new URL(value);
+  return url.username === '' && url.password === '';
+}));
 
 /** Workflow overrides schema for config-level overrides */
 export const WorkflowOverridesSchema = z.object({
@@ -224,6 +233,23 @@ const ProjectConfigObjectBaseSchema = z.object({
   draft_pr: z.boolean().optional(),
   pipeline: PipelineConfigSchema.optional(),
   caccia: CacciaConfigSchema.optional(),
+  pr_summary: z.strictObject({
+    enabled: z.boolean().optional(),
+    publish: z.enum(PR_SUMMARY_PUBLISH_MODES).optional(),
+    custom_scripts: z.boolean().optional(),
+    screenshot: z.strictObject({
+      command: PrSummaryCommandSchema,
+      ready_url: PrSummaryUrlSchema,
+      pages: z.array(z.strictObject({
+        url: PrSummaryUrlSchema,
+        mask: z.array(z.string().trim().min(1)).max(30).optional(),
+      })).min(1).max(5),
+    }).optional(),
+    recording: z.strictObject({
+      cli: PrSummaryCommandSchema.optional(),
+      tui: PrSummaryCommandSchema.optional(),
+    }).optional(),
+  }).optional(),
   merge: MergeConfigSchema.optional(),
   takt_providers: TaktProvidersSchema.optional(),
   assistant: AssistantConfigSchema.optional(),

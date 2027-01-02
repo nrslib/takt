@@ -76,6 +76,7 @@ GitHub Actions の CI（`ci.yml`）が実行する E2E は `test:e2e:mock` の�
   - 内容: 修正後の再検査 PASS、advisory FAIL の非再試行、`max_attempts` 到達後の abort / continue、存在しない `cwd` による required ERROR の即時 abort、script を実行しない NOT_APPLICABLE を確認する。Phase 2 のプロンプトはフェーズの明示とレポート契約の文言で特定し、対応する `result.json` への参照を確認する。
   - attempt 成果物の読取: 再試行 mock は初回 FAIL の `result.json` を読み、修正後の Phase 2 mock は `file_condition.parent_directory` で指定した最終試行の `stdout.log` の内容を読めた場合にレポートを返す。再試行プロンプトでは初回の result / stdout / stderr のパスを照合する。advisory FAIL と NOT_APPLICABLE の Phase 2 mock は `summary.json` を読み、テストは検査 ID に対応する `result.json` の内容を確認する。required ERROR と exhausted abort では、最終試行の `result.json` を読み、`meta.json` の `machine_check` kind・check ID・attempt・result/log/summary 参照を検証する。
   - summary とパスの確認: machine check を実行するケースでは `.takt/runs/<run>/machine-checks/summary.json` を読み、状態を確認する。exhausted continue では Phase 2 mock も `summary.json` を読み、プロンプトに最終試行の `result.json` のパスが渡ることを確認する。
+  - このスイートの隔離設定では成果まとめを無効化し、機械検査が使うワークフローのプロンプトを計測する。
   - 対象だけの実行: 先に `npm run build` を実行し、`npm run test:e2e:mock:serial -- e2e/specs/machine-checks.e2e.ts` を使用する。
 - Add task and run（`e2e/specs/add-and-run.e2e.ts`）
   - 目的: `.takt/tasks.yaml` に pending タスクを配置し、`takt run` が実行できることを確認。
@@ -152,7 +153,7 @@ GitHub Actions の CI（`ci.yml`）が実行する E2E は `test:e2e:mock` の�
     - `TAKT_MOCK_SCENARIO=e2e/fixtures/scenarios/execute-done.json` を設定する。
     - 出力に `Workflow completed` が含まれることを確認する。
 - Ink TUI（`e2e/specs/tui.e2e.ts`）
-  - 目的: 実 PTY 上で TUI が既定で起動し、既存の readline セレクター（ワークフロー選択・モード選択・`/go` 後のアクション選択）と Ink の会話画面を行き来できることを確認する。Ctrl+C と前提条件違反時の動作も確認する。`takt make`（Workflow Maker）では、元となるワークフローの選択、承認時の操作、隔離した成果物での直接実行、失敗後の復帰、再実行、日本語表示を確認する。
+  - 目的: 実 PTY 上で TUI が既定で起動し、既存の readline セレクター（ワークフロー選択・モード選択・`/go` 後のアクション選択）と Ink の会話画面を行き来できることを確認する。Ctrl+C と前提条件違反時の動作も確認する。`takt make`（Workflow Maker）では、元となるワークフローの選択、承認時の操作、隔離した成果物での直接実行、コミットの有無それぞれでの成功時の差分HTML、失敗後の復帰、再実行、日本語表示を確認する。
   - LLM: 呼び出さない（mock プロバイダーと固定シナリオを使用。runtime 設定の由来を検証するケースだけは、CLI によるプロバイダーの上書きを行わない）
   - 備考: PTY が必要なため `e2e/helpers/takt-pty-runner.ts`（node-pty）を使う。固定 sleep は使わず、出力ポーリングで同期する。
   - 備考: 生の出力は消去済みフレームも含むため、`@xterm/headless` に出力を渡し、`visibleTranscript()` / `visibleScreen()` で画面に実際に残る内容を検証する。ストリーミング後の残留フレームの検証では、応答末尾の受信に加えて入力ボックスの再描画完了も待つ。
@@ -353,8 +354,10 @@ GitHub Actions の CI（`ci.yml`）が実行する E2E は `test:e2e:mock` の�
     - 旧名称の CLI 引数が拒否され、`--workflow` のみ受理されることを確認。
     - `auto_pr` 未設定時は確認デフォルト `true` が反映されることを確認。
     - `config` と `TAKT_AUTO_PR` の優先を確認。
-- Pipeline --skip-git on local/non-git directories（`e2e/specs/pipeline-local-repo.e2e.ts`）
-  - 目的: ローカルGitリポジトリおよび非Gitディレクトリで `--pipeline --skip-git` が動作することを確認。
+- PRなしのPipeline（`e2e/specs/pipeline-local-repo.e2e.ts`）
+  - 通常実行、`--skip-git`、`--skip-git --auto-pr` で成功したrunのHTMLに追跡済みファイルの差分が入ることを確認。
+  - workflow中断、push拒否、まとめの無効化、保存障害でHTMLが作られず、それぞれの終了コードが返ることを確認。
+  - 非Gitディレクトリでも `--pipeline --skip-git` が成功することを確認。
 - Task content_file reference（`e2e/specs/task-content-file.e2e.ts`）
   - 目的: `tasks.yaml` の `content_file` 参照が解決されること、および不正参照時エラーを確認。
 - Task status persistence（`e2e/specs/task-status-persistence.e2e.ts`）
@@ -422,7 +425,7 @@ GitHub Actions の CI（`ci.yml`）が実行する E2E は `test:e2e:mock` の�
 - structured_output + report output contract（`e2e/specs/structured-output-report.e2e.ts`）
   - 目的: `structured_output` と `output_contracts.report` を併用したステップで、レポートファイルが Phase 2 の Markdown となり、`when(structured.<step>.…)` の遷移が適用されることを確認。issue #1242 の組み合わせをリリースゲートで検証する。
 - Resume report inheritance（`e2e/specs/resume-report-inheritance.e2e.ts`）
-  - 目的: resume 時に中断元 run の report スナップショットが引き継がれることを確認。
+  - 目的: PRなしの直接実行で作業コピーの差分がHTMLに保存されることと、resume 時に中断元 run のレポートが継承され、新runのHTMLに根拠が反映されることを確認する。
 - SIGINT during AI wait（`e2e/specs/run-sigint-ai-wait.e2e.ts`）
   - 目的: provider 応答待ち（mock の delay 中）でも `Ctrl+C` が効き、delay 完了を待たずにプロセスが速やかに終了することを確認。
 - Team leader（`e2e/specs/team-leader.e2e.ts`）
