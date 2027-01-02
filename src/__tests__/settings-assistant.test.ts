@@ -170,6 +170,55 @@ describe('settings YAML operations', () => {
   });
 
   it.each([
+    {
+      name: 'last mapping entry after a comma in the preceding comment',
+      source: 'mcp:\n  servers: { other: {command: other} # keep, comment\n    , 42: {command: old} }\n',
+      fragments: [', 42: {command: old}'],
+      path: ['mcp', 'servers', '42'], parsed: { mcp: { servers: { other: { command: 'other' } } } },
+    },
+    {
+      name: 'last mapping entry after a comment following the separator',
+      source: 'mcp: { servers: { other: {command: other}, # keep next to other\n    42: {command: old} } }\n',
+      fragments: [',', '42: {command: old}'],
+      path: ['mcp', 'servers', '42'], parsed: { mcp: { servers: { other: { command: 'other' } } } },
+    },
+    {
+      name: 'first mapping entry before a comment',
+      source: 'mcp: { servers: { 42: old, # keep next to other\n    other: keep } }\n',
+      fragments: ['42: old,'],
+      path: ['mcp', 'servers', '42'], parsed: { mcp: { servers: { other: 'keep' } } },
+    },
+    {
+      name: 'middle sequence entry between two comments',
+      source: 'submodules: [before, # keep before\n    old, # keep after\n    after]\n',
+      fragments: ['old,'],
+      path: ['submodules', 1], parsed: { submodules: ['before', 'after'] },
+    },
+    {
+      name: 'last sequence entry with a trailing comma and a tagged item',
+      source: 'submodules: [before, # keep before\n    &item !!str "old", # keep trailing\n  ]\n',
+      fragments: [',', '&item !!str "old"'],
+      path: ['submodules', 1], parsed: { submodules: ['before'] },
+    },
+    {
+      name: 'only sequence entry with a trailing comma',
+      source: 'submodules: [old, # keep trailing\n  ]\n',
+      fragments: ['old,'],
+      path: ['submodules', 0], parsed: { submodules: [] },
+    },
+    {
+      name: 'last mapping entry when both values are omitted',
+      source: 'mcp: { servers: { other, 42, } }\n',
+      fragments: [', 42'],
+      path: ['mcp', 'servers', '42'], parsed: { mcp: { servers: { other: null } } },
+    },
+  ] as const)('removes the $name without altering adjacent comments or line breaks', ({ source, fragments, path, parsed }) => {
+    const { content } = applySettingsYamlPatch(source, { op: 'remove', path });
+    expect(parse(content)).toEqual(parsed);
+    expect(content).toBe(fragments.reduce((text, fragment) => text.replace(fragment, ''), source as string));
+  });
+
+  it.each([
     ['options', { reasoning_effort: 'medium', network_access: false, base_url: `https://provider.invalid/${'endpoint-'.repeat(12)}` }],
     ['model', 'fixture model label '.repeat(7).trimEnd()],
   ] as const)('adds long %s to a nested flow mapping without wrapping the source', (key, value) => {

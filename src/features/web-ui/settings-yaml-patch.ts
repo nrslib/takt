@@ -143,18 +143,46 @@ function replaceValue(source: string, draft: Draft, node: Node | null, value: Se
   return source.slice(0, range[0]) + indent + separator + serialized + commentSeparator + comment + trailingBreak + source.slice(range[1]);
 }
 
+function removeFlowEntry(source: string, parent: Collection, index: number, start: number, node: Node | null, path: SettingsPath): string {
+  const token = parent.srcToken;
+  if (token?.type !== 'flow-collection') throw new SettingsPatchError(path);
+  const item = token.items[index];
+  if (item === undefined) throw new SettingsPatchError(path);
+
+  const value = node?.range;
+  const key = isMap(parent) ? parent.items[index]?.key : undefined;
+  const keyEnd = isNode(key) ? key.range?.[1] ?? start : start;
+  const property = (item.sep ?? item.start).filter(({ type }) =>
+    type === 'map-value-ind' || type === 'tag' || type === 'anchor' || type === 'explicit-key-ind').at(-1);
+  const endWithoutValue = property === undefined ? keyEnd : property.offset + property.source.length;
+  const end = value && value[0] < value[1] ? value[1] : endWithoutValue;
+
+  // The parser records separating commas in the following item's prefix, including a trailing comma.
+  const preceding = item.start.find(({ type }) => type === 'comma');
+  const following = token.items[index + 1]?.start.find(({ type }) => type === 'comma');
+  const comma = index + 1 < parent.items.length ? following : preceding ?? following;
+  if (comma === undefined) {
+    if (parent.items.length !== 1) throw new SettingsPatchError(path);
+    return source.slice(0, start) + source.slice(end);
+  }
+  const commaEnd = comma.offset + comma.source.length;
+  // Collapse inline padding where an item was removed, keeping comments and line breaks verbatim.
+  const padding = /^[\t ]*$/u;
+  if (comma.offset < start) {
+    const gap = source.slice(commaEnd, start);
+    return source.slice(0, comma.offset) + (padding.test(gap) ? '' : gap) + source.slice(end);
+  }
+  const gap = source.slice(end, comma.offset);
+  const next = itemStart(parent, index + 1);
+  const suffix = next !== undefined && padding.test(source.slice(commaEnd, next)) ? next : commaEnd;
+  return source.slice(0, start) + (padding.test(gap) ? '' : gap) + source.slice(suffix);
+}
+
 function removeEntry(source: string, draft: Draft, parent: Collection, index: number, node: Node | null, path: SettingsPath, owner?: Collection): string {
   const start = itemStart(parent, index);
   if (start === undefined) throw new SettingsPatchError(path);
+  if (parent.flow) return removeFlowEntry(source, parent, index, start, node, path);
   const end = node?.range?.[1] ?? start;
-  if (parent.flow) {
-    const next = itemStart(parent, index + 1);
-    if (next !== undefined) return source.slice(0, start) + source.slice(next);
-    const previous = isMap(parent) ? parent.items[index - 1]?.value : parent.items[index - 1];
-    const previousEnd = isNode(previous) ? previous.range?.[1] : undefined;
-    const comma = previousEnd === undefined ? -1 : source.indexOf(',', previousEnd);
-    return source.slice(0, comma !== -1 && comma < start ? comma : start) + source.slice(end);
-  }
   const startOfLine = lineStart(source, start);
   const nextLine = source.indexOf('\n', end);
   const endOfLine = source[end - 1] === '\n' ? end : nextLine === -1 ? source.length : nextLine + 1;
