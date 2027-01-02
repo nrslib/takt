@@ -1,7 +1,7 @@
 import { getProvider } from '../../infra/providers/index.js';
 import { resolveConfigValue, resolveNonWorkflowProviderOptions } from '../../infra/config/index.js';
 import { resolveAssistantProviderModel } from '../interactive/assistantConfig.js';
-import { resolveFacetByName, resolveFacetByNameWithSource, resolveRefToContent } from '../../infra/config/loaders/resource-resolver.js';
+import { resolveConversationFacets } from '../interactive/conversationFacets.js';
 import type { AssistantCliOverrides } from '../../core/config/provider-resolution.js';
 import type { ManagerConversationContext } from '../manager/conversationPlan.js';
 
@@ -22,15 +22,8 @@ export function createDirectorConversationPlan(configDirectory: string, override
   }
   const lang = resolveConfigValue(cwd, 'language');
   const context = { projectDir: cwd, lang };
-  const facets = (['personas', 'policies', 'knowledge'] as const).map((category) =>
-    resolveFacetByName('director', category, context));
-  const source = resolveFacetByNameWithSource('director', 'instructions', context);
-  const instruction = source === undefined ? undefined
-    : resolveRefToContent('director', { director: source }, cwd, 'instructions', context);
-  const systemPrompt = [...facets, instruction].map((facet) => {
-    if (facet === undefined) throw new Error('Director facets are missing');
-    return facet.trim();
-  }).join('\n\n');
+  const { persona, policy, knowledge, instruction } = resolveConversationFacets('director', context);
+  const systemPrompt = [persona, policy, knowledge, instruction].map((facet) => facet.trim()).join('\n\n');
   const configured = resolved.runtimeManaged ? resolved.providerOptions
     : resolveNonWorkflowProviderOptions(cwd, undefined, undefined, resolved.provider);
   const providerOptions = resolved.provider === 'opencode'

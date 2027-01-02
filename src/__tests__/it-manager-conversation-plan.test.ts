@@ -1,6 +1,6 @@
 import type { CodexOptions } from '@openai/codex-sdk';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { expandFacetIncludes } from '#faceted-prompting/cli/facet-includes';
+import { loadTemplate } from '../shared/prompts/index.js';
 import { mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach,beforeEach,describe,expect,it,vi } from 'vitest';
@@ -346,13 +346,8 @@ describe('manager conversation configuration and provider boundary', () => {
     { language: 'en', mainMerge: 'auto' }, { language: 'en', mainMerge: 'approve' },
   ] as const)('loads the $language manager assets and repository $mainMerge permission into the actual provider prompt', async ({ language, mainMerge }) => {
     writeFileSync(join(cwd, '.takt', 'config.yaml'), `provider: mock\nconcurrency: 3\nmanager:\n  main_merge: ${mainMerge}\n  auto_run: false\n`);
-    const persona = readFileSync(join(process.cwd(), 'builtins', language, 'facets', 'personas', 'manager.md'), 'utf8');
-    const facetsRoot = join(process.cwd(), 'builtins', language, 'facets');
-    const { body: instruction } = expandFacetIncludes({
-      body: readFileSync(join(facetsRoot, 'instructions', 'manager.md'), 'utf8'),
-      facetsRoots: [facetsRoot], repertoireDirs: [], allowedRoots: [facetsRoot],
-    });
-    const gherkin = readFileSync(join(facetsRoot, 'partials', 'instructions', 'goal-proposal-gherkin.md'), 'utf8');
+    const defaults = ['personas', 'policies', 'knowledge', 'instructions'].map(kind => loadTemplate(`manager/${kind}/conversation`, language).trim());
+    const gherkin = loadTemplate('parts/goal_proposal_gherkin', language).trim();
     const provider = new MockProvider();
     const call = vi.fn<ProviderAgent['call']>().mockResolvedValue({ persona: 'manager', status: 'done', timestamp: new Date('2026-10-05T12:00:00Z'), content: 'question' });
     const setup = vi.spyOn(provider, 'setup').mockReturnValue({ call });
@@ -363,19 +358,10 @@ describe('manager conversation configuration and provider boundary', () => {
     {
       expect(await executeTurn(session, { text: 'ゴールを相談したい' })).toMatchObject({ message: 'question', summary: null });
 
-      expect(persona.trim().length).toBeGreaterThan(0);
-      expect(instruction.trim().length).toBeGreaterThan(0);
-      expect(setup.mock.calls[0]?.[0].systemPrompt).toContain(persona.trim());
-      expect(setup.mock.calls[0]?.[0].systemPrompt).toContain(instruction.trim());
-      expect(gherkin.trim()).not.toBe('');
-      expect(setup.mock.calls[0]?.[0].systemPrompt).toContain(gherkin.trim());
-      for (const kind of ['policies', 'knowledge']) {
-        const content = readFileSync(join(facetsRoot, kind, 'manager.md'), 'utf8').trim();
-        expect(content.length).toBeGreaterThan(0);
-        expect(setup.mock.calls[0]?.[0].systemPrompt).toContain(content);
-      }
-      expect(setup.mock.calls[0]?.[0].systemPrompt).not.toContain('{{include:');
       const prompt = setup.mock.calls[0]![0].systemPrompt!;
+      expect(prompt).toContain(defaults.join('\n\n'));
+      expect(prompt).toContain(gherkin);
+      expect(prompt).not.toContain('{{include:');
       const settings = prompt.split('\n').filter((line) => line.startsWith('Repository manager.main_merge: '));
       expect(settings).toEqual([`Repository manager.main_merge: ${JSON.stringify(mainMerge)}`]);
       expect(prompt?.split('\n').filter((line) => line.startsWith('Concurrency limit: '))).toEqual(['Concurrency limit: 3']);
@@ -403,11 +389,20 @@ describe('manager conversation configuration and provider boundary', () => {
     expect(JSON.stringify(call.mock.calls).includes('PRIVATE KEY')).toBe(false);
   });
 
-  it.each(['ja', 'en'] as const)('passes resolved %s policy and knowledge to the actual provider', async (language) => {
-    for (const kind of ['policies', 'knowledge']) {
-      const directory = join(cwd, '.takt', 'facets', kind);
-      mkdirSync(directory, { recursive: true });
-      writeFileSync(join(directory, 'manager.md'), `fixture-${language}-${kind}`);
+  it.each(['ja', 'en'] as const)('uses %s project and global overrides and extends the internal instruction', async (language) => {
+    const project = join(cwd, '.takt', 'facets');
+    const global = join(getGlobalConfigDir(), 'facets');
+    const overrides = [
+      [global, 'personas', 'manager.md', 'Global manager persona'],
+      [global, 'policies', 'manager.md', 'Global manager policy'],
+      [project, 'policies', 'manager.md', 'Project manager policy'],
+      [global, 'knowledge', 'manager.md', 'Global manager knowledge'],
+      [project, 'instructions', 'manager.md', '{extends:manager}\n\nProject manager instruction'],
+      [global, 'partials/instructions', 'goal-proposal-gherkin.md', 'Global Gherkin guidance'],
+    ] as const;
+    for (const [root, kind, filename, body] of overrides) {
+      mkdirSync(join(root, kind), { recursive: true });
+      writeFileSync(join(root, kind, filename), body);
     }
     const provider = new MockProvider();
     const call = vi.fn<ProviderAgent['call']>().mockResolvedValue({
@@ -420,8 +415,13 @@ describe('manager conversation configuration and provider boundary', () => {
     {
       await executeTurn(session, { text: '次の作業を判断してください' });
       const prompt = setup.mock.calls[0]![0].systemPrompt;
-      expect(prompt).toContain(`fixture-${language}-policies`);
-      expect(prompt).toContain(`fixture-${language}-knowledge`);
+      expect(prompt).toContain(['Global manager persona', 'Project manager policy', 'Global manager knowledge'].join('\n\n'));
+      expect(prompt).not.toContain('Global manager policy');
+      const inherited = loadTemplate('manager/instructions/conversation', language).trim()
+        .replace(loadTemplate('parts/goal_proposal_gherkin', language), 'Global Gherkin guidance');
+      const [beforeAddition, afterAddition] = prompt!.split('\nProject manager instruction');
+      expect(afterAddition).toBeDefined();
+      expect(beforeAddition?.trimEnd().endsWith(inherited)).toBe(true);
     }
   });
 

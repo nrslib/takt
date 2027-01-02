@@ -8,6 +8,7 @@ import type { WorkflowExecutionEvent } from '../features/tasks/execute/types.js'
 import type { WorkflowResumePoint } from '../core/models/workflow-types.js';
 import type { runSyncConflictResolver } from '../infra/service/runSyncConflictResolver.js';
 import * as slackWebhook from '../shared/utils/slackWebhook.js';
+import { getGlobalConfigDir } from '../infra/config/paths.js';
 import { loadTemplate } from '../shared/prompts/index.js';
 import type { runCaccia } from '../features/caccia/index.js';
 
@@ -1629,7 +1630,9 @@ exec "$TAKT_TEST_REAL_GIT" "$@"
       expect(result).toMatchObject({ success: true, outcome: 'prepared' });
       expect(finalReviewAgent).toHaveBeenCalledTimes(scenario === 'corrected' ? 2 : 1);
       const [, input, options] = finalReviewAgent.mock.calls[0]!;
-      expect(options.internalSystemPrompt).toContain(loadTemplate('parts/manager_final_review_boundary', language).trim());
+      expect(options.internalSystemPrompt).toBe([
+        loadTemplate('manager/parts/final_review_boundary', language).trim(), loadTemplate('manager/instructions/final_review', language).trim(),
+      ].join('\n\n'));
       const firstInput = JSON.parse(input);
       if (scenario === 'older') {
         expect(firstInput).not.toHaveProperty('verificationEvidence');
@@ -1641,6 +1644,44 @@ exec "$TAKT_TEST_REAL_GIT" "$@"
           verificationEvidence: { goalSha: prHead, summary: corrected, truncated: false },
         });
       }
+    });
+
+    it.each(['internal default', 'global file', 'project file', 'project extension'] as const)('resolves an explicit review-merge-quality with %s', async (source) => {
+      const { runner } = await queuedGoal('prepare');
+      const global = join(getGlobalConfigDir(), 'facets', 'instructions');
+      const local = join(project, '.takt', 'facets', 'instructions');
+      if (source === 'global file' || source === 'project file') {
+        mkdirSync(global, { recursive: true });
+        writeFileSync(join(global, 'review-merge-quality.md'), 'Global review instruction');
+      }
+      if (source === 'project file' || source === 'project extension') {
+        mkdirSync(local, { recursive: true });
+        writeFileSync(join(local, 'review-merge-quality.md'), source === 'project file' ? 'Project review instruction'
+          : '{extends:review-merge-quality}\n\nProject review extension');
+      }
+      writeFileSync(join(project, '.takt', 'config.yaml'),
+        'provider: mock\nlanguage: en\nmanager:\n  final_review:\n    enabled: true\n    instruction: review-merge-quality\n');
+      invalidateAllResolvedConfigCache();
+      finalReviewAgent.mockResolvedValue({
+        persona: 'manager-final-review', status: 'done', content: '', timestamp: new Date(),
+        structuredOutput: { decision: 'approve', reason: 'Matches requirements' },
+      });
+      mocks.workflow.mockResolvedValue({ success: true, preparedPrHeadSha: prHead });
+      const task = runner.claimNextTasks(1)[0]!;
+
+      const result = await executePersistedPrMergeTask(task, runner, project, undefined, { outputMode: 'silent' });
+
+      expect(result).toMatchObject({ success: true, outcome: 'prepared' });
+      expect(finalReviewAgent).toHaveBeenCalledOnce();
+      const instructions = {
+        'internal default': loadTemplate('manager/instructions/final_review', 'en').trim(),
+        'global file': 'Global review instruction',
+        'project file': 'Project review instruction',
+        'project extension': `${loadTemplate('manager/instructions/final_review', 'en')}\n\nProject review extension`,
+      };
+      expect(finalReviewAgent.mock.calls[0]![2].internalSystemPrompt).toBe([
+        loadTemplate('manager/parts/final_review_boundary', 'en').trim(), instructions[source],
+      ].join('\n\n'));
     });
 
     async function contendForAgreement<T>(goalId: string, heldFor: number, backoff: number, start: (signal: AbortSignal) => Promise<T>,
@@ -2294,7 +2335,7 @@ exec "$TAKT_TEST_REAL_GIT" "$@"
         });
         expect(options.sessionId).toBeUndefined();
         if (customReview) {
-          expect(options.internalSystemPrompt).toContain(loadTemplate('parts/manager_final_review_boundary', 'en').trim());
+          expect(options.internalSystemPrompt).toContain(loadTemplate('manager/parts/final_review_boundary', 'en').trim());
           for (const kind of ['personas', 'policies', 'knowledge', 'instructions']) {
             expect(options.internalSystemPrompt).toContain(`Review fixture for ${kind}`);
           }

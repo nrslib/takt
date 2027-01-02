@@ -19,10 +19,10 @@ interface ManagerSystemPromptInput {
 export function buildManagerSystemPrompt(input: ManagerSystemPromptInput): string {
   const { lang, facets } = input;
   return [
-    loadTemplate('manager_system_context', lang).trim(),
+    loadTemplate('manager/system_context', lang).trim(),
     facets.persona.trim(), facets.policy.trim(), facets.knowledge.trim(),
     renderTemplate(facets.instruction.trim(), {}),
-    loadTemplate('manager_runtime_settings', lang, {
+    loadTemplate('manager/runtime_settings', lang, {
       repository: JSON.stringify(input.repository),
       mainMerge: JSON.stringify(input.mainMerge),
       concurrency: String(input.concurrency),
@@ -98,8 +98,8 @@ export function buildManagerTurnPrompt(input: {
     default: body = buildManagerEventPrompt(event);
   }
   return [
-    ...(input.interruptedMessage == null ? [] : [renderTemplate(loadTemplate('manager_turn_interrupted', lang).trim(), { body: input.interruptedMessage })]),
-    loadTemplate('manager_turn', lang, { [kind]: true, body, proposalDiscussion: input.attachedProposal !== undefined,
+    ...(input.interruptedMessage == null ? [] : [renderTemplate(loadTemplate('manager/turn_interrupted', lang).trim(), { body: input.interruptedMessage })]),
+    loadTemplate('manager/turn', lang, { [kind]: true, body, proposalDiscussion: input.attachedProposal !== undefined,
       managerProposalActions: input.managerProposals !== undefined && !batch,
       managerProposalBatch: input.managerProposals !== undefined && batch,
       directorProposalBatch: input.managerProposals === undefined && batch }).trim(),

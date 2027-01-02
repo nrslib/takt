@@ -2724,6 +2724,36 @@ steps:
     expect(existsSync(join(projectDir, '.takt', 'make'))).toBe(false);
   });
 
+  it('copies moved builtin partials into a Workflow Maker artifact', async () => {
+    const rootPath = writeFixture('.takt/workflows/custom.yaml', `name: custom
+steps:
+  - name: work
+    instruction: custom
+`);
+    const instructionPath = writeFixture(
+      '.takt/facets/instructions/custom.md',
+      '{{include:instructions/goal-compatibility}}',
+    );
+    const instruction = findAgentWorkflowStep(loadWorkflowFromFile(rootPath, projectDir), 'work').instruction;
+
+    const plan = await planWorkflowMakerArtifact({
+      projectDir,
+      base: existingBase(rootPath, 'custom', 'project'),
+      now: () => fixedTime,
+    });
+    await materializeWorkflowMakerArtifact(plan);
+    const partialsDir = join(plan.artifactRoot, 'facets', 'partials', 'instructions');
+    expect(readdirSync(partialsDir).sort()).toEqual(['compatibility-decision.md', 'goal-compatibility.md']);
+
+    rmSync(rootPath);
+    rmSync(instructionPath);
+    const loadArtifact = () => loadWorkflowFromFile(plan.rootWorkflowPath, projectDir, { resourceRoot: plan.artifactRoot });
+    expect(findAgentWorkflowStep(loadArtifact(), 'work').instruction).toBe(instruction);
+
+    rmSync(join(partialsDir, 'compatibility-decision.md'));
+    expect(loadArtifact).toThrow(/Missing facet include "instructions\/compatibility-decision"/);
+  });
+
   it.each([
     ['bare', 'facets'],
     ['mapped', 'facet-pools/facets'],
@@ -2796,7 +2826,7 @@ steps:
     expect(copiedFacet?.machineCheckIds).toEqual(originalFacet?.machineCheckIds);
   });
 
-  it('does not resolve an external pool facet include from a higher-priority source layer', async () => {
+  it.each(['project-only', 'compatibility-decision'])('rejects an external pool include outside its root (%s)', async (includeName) => {
     const rootPath = writeFixture('.takt/workflows/global-pool-include-base.yaml', `name: global-pool-include-base
 facet_pools:
   review:
@@ -2818,20 +2848,20 @@ candidates:
 `);
     writeConfigFixture(
       'facet-pools/facets/policies/strict.md',
-      '# Strict policy\n\n{{include:instructions/project-only}}\n',
+      `# Strict policy\n\n{{include:instructions/${includeName}}}\n`,
     );
     writeFixture(
-      '.takt/facets/partials/instructions/project-only.md',
+      `.takt/facets/partials/instructions/${includeName}.md`,
       'Project-only partial.\n',
     );
 
-    expect(() => loadWorkflowFromFile(rootPath, projectDir)).toThrow(/instructions\/project-only/);
+    expect(() => loadWorkflowFromFile(rootPath, projectDir)).toThrow(`instructions/${includeName}`);
 
     await expect(planWorkflowMakerArtifact({
       projectDir,
       base: existingBase(rootPath, 'global-pool-include-base', 'project'),
       now: () => fixedTime,
-    })).rejects.toThrow(/instructions\/project-only/);
+    })).rejects.toThrow(`instructions/${includeName}`);
     expect(existsSync(join(projectDir, '.takt', 'make'))).toBe(false);
   });
 

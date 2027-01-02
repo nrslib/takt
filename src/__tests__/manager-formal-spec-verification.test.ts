@@ -300,7 +300,7 @@ it('changes the manager generation instructions when only comments are toggled',
     f.call.mockResolvedValueOnce({ ...success, content: '', structuredOutput: { message: '検証結果', summary: null } });
     await f.executor.execute(f.input);
     const prompt = f.setup.mock.calls[1]![0].systemPrompt!;
-    expect(prompt).toContain(loadTemplate('manager_formal_spec_instructions', 'ja', {
+    expect(prompt).toContain(loadTemplate('manager/instructions/formal_spec', 'ja', {
       formalSpecComments: comments, formalSpecVerifierConstraints: '', verificationRepository: JSON.stringify('/repo'),
     }));
     return prompt;

@@ -1,13 +1,8 @@
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import type { FallbackContext, Language } from '../../models/types.js';
-import { getBuiltinFacetDir } from '../../../infra/config/paths.js';
-import { renderTemplate } from '../../../shared/prompts/index.js';
+import { loadTemplate } from '../../../shared/prompts/index.js';
 
 export function renderFallbackNotice(context: FallbackContext, language: Language): string {
-  const templatePath = join(getBuiltinFacetDir(language, 'instructions'), '_system', 'fallback-notice.md');
-  const raw = readFileSync(templatePath, 'utf-8');
-  return renderTemplate(raw, {
+  return loadTemplate('parts/fallback_notice', language, {
     fallback_reason: context.reason,
     step_name: context.stepName,
     original_iteration: String(context.originalIteration),

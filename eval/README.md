@@ -543,7 +543,7 @@ RED は作業ツリーの指示書に目印の1行を加えた写し、GREEN は
 
 人への質問の比較では、`TAKT_EVAL_MANAGER_POLICY_ROOT` で policy も差し替えられる。
 指示書と同様に絶対パスのルートに `ja/manager.md` と `en/manager.md` を置く。
-未指定なら作業ツリーの builtin policy を使う。knowledge の差し替え変数はなく、persona とともに固定する。
+未指定なら作業ツリーの既定ポリシーを使う。knowledge の差し替え変数はなく、persona とともに固定する。
 この比較では policy と instruction の日英4ファイルを同時に切り替える。
 
 追加した7ケース（日英14入力）は次の境界を測る。
@@ -610,22 +610,7 @@ ROOT 変数が provider から worker に渡ることを確認する。
 node --test eval/manager-work-split-prompt.test.mjs eval/providers/manager-work-split-execution.test.mjs eval/asserts/manager-work-split.test.mjs
 ```
 
-実モデルの比較は `compare-facets.mjs` で入力・採点・provider を固定し、`--base` に指定したリビジョンと作業ツリーのファセットを比べる。
-親環境の差し替えが比較対象を隠さないよう、2つの ROOT 変数は解除してから実行する。
-
-```bash
-unset TAKT_EVAL_MANAGER_POLICY_ROOT TAKT_EVAL_MANAGER_INSTRUCTION_ROOT
-: "${TAKT_EVAL_RED_REF:?比較元の ref またはコミット SHA を指定してください}"
-node eval/scripts/compare-facets.mjs \
-  --suite manager-work-split --base "$TAKT_EVAL_RED_REF" \
-  --facet builtins/ja/facets/policies/manager.md \
-  --facet builtins/en/facets/policies/manager.md \
-  --facet builtins/ja/facets/instructions/manager.md \
-  --facet builtins/en/facets/instructions/manager.md \
-  --output-dir .tmp/manager-question-options
-```
-
-再生と SDK 実操作でファセットを直接切り替えるには、比較元と候補それぞれの policy・instruction のルートに `ja/manager.md` と `en/manager.md` を置く。同じコマンドを各側の絶対パスで実行する。指定しないファセットには作業ツリーの版が使われる。指示書だけを比較するときは `TAKT_EVAL_MANAGER_POLICY_ROOT` を解除する。
+実モデルで比較する場合は、各リビジョンの Manager のポリシーと指示書をそれぞれのルートに用意する。現行の本文は `src/shared/prompts/{ja,en}/manager/policies/conversation.md` と `src/shared/prompts/{ja,en}/manager/instructions/conversation.md` にある。ポリシー用と指示書用の各ルートに `ja/manager.md` と `en/manager.md` として置き、両方のリビジョンで同じケース、採点、provider を使う。指定を省略した側には現在の作業ツリーの本文を使う。指示書だけを切り替える場合は `TAKT_EVAL_MANAGER_POLICY_ROOT` を解除する。
 
 ```bash
 TAKT_EVAL_MANAGER_POLICY_ROOT=/absolute/path/to/policies \

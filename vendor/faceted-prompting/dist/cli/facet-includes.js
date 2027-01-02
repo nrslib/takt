@@ -69,6 +69,10 @@ function resolveFacetPartial(params) {
             allowedRoots: params.allowedRoots,
         });
     }
+    const fallbackPath = params.fallback?.paths.get(params.ref);
+    if (fallbackPath !== undefined) {
+        return readFacetPartial({ path: fallbackPath, ref: params.ref, allowedRoots: params.fallback.allowedRoots });
+    }
     throw new Error(`Missing facet include "${params.ref}": ${candidatePaths.join(', ')}`);
 }
 function collectIncludeTokens(body) {
@@ -104,6 +108,7 @@ function expandBody(params) {
             facetsRoots: params.facetsRoots,
             repertoireDirs: params.repertoireDirs,
             allowedRoots: params.allowedRoots,
+            fallback: params.fallback,
         });
         requireNonCyclicInclude(partial, params.stack);
         const nested = expandBody({
@@ -111,6 +116,7 @@ function expandBody(params) {
             facetsRoots: params.facetsRoots,
             repertoireDirs: params.repertoireDirs,
             allowedRoots: params.allowedRoots,
+            fallback: params.fallback,
             stack: params.stack.concat({ ref: partial.ref, path: partial.path }),
         });
         return {
@@ -130,6 +136,7 @@ export function expandFacetIncludes(params) {
         facetsRoots: params.facetsRoots,
         repertoireDirs: params.repertoireDirs,
         allowedRoots: params.allowedRoots,
+        fallback: params.fallback,
         stack: [],
     });
 }

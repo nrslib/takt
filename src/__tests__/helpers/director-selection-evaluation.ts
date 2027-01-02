@@ -51,7 +51,7 @@ const originalSetup = provider.setup;
 const sourceFiles = ['src/__tests__/helpers/director-selection-evaluation.ts',
   'src/__tests__/helpers/director-selection-evaluation-scenarios.ts', 'src/__tests__/helpers/director-proposal-evaluation-cases.ts',
   ...(['ja', 'en'] as const).flatMap(language => (['personas', 'instructions', 'policies', 'knowledge'] as const)
-    .map(category => `builtins/${language}/facets/${category}/director.md`)),
+    .map(kind => `src/shared/prompts/${language}/director/${kind}/conversation.md`)),
   'src/features/director/conversationPlan.ts', 'src/features/director/mcp.ts',
   'src/features/director/managerRepositories.ts', 'src/features/director/managerLifecycle.ts',
   'src/features/director/managers.ts', 'src/features/daemon/dispatcher.ts',

@@ -658,7 +658,7 @@ Only a clear, persistent deviation triggers a correction. The Manager records th
 
 Checks use the Manager's assistant model settings and require a provider that supports isolated structured output. Expect an additional model call per step. Results arriving during a check are batched into the next call. Each result includes up to the first 8 KiB of text. Neither the next step nor the human conversation waits for a check. If the model call fails, the Manager retries once with the same step results within the original 60-second limit. At workflow completion, the total remaining wait is capped at 15 seconds, with the last second reserved for recording results. If the call fails or times out, the Manager records a warning with the affected step names in the goal work log and does not intervene. Cancellation or a write that exceeds the deadline can prevent the warning from being saved.
 
-To replace only the check instruction, set the following text in project `.takt/runtime.yaml` or global `~/.takt/runtime.yaml`. Blank text is invalid. Project settings take precedence. If neither file specifies the text, TAKT looks up `facets/instructions/manager-step-review.md` in project, global and built-in order. This leaves ordinary Manager conversations unchanged.
+To replace only the check instruction, set the following text in project `.takt/runtime.yaml` or global `~/.takt/runtime.yaml`. Blank text is invalid. Project settings take precedence. If neither file specifies the text, TAKT uses `facets/instructions/manager-step-review.md` from the project or global configuration directory, in that order. If neither directory supplies the file, TAKT uses its internal default. This leaves ordinary Manager conversations unchanged.
 
 ```yaml
 version: 1
@@ -698,7 +698,7 @@ PR status rechecks use the last `pr_status` input resolved with `rerun_from` or 
 
 If TAKT cannot confirm preparation after posting, for example because the PR target changed, it attempts to post a correction on the same PR. This is best effort. Interruptions or posting failures can leave the original comment in place without a correction. TAKT does not retry the correction after a restart.
 
-The default instruction is `review-merge-quality`. Optionally specify facet names for `persona` and `instruction`, and lists of names for `policy` and `knowledge`. Each name resolves in project, global, then builtin order. Assign a profile to `provider.targets.internal_agents.manager-final-review` in `runtime.yaml` to select a model. Otherwise the usual default applies. The provider must support isolated structured execution.
+The default instruction is `review-merge-quality`. TAKT looks for an instruction with this name in the project and global configuration directories before using its internal default. This also applies when you explicitly set `instruction: review-merge-quality`. Optionally specify facet names for `persona` and `instruction`, and lists of names for `policy` and `knowledge`. For other names, TAKT looks in the project, global and builtin facet directories, in that order. Assign a profile to `provider.targets.internal_agents.manager-final-review` in `runtime.yaml` to select a model. Otherwise the usual default applies. The provider must support isolated structured execution.
 
 ## Goal PR push authentication
 
