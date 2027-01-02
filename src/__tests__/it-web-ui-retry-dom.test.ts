@@ -4685,18 +4685,18 @@ steps:
   browserRegressionTest('protects registered project settings in global save alerts in Japanese and English', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-global-settings-alert-'));
     const configPath = join(directory, 'config.yaml');
-    const projectDirectory = join(directory, 'project');
+    const projectName = 'registered-project';
+    const projectDirectory = join(directory, projectName);
     const projectConfigDirectory = join(projectDirectory, '.takt');
     const projectRuntimePath = join(projectConfigDirectory, 'runtime.yaml');
     const marker = 'fixture-local-header-value';
-    const original = 'concurrency: 2\n';
-    const draft = 'concurrency: 3\n';
+    const original = 'manager: {final_review: {enabled: false}}\n';
+    const draft = 'manager: {final_review: {enabled: true}}\n';
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
     let openedPage: Page | undefined;
     try {
       writeFileSync(configPath, original);
       mkdirSync(projectConfigDirectory, { recursive: true });
-      writeFileSync(join(projectConfigDirectory, 'config.yaml'), 'manager: {final_review: {enabled: true}}\n');
       await registerProject({ globalConfigDirectory: directory, projectDirectory, command: 'ui' });
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
@@ -4704,7 +4704,7 @@ steps:
       openedPage = page;
       page.setDefaultTimeout(5_000);
 
-      const checkAlerts = async (edit: string, textbox: string, save: string, message: (name: string) => string) => {
+      const checkAlerts = async (locale: 'ja' | 'en', edit: string, textbox: string, save: string) => {
         await page.goto(origin);
         await page.getByRole('button', { name: /^(?:Settings|設定)$/u }).click();
         await page.getByRole('button', { name: edit, exact: true }).click();
@@ -4719,22 +4719,39 @@ steps:
           writeFileSync(projectRuntimePath, stringifyYaml({
             version: 1,
             mcp: { servers: { local: { type: 'http', url: 'https://example.invalid/mcp', headers: { Authorization: marker } } } },
-            provider: { defaults: { profile: reference } },
+            provider: {
+              defaults: { profile: 'base' },
+              profiles: { base: { provider: 'codex' } },
+              targets: { internal_agents: { 'manager-final-review': { profile: reference } } },
+            },
           }));
-          await saveButton.click();
-          await expect.poll(async () => (await alert.allTextContents()).includes(message(expectedName)),
-            { message: 'shows the safe undefined-profile diagnostic' }).toBe(true);
-          expect((await alert.innerText()).includes(marker)).toBe(false);
+          const [rejected] = await Promise.all([
+            page.waitForResponse((response) => new URL(response.url()).pathname === '/api/settings/yaml' && response.request().method() === 'POST'),
+            saveButton.click(),
+          ]);
+          expect(rejected.status()).toBe(422);
+          const reply = await rejected.json() as { error: string; detail: { key: string; variables: Record<string, string> } };
+          expect(reply).toMatchObject({
+            detail: { key: 'settings.unknownProfile', variables: { name: expectedName, project: projectName } },
+          });
+          expect(JSON.stringify(reply)).not.toContain(marker);
+          const diagnostic = alert.filter({ hasText: expectedName });
+          await diagnostic.waitFor();
+          const message = await diagnostic.innerText();
+          expect(message).toContain(projectName);
+          expect(message).not.toContain(marker);
+          const containsJapanese = /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u.test(message);
+          expect(containsJapanese, `Japanese text in the ${locale} alert: ${message}`).toBe(locale === 'ja');
           expect(readFileSync(configPath, 'utf8')).toBe(original);
           expect(await yaml.inputValue()).toBe(draft);
         }
       };
 
-      await checkAlerts('YAML を直接編集', '設定 YAML', '保存', (name) => `プロファイル「${name}」が定義されていません。`);
+      await checkAlerts('ja', 'YAML を直接編集', '設定 YAML', '保存');
       await page.goto(`${origin}/viewer`);
       await page.getByRole('button', { name: '表示言語を英語に切り替え', exact: true }).click();
       await page.locator('html[lang="en"]').waitFor();
-      await checkAlerts('Edit YAML directly', 'Settings YAML', 'Save', (name) => `Profile “${name}” is not defined.`);
+      await checkAlerts('en', 'Edit YAML directly', 'Settings YAML', 'Save');
     } finally {
       await closeBrowserFixture(openedPage, server);
       rmSync(directory, { recursive: true, force: true });
