@@ -7,8 +7,7 @@ export function prepareQuestionFacetVariants(root, lang) {
   const baseline = parse(readFileSync(new URL('./red-facets.yaml', import.meta.url), 'utf8'));
   const variants = {};
   for (const facet of ['policies', 'instructions']) {
-    const name = facet === 'policies' ? 'policy' : 'instruction';
-    const green = readFileSync(new URL(`../../../src/shared/prompts/${lang}/manager_${name}.md`, import.meta.url), 'utf8');
+    const green = readFileSync(new URL(`../../../src/shared/prompts/${lang}/manager/${facet}/conversation.md`, import.meta.url), 'utf8');
     const red = baseline[lang][facet === 'policies' ? 'policy' : 'instruction'];
     variants[facet] = { red, green };
     for (const [phase, body] of Object.entries(variants[facet])) {

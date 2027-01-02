@@ -346,7 +346,7 @@ describe('manager conversation configuration and provider boundary', () => {
     { language: 'en', mainMerge: 'auto' }, { language: 'en', mainMerge: 'approve' },
   ] as const)('loads the $language manager assets and repository $mainMerge permission into the actual provider prompt', async ({ language, mainMerge }) => {
     writeFileSync(join(cwd, '.takt', 'config.yaml'), `provider: mock\nconcurrency: 3\nmanager:\n  main_merge: ${mainMerge}\n  auto_run: false\n`);
-    const defaults = ['persona', 'policy', 'knowledge', 'instruction'].map(part => loadTemplate(`manager_${part}`, language).trim());
+    const defaults = ['personas', 'policies', 'knowledge', 'instructions'].map(kind => loadTemplate(`manager/${kind}/conversation`, language).trim());
     const gherkin = loadTemplate('parts/goal_proposal_gherkin', language).trim();
     const provider = new MockProvider();
     const call = vi.fn<ProviderAgent['call']>().mockResolvedValue({ persona: 'manager', status: 'done', timestamp: new Date('2026-10-05T12:00:00Z'), content: 'question' });
@@ -417,7 +417,7 @@ describe('manager conversation configuration and provider boundary', () => {
       const prompt = setup.mock.calls[0]![0].systemPrompt;
       expect(prompt).toContain(['Global manager persona', 'Project manager policy', 'Global manager knowledge'].join('\n\n'));
       expect(prompt).not.toContain('Global manager policy');
-      const inherited = loadTemplate('manager_instruction', language).trim()
+      const inherited = loadTemplate('manager/instructions/conversation', language).trim()
         .replace(loadTemplate('parts/goal_proposal_gherkin', language), 'Global Gherkin guidance');
       const [beforeAddition, afterAddition] = prompt!.split('\nProject manager instruction');
       expect(afterAddition).toBeDefined();

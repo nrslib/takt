@@ -338,7 +338,7 @@ describe('Manager step review', () => {
     const finish = start();
     complete('implementation evidence');
     await finish();
-    expect(judge.mock.calls[0]![0]).toBe(loadTemplate('manager_step_review', language).trim());
+    expect(judge.mock.calls[0]![0]).toBe(loadTemplate('manager/instructions/step_review', language).trim());
   });
 
   it.each(['facet', 'runtime'] as const)('applies the global step review %s at its documented priority', async (source) => {

@@ -44,7 +44,7 @@ function reviewInstruction(cwd: string): string {
   const context = { projectDir: cwd, lang: resolveConfigValue(cwd, 'language') };
   const name = 'manager-step-review';
   const text = resolveInternalFacet(name, 'instructions', context, {
-    default: { name, template: 'manager_step_review' }, expandIncludes: true,
+    default: { name, template: 'manager/instructions/step_review' }, expandIncludes: true,
   });
   if (!text?.trim()) throw new Error('Missing Manager step review instruction');
   return text.trim();

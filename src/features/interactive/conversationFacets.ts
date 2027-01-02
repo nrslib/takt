@@ -1,14 +1,11 @@
 import { resolveInternalFacet, type FacetResolutionContext } from '../../infra/config/loaders/resource-resolver.js';
 
-const categories = {
-  personas: 'persona', policies: 'policy', knowledge: 'knowledge', instructions: 'instruction',
-} as const;
-
 type ConversationRole = 'manager' | 'director';
+type ConversationFacetKind = 'personas' | 'policies' | 'knowledge' | 'instructions';
 
-export function resolveConversationFacet(role: ConversationRole, kind: keyof typeof categories, context: FacetResolutionContext): string {
+export function resolveConversationFacet(role: ConversationRole, kind: ConversationFacetKind, context: FacetResolutionContext): string {
   const facet = resolveInternalFacet(role, kind, context, {
-    default: { name: role, template: `${role}_${categories[kind]}` },
+    default: { name: role, template: `${role}/${kind}/conversation` },
     expandIncludes: kind === 'instructions',
   });
   if (facet === undefined) throw new Error(`Missing ${role} facet: ${kind}`);

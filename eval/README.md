@@ -610,7 +610,7 @@ ROOT 変数が provider から worker に渡ることを確認する。
 node --test eval/manager-work-split-prompt.test.mjs eval/providers/manager-work-split-execution.test.mjs eval/asserts/manager-work-split.test.mjs
 ```
 
-実モデルで比較する場合は、各リビジョンの Manager のポリシーと指示書をそれぞれのルートに用意する。現行の本文は `src/shared/prompts/{ja,en}/manager_policy.md` と `src/shared/prompts/{ja,en}/manager_instruction.md` にある。ポリシー用と指示書用の各ルートに `ja/manager.md` と `en/manager.md` として置き、両方のリビジョンで同じケース、採点、provider を使う。指定を省略した側には現在の作業ツリーの本文を使う。指示書だけを切り替える場合は `TAKT_EVAL_MANAGER_POLICY_ROOT` を解除する。
+実モデルで比較する場合は、各リビジョンの Manager のポリシーと指示書をそれぞれのルートに用意する。現行の本文は `src/shared/prompts/{ja,en}/manager/policies/conversation.md` と `src/shared/prompts/{ja,en}/manager/instructions/conversation.md` にある。ポリシー用と指示書用の各ルートに `ja/manager.md` と `en/manager.md` として置き、両方のリビジョンで同じケース、採点、provider を使う。指定を省略した側には現在の作業ツリーの本文を使う。指示書だけを切り替える場合は `TAKT_EVAL_MANAGER_POLICY_ROOT` を解除する。
 
 ```bash
 TAKT_EVAL_MANAGER_POLICY_ROOT=/absolute/path/to/policies \

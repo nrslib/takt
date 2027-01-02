@@ -1631,7 +1631,7 @@ exec "$TAKT_TEST_REAL_GIT" "$@"
       expect(finalReviewAgent).toHaveBeenCalledTimes(scenario === 'corrected' ? 2 : 1);
       const [, input, options] = finalReviewAgent.mock.calls[0]!;
       expect(options.internalSystemPrompt).toBe([
-        loadTemplate('parts/manager_final_review_boundary', language).trim(), loadTemplate('manager_final_review', language).trim(),
+        loadTemplate('manager/parts/final_review_boundary', language).trim(), loadTemplate('manager/instructions/final_review', language).trim(),
       ].join('\n\n'));
       const firstInput = JSON.parse(input);
       if (scenario === 'older') {
@@ -1674,13 +1674,13 @@ exec "$TAKT_TEST_REAL_GIT" "$@"
       expect(result).toMatchObject({ success: true, outcome: 'prepared' });
       expect(finalReviewAgent).toHaveBeenCalledOnce();
       const instructions = {
-        'internal default': loadTemplate('manager_final_review', 'en').trim(),
+        'internal default': loadTemplate('manager/instructions/final_review', 'en').trim(),
         'global file': 'Global review instruction',
         'project file': 'Project review instruction',
-        'project extension': `${loadTemplate('manager_final_review', 'en')}\n\nProject review extension`,
+        'project extension': `${loadTemplate('manager/instructions/final_review', 'en')}\n\nProject review extension`,
       };
       expect(finalReviewAgent.mock.calls[0]![2].internalSystemPrompt).toBe([
-        loadTemplate('parts/manager_final_review_boundary', 'en').trim(), instructions[source],
+        loadTemplate('manager/parts/final_review_boundary', 'en').trim(), instructions[source],
       ].join('\n\n'));
     });
 
@@ -2335,7 +2335,7 @@ exec "$TAKT_TEST_REAL_GIT" "$@"
         });
         expect(options.sessionId).toBeUndefined();
         if (customReview) {
-          expect(options.internalSystemPrompt).toContain(loadTemplate('parts/manager_final_review_boundary', 'en').trim());
+          expect(options.internalSystemPrompt).toContain(loadTemplate('manager/parts/final_review_boundary', 'en').trim());
           for (const kind of ['personas', 'policies', 'knowledge', 'instructions']) {
             expect(options.internalSystemPrompt).toContain(`Review fixture for ${kind}`);
           }

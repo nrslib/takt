@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -103,10 +103,16 @@ export function resolveManagerEvalFacet(facetType, envKey, context, root) {
     refName: 'manager',
   };
   const expandIncludes = facetType === 'policies' || facetType === 'instructions';
-  const category = { personas: 'persona', policies: 'policy', knowledge: 'knowledge', instructions: 'instruction' }[facetType];
   if (facetResolver.resolveInternalFacet !== undefined) {
+    let template = `manager/${facetType}/conversation`;
+    if (process.env.TAKT_EVAL_MANAGER_PROMPT_MODULE
+      && !existsSync(join(repoRoot, 'dist/shared/prompts', context.lang, `${template}.md`))) {
+      // A historical build can have the internal resolver and the earlier flat layout.
+      const part = { personas: 'persona', policies: 'policy', knowledge: 'knowledge', instructions: 'instruction' }[facetType];
+      template = `manager_${part}`;
+    }
     return facetResolver.resolveInternalFacet('manager', facetType, context, {
-      default: { name: 'manager', template: `manager_${category}` }, expandIncludes, source,
+      default: { name: 'manager', template }, expandIncludes, source,
     });
   }
   // The historical harness is copied into a checkout with its original runtime.

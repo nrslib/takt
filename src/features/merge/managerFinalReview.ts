@@ -31,13 +31,13 @@ function reviewPrompt(projectDir: string, config: ManagerFinalReviewConfig): str
   function facet(kind: FacetType, name: string): string {
     const content = resolveInternalFacet(name, kind, context, {
       expandIncludes: true,
-      ...(kind === 'instructions' && { default: { name: DEFAULT_INSTRUCTION, template: 'manager_final_review' } }),
+      ...(kind === 'instructions' && { default: { name: DEFAULT_INSTRUCTION, template: 'manager/instructions/final_review' } }),
     });
     if (!content?.trim()) throw new Error(`Missing manager final review facet: ${kind}/${name}`);
     return content.trim();
   }
   return [
-    loadTemplate('parts/manager_final_review_boundary', context.lang).trim(),
+    loadTemplate('manager/parts/final_review_boundary', context.lang).trim(),
     ...(config.persona ? [facet('personas', config.persona)] : []),
     ...(config.policy ?? []).map(name => facet('policies', name)),
     ...(config.knowledge ?? []).map(name => facet('knowledge', name)),

@@ -25,11 +25,11 @@ export { renderTemplate } from '#faceted-prompting';
 const templateCache = new Map<string, string>();
 const templateDirectory = dirname(fileURLToPath(import.meta.url));
 const internalParts = {
-  'instructions/compatibility-decision': 'compatibility_decision',
-  'instructions/goal-compatibility': 'goal_compatibility',
-  'instructions/goal-proposal-gherkin': 'goal_proposal_gherkin',
-  'instructions/manager-specification-notation': 'manager_specification_notation',
-  'output-contracts/human-notification': 'human_notification',
+  'instructions/compatibility-decision': 'parts/compatibility_decision',
+  'instructions/goal-compatibility': 'parts/goal_compatibility',
+  'instructions/goal-proposal-gherkin': 'parts/goal_proposal_gherkin',
+  'instructions/manager-specification-notation': 'manager/parts/specification_notation',
+  'output-contracts/human-notification': 'parts/human_notification',
 };
 
 /**
@@ -75,7 +75,7 @@ function readTemplate(filePath: string): string {
 export function expandPromptIncludes(body: string, lang: Language, facetsRoots: readonly string[]): string {
   const promptRoot = join(templateDirectory, lang);
   const paths = new Map(Object.entries(internalParts).map(([ref, name]) =>
-    [ref, join(promptRoot, 'parts', `${name}.md`)]));
+    [ref, join(promptRoot, `${name}.md`)]));
   return expandFacetIncludes({
     body, facetsRoots, repertoireDirs: [], allowedRoots: facetsRoots,
     fallback: { paths, allowedRoots: [promptRoot] },

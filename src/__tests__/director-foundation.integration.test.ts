@@ -1017,7 +1017,7 @@ it.each(['ja', 'en'] as const)('assembles the %s director instructions, policy, 
   writeFileSync(join(directory, 'config.yaml'), `provider: mock\nlanguage: ${language}\n`);
   invalidateGlobalConfigCache(); invalidateAllResolvedConfigCache();
   const plan = createDirectorConversationPlan(directory, {});
-  const parts = ['persona', 'policy', 'knowledge', 'instruction'].map(part => loadTemplate(`director_${part}`, language).trim());
+  const parts = ['personas', 'policies', 'knowledge', 'instructions'].map(kind => loadTemplate(`director/${kind}/conversation`, language).trim());
   expect(plan.systemPrompt).toBe(parts.join('\n\n'));
   expect(plan.systemPrompt).toContain(loadTemplate('parts/goal_proposal_gherkin', language).trim());
   expect(plan.systemPrompt).not.toContain('{{include:');
@@ -1041,7 +1041,7 @@ it('uses Director files from both configuration layers and inherits its default 
   const { systemPrompt } = createDirectorConversationPlan(directory, {});
   expect(systemPrompt).toBe([
     'Project Director persona',
-    `${loadTemplate('director_policy', 'en')}\n\nGlobal Director policy`,
+    `${loadTemplate('director/policies/conversation', 'en')}\n\nGlobal Director policy`,
     'Project Director knowledge', 'Global Director instruction',
   ].join('\n\n'));
 });
