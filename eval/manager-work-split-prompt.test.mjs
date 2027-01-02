@@ -489,7 +489,7 @@ test('instruction file switching preserves input, schemas and other facets in bo
     delete process.env.TAKT_EVAL_MANAGER_INSTRUCTION_ROOT;
     for (const lang of ['ja', 'en']) {
       mkdirSync(join(root, lang));
-      const instruction = readFileSync(new URL(`../builtins/${lang}/facets/instructions/manager.md`, import.meta.url), 'utf8');
+      const instruction = readFileSync(new URL(`../src/shared/prompts/${lang}/manager_instruction.md`, import.meta.url), 'utf8');
       writeFileSync(join(root, lang, 'manager.md'), instruction);
       const vars = { case: 'plan-missing', lang };
       const green = buildPrompt({ vars });
@@ -555,7 +555,7 @@ test('policy switching preserves all other prompt content in both languages', ()
     delete process.env.TAKT_EVAL_MANAGER_POLICY_ROOT;
     for (const lang of ['ja', 'en']) {
       mkdirSync(join(root, lang));
-      const policy = readFileSync(new URL(`../builtins/${lang}/facets/policies/manager.md`, import.meta.url), 'utf8');
+      const policy = readFileSync(new URL(`../src/shared/prompts/${lang}/manager_policy.md`, import.meta.url), 'utf8');
       const vars = { case: 'migration-method-event', lang };
       const original = buildPrompt({ vars });
       writeFileSync(join(root, lang, 'manager.md'), policy);

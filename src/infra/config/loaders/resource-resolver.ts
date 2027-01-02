@@ -15,6 +15,7 @@ import {
   assertAllowedPersonaPath,
 } from './workflowPersonaPathPolicy.js';
 import { expandFacetIncludes } from '#faceted-prompting/cli/facet-includes';
+import { expandPromptIncludes, resolveTemplatePath } from '../../../shared/prompts/index.js';
 import { hasMachineCheckDirectives, resolveMachineCheckDirectives } from '../../../core/workflow/machine-checks/directives.js';
 import {
   buildCandidateDirsWithPackage,
@@ -540,6 +541,7 @@ function expandFacetInheritance(
   context: FacetResolutionContext | undefined,
   frames: FacetInheritanceFrame[] = [],
   selectorInstruction = false,
+  resolveDefault?: (parentName: string) => ResolvedFacetContent | undefined,
 ): ResolvedFacetContent {
   if (!facetType) {
     return resolved;
@@ -565,7 +567,7 @@ function expandFacetInheritance(
     context,
     resolved.sourcePath,
     selectorInstruction,
-  );
+  ) ?? resolveDefault?.(directive.parentName);
   if (!parent) {
     throw new Error(`Facet extends parent "${directive.parentName}" not found for ${sourceLabel}`);
   }
@@ -573,7 +575,7 @@ function expandFacetInheritance(
   const expandedParent = expandFacetInheritance(parent, facetType, context, [
     ...frames,
     { sourcePath: resolved.sourcePath, refName: resolved.refName },
-  ], selectorInstruction);
+  ], selectorInstruction, resolveDefault);
   return {
     ...resolved,
     content: `${resolved.content.slice(0, directive.start)}${expandedParent.content}${resolved.content.slice(directive.end)}`,
@@ -617,20 +619,43 @@ export function resolveFacetByNameWithSource(
   facetType: FacetType,
   context: FacetResolutionContext,
 ): ResolvedFacetContent | undefined {
-  const filePath = resolveFacetPath(name, facetType, context);
-  if (filePath) {
-    return expandFacetInheritance(
-      {
-        content: readFacetFile(filePath, facetType, context),
-        sourcePath: filePath,
-        facetType,
-        refName: name,
-      },
-      facetType,
-      context,
-    );
-  }
-  return undefined;
+  const source = readNamedFacet(name, facetType, context);
+  return source === undefined ? undefined : expandFacetInheritance(source, facetType, context);
+}
+
+function readNamedFacet(name: string, facetType: FacetType, context: FacetResolutionContext): ResolvedFacetContent | undefined {
+  const sourcePath = resolveFacetPath(name, facetType, context);
+  return sourcePath === undefined ? undefined : {
+    content: readFacetFile(sourcePath, facetType, context), sourcePath, facetType, refName: name,
+  };
+}
+
+interface InternalFacetOptions {
+  default?: { name: string; template: string };
+  expandIncludes?: boolean;
+  source?: ResolvedFacetContent;
+}
+
+/** Resolve an internal caller's facet without adding its default to workflow lookup. */
+export function resolveInternalFacet(
+  name: string,
+  facetType: FacetType,
+  context: FacetResolutionContext,
+  options: InternalFacetOptions,
+): string | undefined {
+  const resolveDefault = (refName: string): ResolvedFacetContent | undefined => {
+    if (options.default?.name !== refName) return undefined;
+    const sourcePath = resolveTemplatePath(options.default.template, context.lang);
+    return { content: readFileSync(sourcePath, 'utf8'), sourcePath, facetType, refName };
+  };
+  const custom = options.source ?? readNamedFacet(name, facetType, context);
+  const source = custom ?? resolveDefault(name);
+  if (source === undefined) return undefined;
+  const resolved = expandFacetInheritance(source, facetType, context, [], false, resolveDefault);
+  if (!options.expandIncludes) return resolved.content;
+
+  return applyFacetDirectives(resolved, context, context, undefined, (body, roots) =>
+    expandPromptIncludes(body, context.lang, custom === undefined ? roots.slice(-1) : roots)).content;
 }
 
 export function resolveRefToContent(
@@ -648,6 +673,7 @@ function applyFacetDirectives(
   context: FacetResolutionContext | undefined,
   machineCheckContext: MachineCheckDirectiveContext | undefined,
   poolRoot: string | undefined,
+  expandIncludes?: (body: string, includeRoots: readonly string[]) => string,
 ): ResolvedFacetContent {
   if (!resolved.sourcePath) return resolved;
   let body = resolved.content;
@@ -657,12 +683,12 @@ function applyFacetDirectives(
     const facetsRoots = buildFacetsRoots(context);
     const sourceLayerIndex = findSourceLayerIndex(resolved.sourcePath, facetsRoots);
     const includeRoots = facetsRoots.slice(sourceLayerIndex ?? 0);
-    body = expandFacetIncludes({
+    body = expandIncludes === undefined ? expandFacetIncludes({
       body,
       facetsRoots: includeRoots,
       repertoireDirs: [],
       allowedRoots: includeRoots,
-    }).body;
+    }).body : expandIncludes(body, includeRoots);
   }
   if (machineCheckContext === undefined || resolved.facetType !== 'policies' || !hasMachineCheckDirectives(body)) {
     return body !== resolved.content ? { ...resolved, content: body } : resolved;

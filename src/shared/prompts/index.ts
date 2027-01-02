@@ -23,6 +23,14 @@ export { renderTemplate } from '#faceted-prompting';
 
 /** Cached raw template text (before variable substitution) */
 const templateCache = new Map<string, string>();
+const templateDirectory = dirname(fileURLToPath(import.meta.url));
+const internalParts = {
+  'instructions/compatibility-decision': 'compatibility_decision',
+  'instructions/goal-compatibility': 'goal_compatibility',
+  'instructions/goal-proposal-gherkin': 'goal_proposal_gherkin',
+  'instructions/manager-specification-notation': 'manager_specification_notation',
+  'output-contracts/human-notification': 'human_notification',
+};
 
 /**
  * Resolve template file path.
@@ -30,10 +38,8 @@ const templateCache = new Map<string, string>();
  * Loads `{lang}/{name}.md`.
  * Throws if the file does not exist.
  */
-function resolveTemplatePath(name: string, lang: Language): string {
-  const __dirname = dirname(fileURLToPath(import.meta.url));
-
-  const localizedPath = join(__dirname, lang, `${name}.md`);
+export function resolveTemplatePath(name: string, lang: Language): string {
+  const localizedPath = join(templateDirectory, lang, `${name}.md`);
   if (existsSync(localizedPath)) {
     return localizedPath;
   }
@@ -65,6 +71,17 @@ function readTemplate(filePath: string): string {
   return content;
 }
 
+/** Resolve reusable parts for internal prompts, including user-authored overrides. */
+export function expandPromptIncludes(body: string, lang: Language, facetsRoots: readonly string[]): string {
+  const promptRoot = join(templateDirectory, lang);
+  const paths = new Map(Object.entries(internalParts).map(([ref, name]) =>
+    [ref, join(promptRoot, 'parts', `${name}.md`)]));
+  return expandFacetIncludes({
+    body, facetsRoots, repertoireDirs: [], allowedRoots: facetsRoots,
+    fallback: { paths, allowedRoots: [promptRoot] },
+  }).body;
+}
+
 /**
  * Load a Markdown template, apply variable substitution and conditional blocks.
  *
@@ -79,11 +96,8 @@ export function loadTemplate(
   vars?: Record<string, string | boolean | null>,
 ): string {
   const filePath = resolveTemplatePath(name, lang);
-  const facetsRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'builtins', lang, 'facets');
-  const { body: raw } = expandFacetIncludes({
-    body: readTemplate(filePath),
-    facetsRoots: [facetsRoot], repertoireDirs: [], allowedRoots: [facetsRoot],
-  });
+  const facetsRoot = join(templateDirectory, '..', '..', '..', 'builtins', lang, 'facets');
+  const raw = expandPromptIncludes(readTemplate(filePath), lang, [facetsRoot]);
 
   if (vars) {
     const templateVars: Record<string, string | boolean> = {};

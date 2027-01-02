@@ -49,7 +49,7 @@ test('red preparation copies exactly the manager suite fixtures and its harness 
   }
 
   const target = mkdtempSync(join(tmpdir(), 'takt-manager-red-copy-'));
-  const untouched = ['src/production.ts', 'builtins/ja/facets/instructions/manager.md',
+  const untouched = ['src/production.ts', 'src/shared/prompts/ja/manager_instruction.md',
     'eval/asserts/external-confirmation.mjs', 'eval/cases/another-suite/fixture.yaml',
     'eval/scripts/run-evals.mjs', 'eval/scripts/merge-ci-public-results.mjs',
     'eval/suite-registry.mjs', 'eval/adjudicator-no-fix-cases.mjs'];

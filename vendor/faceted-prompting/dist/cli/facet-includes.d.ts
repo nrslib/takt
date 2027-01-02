@@ -7,4 +7,5 @@ export declare function expandFacetIncludes(params: {
     facetsRoots: readonly string[];
     repertoireDirs: readonly string[];
     allowedRoots: readonly string[];
+    fallback?: { paths: ReadonlyMap<string, string>; allowedRoots: readonly string[] };
 }): ExpandedFacetIncludes;

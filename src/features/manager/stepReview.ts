@@ -5,7 +5,7 @@ import { observeSteps, type CompletedStep, type StepReportEvidenceReader, type S
 import { resolveConfigValue, resolveNonWorkflowProviderOptions } from '../../infra/config/index.js';
 import { getGlobalConfigDir, getProjectConfigDir } from '../../infra/config/paths.js';
 import { resolveInvocationRuntimeProviderFileWithOrigins } from '../../infra/config/runtime-provider/invocation.js';
-import { resolveFacetByNameWithSource, resolveRefToContent } from '../../infra/config/loaders/resource-resolver.js';
+import { resolveInternalFacet } from '../../infra/config/loaders/resource-resolver.js';
 import { GoalStore } from '../../infra/goals/store.js';
 import { appendGoalWorkLog } from '../../infra/goals/workLog.js';
 import type { TaskExecutionOwnershipAssertion } from '../../infra/task/taskExecutionOwnership.js';
@@ -43,8 +43,9 @@ interface ReviewOptions {
 function reviewInstruction(cwd: string): string {
   const context = { projectDir: cwd, lang: resolveConfigValue(cwd, 'language') };
   const name = 'manager-step-review';
-  const source = resolveFacetByNameWithSource(name, 'instructions', context);
-  const text = source && resolveRefToContent(name, { [name]: source }, cwd, 'instructions', context);
+  const text = resolveInternalFacet(name, 'instructions', context, {
+    default: { name, template: 'manager_step_review' }, expandIncludes: true,
+  });
   if (!text?.trim()) throw new Error('Missing Manager step review instruction');
   return text.trim();
 }
