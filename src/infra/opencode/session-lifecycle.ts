@@ -25,6 +25,7 @@ interface OpenCodeSessionLifecycleOptions {
 const HTTP_URL_PATTERN = /https?:\/\/[^\s'"`<>|]+/gi;
 
 export interface OpenCodeSessionLifecycle {
+  readonly promptSent: boolean;
   markPromptSent(): void;
   markPromptNotSent(): void;
   confirmIdle(): void;
@@ -57,6 +58,7 @@ export function createOpenCodeSessionLifecycle(
   };
 
   return {
+    get promptSent() { return promptSent; },
     markPromptSent: () => {
       promptSent = true;
     },

@@ -1050,7 +1050,6 @@ export class OpenCodeAttemptRunner {
   let attemptCleanupError: AggregateError | undefined;
   let cancelledSessionCleanupError: OpenCodeCancelledSessionCleanupError | undefined;
   let rateLimitClass: RateLimitClass = 'NotRateLimit';
-  let promptDispatched = false;
   let toolExecutionObserved = false;
   // tool-loop correction attempt は直前の attempt のセッションを再開する
   // （同一セッション内で1回だけの是正指示 — tool-guard.ts 参照）。
@@ -1137,7 +1136,7 @@ export class OpenCodeAttemptRunner {
     invalidationError: OpenCodeSharedServerInvalidationError,
   ): AgentResponse => buildAttemptErrorResponse(invalidationError);
 
-  const retryAfterFailure = (failure: AgentResponse): OpenCodeAttemptResult => promptDispatched
+  const retryAfterFailure = (failure: AgentResponse): OpenCodeAttemptResult => sessionLifecycle?.promptSent
     ? { retry: true, promptDispatched: true, dispatchedFailure: failure }
     : RETRY_ATTEMPT;
 
@@ -1400,7 +1399,6 @@ export class OpenCodeAttemptRunner {
       ...(dispatchGuard === undefined ? {} : {
         validateSession,
         onPromptDispatch: () => {
-          promptDispatched = true;
           sessionLifecycle?.markPromptSent();
           dispatchGuard.markDispatched();
           emitInit(options.onStream, options.model, activeSessionId);
@@ -1409,7 +1407,6 @@ export class OpenCodeAttemptRunner {
     };
     throwIfCallAborted();
     if (dispatchGuard === undefined) {
-      promptDispatched = true;
       sessionLifecycle.markPromptSent();
     }
     promptCompletion = opencodeApiClient.session.promptAsync(promptPayload, {
@@ -1421,7 +1418,6 @@ export class OpenCodeAttemptRunner {
         return;
       }
       if (error instanceof OpenCodeMcpConnectionError) {
-        promptDispatched = false;
         sessionLifecycle?.markPromptNotSent();
       }
       const promptRefusal = resolveResumeRefusal(error, options, activeSessionId);
@@ -2271,7 +2267,7 @@ export class OpenCodeAttemptRunner {
     }
     const discarded = sessionDispatchError ?? error;
     if (discarded instanceof SessionDiscardedBeforeDispatch) {
-      if (!promptDispatched && dispatchedFailureBeforeRetry?.sessionId === discarded.sessionId) {
+      if (!sessionLifecycle?.promptSent && dispatchedFailureBeforeRetry?.sessionId === discarded.sessionId) {
         const message = dispatchedFailureBeforeRetry.error ?? dispatchedFailureBeforeRetry.content;
         pendingCompletion = { reason: 'error', detail: message };
         scheduleResultEmission(false, message, discarded.sessionId);
