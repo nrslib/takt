@@ -1196,6 +1196,12 @@ model: opus     # すべての step のデフォルトモデル（上書きさ�
 
 OpenCode プロバイダーは `opencode serve` で専用サーバーを起動し、SDK で接続します。OpenCode v2 CLI を導入し、`takt install opencode` で SDK を入れてください。CLI 2.7.0 と client/plugin 2.7.0 の組み合わせでサーバーの起動、プロンプトの送信、基本的なツール呼び出しを確認しています。サーバーの起動前に CLI のメジャーバージョンを検査します。実行ファイルは `TAKT_OPENCODE_PATH` で指定できます。既定は `PATH` 上の `opencode` です。実行ファイルを切り替えたら TAKT を起動し直してください。
 
+`runtime.prepare` を使うときも、OpenCode は利用者の元の設定を読みます。
+OpenCode の設定の場所は、`OPENCODE_CONFIG_DIR`、`$XDG_CONFIG_HOME/opencode`、`~/.config/opencode` の順に決まり、空文字は未指定として扱われます。
+`runtime.prepare` は `XDG_CONFIG_HOME` を作業ツリーの `.takt/.runtime/config` に向けますが、TAKT はこの決まりで解決した場所を `OPENCODE_CONFIG_DIR` として OpenCode に渡します。
+準備スクリプトで OpenCode の設定の場所を変えるときは `OPENCODE_CONFIG_DIR` を出力してください。
+`XDG_CONFIG_HOME` だけを出力しても、OpenCode が読む場所は変わりません。
+
 v2 のツール権限は同梱 plugin で適用します。plugin を利用できない場合は実行前にエラーになります。TAKT が指定したツール一覧と MCP の許可設定が実行に使われます。構造化出力は応答を schema で検証します。
 
 #### manager の担当クローン

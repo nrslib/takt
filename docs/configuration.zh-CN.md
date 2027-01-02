@@ -1040,6 +1040,8 @@ workflow 的 `promotion` 只能推进 `runtime.yaml` 选择的 target ladder，�
 
 OpenCode provider 通过 `opencode serve` 启动私有服务，并使用 SDK 连接。请安装 OpenCode v2 CLI，再运行 `takt install opencode` 安装 SDK。已使用 CLI 2.7.0 与 client/plugin 2.7.0 验证服务启动、提示词发送和基本工具调用。TAKT 会在服务启动前检查 CLI 主版本。`TAKT_OPENCODE_PATH` 可指定可执行文件，默认是 `PATH` 上的 `opencode`。更换可执行文件后请重启 TAKT。
 
+`runtime.prepare` 启用时，OpenCode 仍读取用户原有的配置。OpenCode 的配置目录按 `OPENCODE_CONFIG_DIR`、`$XDG_CONFIG_HOME/opencode`、`~/.config/opencode` 的顺序确定，空字符串视为未设置。`runtime.prepare` 会将 `XDG_CONFIG_HOME` 指向工作树的 `.takt/.runtime/config`，但 TAKT 会把按上述规则解析的位置作为 `OPENCODE_CONFIG_DIR` 传给 OpenCode。准备脚本要更改 OpenCode 的配置位置时，必须输出 `OPENCODE_CONFIG_DIR`。只输出 `XDG_CONFIG_HOME` 不会更改 OpenCode 读取的位置。
+
 在 v2 中，随包提供的 plugin 负责应用工具权限。plugin 不可用时，TAKT 会在执行前报错。执行时使用配置的工具列表和获准的 MCP 设置，响应返回后按 schema 校验结构化输出。
 
 #### manager 负责的隔离克隆

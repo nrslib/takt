@@ -105,11 +105,52 @@ function resolveDevinConfigDir(): string {
   return join(configHome, 'devin');
 }
 
+/**
+ * Mirrors OpenCode's own config-dir resolution: OPENCODE_CONFIG_DIR, then
+ * $XDG_CONFIG_HOME/opencode, then ~/.config/opencode; empty values count as
+ * unset. When HOME is unset, falls back to the OS user home that os.homedir()
+ * reports; an empty HOME or an unresolvable OS home leaves the config dir
+ * unset so runtime preparation still succeeds without one. Must be evaluated
+ * against the ORIGINAL process.env, before createBaseEnvironment's
+ * XDG_CONFIG_HOME override lands in process.env.
+ */
+function resolveOpenCodeConfigDir(): string | undefined {
+  const explicitDir = process.env['OPENCODE_CONFIG_DIR'];
+  if (explicitDir !== undefined && explicitDir.length > 0) {
+    return explicitDir;
+  }
+  const xdgConfigHome = process.env['XDG_CONFIG_HOME'];
+  if (xdgConfigHome !== undefined && xdgConfigHome.length > 0) {
+    return join(xdgConfigHome, 'opencode');
+  }
+  const home = resolveOpenCodeHomeDirectory();
+  if (home !== undefined) {
+    return join(home, '.config', 'opencode');
+  }
+  return undefined;
+}
+
+function resolveOpenCodeHomeDirectory(): string | undefined {
+  const home = process.env['HOME'];
+  if (home !== undefined) {
+    return home.length > 0 ? home : undefined;
+  }
+  try {
+    const osHome = homedir();
+    return osHome.length > 0 ? osHome : undefined;
+  } catch {
+    // Containers without a user database entry have no home directory;
+    // runtime preparation must not fail just because OpenCode's location is unknown.
+    return undefined;
+  }
+}
+
 function createBaseEnvironment(runtimeRoot: string, runtimeTmp: string): Record<string, string> {
   const ghConfigDir = preserveToolConfigDir('GH_CONFIG_DIR', 'gh');
   const glabConfigDir = resolveGlabConfigDir();
   const cursorConfigDir = resolveCursorConfigDir();
   const devinConfigDir = resolveDevinConfigDir();
+  const opencodeConfigDir = resolveOpenCodeConfigDir();
   const env: Record<string, string> = {
     TMPDIR: runtimeTmp,
     TAKT_RUNTIME_TMP: runtimeTmp,
@@ -122,6 +163,9 @@ function createBaseEnvironment(runtimeRoot: string, runtimeTmp: string): Record<
     CURSOR_CONFIG_DIR: cursorConfigDir,
     TAKT_DEVIN_CONFIG_DIR: devinConfigDir,
   };
+  if (opencodeConfigDir !== undefined) {
+    env.OPENCODE_CONFIG_DIR = opencodeConfigDir;
+  }
   if (process.platform === 'win32') {
     env.TEMP = runtimeTmp;
     env.TMP = runtimeTmp;
