@@ -1203,7 +1203,7 @@ tool, network, sandbox, or skill abilities without choosing the runtime.
 
 ### OpenCode v2 CLI
 
-The OpenCode provider starts a private server with `opencode serve` and connects through the SDK. Install the OpenCode v2 CLI and run `takt install opencode` to install the SDK. Server startup and basic prompt and tool calls were verified with CLI 2.0.18 and client/plugin 2.2.5. TAKT checks the CLI major version before startup. Use `TAKT_OPENCODE_PATH` to select a different executable. It defaults to `opencode` on `PATH`. Restart TAKT after changing the executable.
+The OpenCode provider starts a private server with `opencode serve` and connects through the SDK. Install the OpenCode v2 CLI and run `takt install opencode` to install the SDK. Server startup and basic prompt and tool calls were verified with CLI 2.7.0 and client/plugin 2.7.0. TAKT checks the CLI major version before startup. Use `TAKT_OPENCODE_PATH` to select a different executable. It defaults to `opencode` on `PATH`. Restart TAKT after changing the executable.
 
 In v2, the bundled plugin applies tool permissions. If the plugin is unavailable, TAKT errors before running. The tool list and permitted MCP settings you configure are used for execution. Structured output is validated against a schema after the response.
 
@@ -1635,7 +1635,7 @@ If any authentication header for an OpenCode remote MCP server resolves from `cr
 
 Protected startup restrictions apply when an invocation authorizes at least one relay destination. Servers that authenticate using environment variables alone can connect directly even when the same assignment includes an unauthorized file-backed server.
 
-The relay supports OpenCode 2.0.18 and 2.2.5. TAKT verifies the `opencode.json` and `opencode.jsonc` files in `OPENCODE_CONFIG_DIR` before providing them to OpenCode. This preserves provider settings and existing MCP definitions. Relative directory paths are resolved from the working directory at launch, and relative file references in those settings are resolved from the original configuration directory. Set `model` to a `provider/model` string or an object with `providerID` and `model`. An explicit TAKT model selection takes precedence. Local MCP servers defined in either `runtime.yaml` or the configuration directory receive empty values for the OpenCode server passwords and the relay startup marker.
+The relay supports OpenCode 2.0.18, 2.2.5, and 2.7.0. TAKT verifies the `opencode.json` and `opencode.jsonc` files in `OPENCODE_CONFIG_DIR` before providing them to OpenCode. This preserves provider settings and existing MCP definitions. Relative directory paths are resolved from the working directory at launch, and relative file references in those settings are resolved from the original configuration directory. Set `model` to a `provider/model` string or an object with `providerID` and `model`. An explicit TAKT model selection takes precedence. Local MCP servers defined in either `runtime.yaml` or the configuration directory receive empty values for the OpenCode server passwords and the relay startup marker.
 
 If an MCP name in the configuration directory matches an authorized relay target, the definition in `runtime.yaml` takes precedence. The relay sends file-backed authentication headers only to the HTTP(S) endpoint configured in `runtime.yaml`.
 

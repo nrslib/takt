@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { registerHooks } from 'node:module';
+import * as nodeModule from 'node:module';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { guardPiBedrockClient, piBedrockRequestDispatch } from './bedrock-dispatch.js';
@@ -141,7 +141,7 @@ export function registerPiTransportDispatchHooks(
       isPiSessionDiscarded, piBedrockRequestDispatch, runPiCacheRefresh,
     }),
   });
-  registerHooks({
+  nodeModule.registerHooks({
     load(url, context, nextLoad) {
       const loaded = nextLoad(url, context);
       const instrument = registeredModules.get(url);

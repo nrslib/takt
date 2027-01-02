@@ -198,8 +198,8 @@ async function createSharedServer(
   executionEnvironmentSnapshot: NodeJS.ProcessEnv,
 ): Promise<SharedServer> {
   const runtime = await resolveOpenCodeRuntime();
-  if (protection !== undefined && !/^(?:opencode v)?2\.(?:0\.18|2\.5)$/.test(runtime.version)) {
-    throw new Error('OpenCode file-backed MCP headers require a verified OpenCode version (2.0.18 or 2.2.5)');
+  if (protection !== undefined && !/^(?:opencode v)?2\.(?:0\.18|2\.5|7\.0)$/.test(runtime.version)) {
+    throw new Error('OpenCode file-backed MCP headers require a verified OpenCode version (2.0.18, 2.2.5, or 2.7.0)');
   }
   const port = await getFreePort();
   let relay: Awaited<ReturnType<typeof startMcpRelay>> | undefined;

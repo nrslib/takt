@@ -253,7 +253,7 @@ describe('OpenCode file-backed MCP headers', () => {
     failedStartupRelayUrl = undefined;
     children = [];
     servers = [];
-    vi.mocked(resolveOpenCodeRuntime).mockReset().mockResolvedValue({ command: 'fixture-opencode', version: '2.2.5' });
+    vi.mocked(resolveOpenCodeRuntime).mockReset().mockResolvedValue({ command: 'fixture-opencode', version: '2.7.0' });
     home = await mkdtemp(join(tmpdir(), 'takt-opencode-file-headers-'));
     project = join(home, 'project');
     projectConfig = join(project, '.takt');
@@ -946,7 +946,7 @@ describe('OpenCode file-backed MCP headers', () => {
     vi.mocked(resolveOpenCodeRuntime).mockResolvedValueOnce({ command: 'fixture-opencode', version: '2.2.6' });
 
     await expect(acquire(url, { Authorization: 'Bearer ${env:MCP_TOKEN}' }))
-      .rejects.toThrow(/require a verified OpenCode version \(2\.0\.18 or 2\.2\.5\)/);
+      .rejects.toThrow(/require a verified OpenCode version \(2\.0\.18, 2\.2\.5, or 2\.7\.0\)/);
     expect(resolveOpenCodeRuntime).toHaveBeenCalledOnce();
     expect(spawnModule.crossSpawn).not.toHaveBeenCalled();
     expect(relayModule.startMcpRelay).not.toHaveBeenCalled();

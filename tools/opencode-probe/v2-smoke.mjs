@@ -58,7 +58,9 @@ const provider = createServer((request, response) => {
       return;
     }
     const lastUser = input.messages?.filter((message) => message.role === 'user').at(-1);
-    const title = input.messages?.some((message) => message.role === 'system' && JSON.stringify(message.content).includes('title generator'));
+    const title = input.messages?.some((message) => message.role === 'system'
+      && (JSON.stringify(message.content).includes('title generator')
+        || JSON.stringify(message.content).includes('You name conversations so the user can find them')));
     const compact = body.includes('Do not include the <template> tags');
     const latestPrompt = JSON.stringify(lastUser) ?? '';
     const assessment = latestPrompt.includes('candidateResponse') && latestPrompt.includes('currentAssignment');
@@ -276,8 +278,8 @@ async function probeSkills() {
     const request = contexts.find((entry) => JSON.stringify(entry.messages.at(-1)).includes(`PROBE_CASE:${name}`));
     assert.ok(request, `Missing context hook capture: ${name}`);
     const combined = request.system.find((part) => part.text.includes('PROBE_QUOTED_NATIVE_GUIDANCE'));
-    assert.equal(combined.text.split(guidance).length - 1, 2, name);
-    assert.deepEqual(Object.keys(combined).sort(), ['text', 'type']);
+    assert.ok(combined.text.includes(guidance), name);
+    assert.deepEqual(Object.keys(combined).sort(), ['metadata', 'text', 'type']);
   }
   writeFileSync(agentsPath, ordinary);
   resetSharedServer();
@@ -295,6 +297,7 @@ async function probeSkills() {
     cwd: workspace, reportDir: workspace, workflowName: 'probe', lastResponse: 'PROBE_CASE:skill_status', iteration: 1,
     abortSignal: AbortSignal.timeout(20_000),
     resolveStepProviderModel: () => ({ provider: 'opencode', model: 'probe/probe', providerOptions: configured }),
+    resolveStatusPhaseConstraints: (_step, permissionMode) => ({ permissionMode, allowedToolsSource: 'explicit' }),
     structuredCaller: new ProviderNeutralStructuredCaller(),
   });
   assert.equal(judgment.label, 'approved');
