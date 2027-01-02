@@ -12,16 +12,17 @@ import { CredentialFileReadError } from '../../infra/config/credentials-file-syn
 import { RUNTIME_PROVIDER_VERSION } from '../../infra/config/runtime-provider/constants.js';
 import { MAX_SETTINGS_YAML_BYTES, parseSettingsYaml, readSettingsYaml,
   type SettingsYamlTarget } from '../../infra/config/settingsYaml.js';
-import { collectEmbeddedSensitiveValues, maskKnownSensitiveValues, maskSensitiveRanges, REDACTED_VALUE, sensitiveTextRanges,
+import { collectEmbeddedSensitiveValues, maskSensitiveRanges, REDACTED_VALUE, sensitiveTextRanges,
   substringSensitiveRanges } from '../../shared/utils/sensitive-text.js';
 import { withoutDiagnosticLogging } from '../../shared/utils/diagnostic-context.js';
 import { DashboardSettingsError, MAX_SETTINGS_DRAFT_BYTES, settingsDraftReloadRequired, settingsMigrationRequired,
   settingsYamlEditSchema, validateDashboardSettingsYaml } from './dashboard-settings.js';
 import { resolveEditorChatProvider } from './editor-chat-provider.js';
 import { savedSettingsContext } from './settings-chat-context.js';
-import { settingsFields } from './settings-fields.js';
-import { containsSettingsCredential, LegacySettingsMigrationError, protectSettingsYaml, ProtectedSettingsError, restoreSettingsYaml,
-  restoreSettingsYamlDraft, settingsCredentialValues, settingsLocalPathMask, settingsModelValues, UnmaskedSettingsDraftError } from './settings-privacy.js';
+import { isDeclaredSettingsKey, settingsFields } from './settings-fields.js';
+import { containsSettingsCredential, containsSettingsYamlCredential, copySettingsCredentials, LegacySettingsMigrationError, protectSettingsYaml,
+  ProtectedSettingsError, restoreSettingsYaml, restoreSettingsYamlDraft, settingsCredentialMask, settingsCredentialValues, settingsLocalPathMask,
+  settingsModelValues, settingsTextCredentialValues, UnmaskedSettingsDraftError, type SettingsCredentials } from './settings-privacy.js';
 import { readSettingsScope, settingsScopeSources } from './settings-scope.js';
 import { applySettingsYamlPatch, SettingsPatchError } from './settings-yaml-patch.js';
 
@@ -85,18 +86,20 @@ function decodeSettingsChanges(changes: z.infer<typeof replySchema>['changes']):
   }
 }
 
-function protectSettingValues<T>(value: T, credentials: ReadonlySet<string>, maskPaths?: ReturnType<typeof settingsLocalPathMask>): T {
+function protectSettingValues<T>(value: T, credentials: SettingsCredentials, maskPaths?: ReturnType<typeof settingsLocalPathMask>): T {
+  const mask = settingsCredentialMask(credentials);
   function maskText(text: string, key: boolean): string {
-    const safe = maskKnownSensitiveValues(text, credentials);
+    const safe = mask(text, key ? 'declared' : undefined);
     return maskPaths?.(safe, key) ?? safe;
   }
-  if (typeof value === 'string') return maskText(value, false) as T;
-  if ((typeof value === 'number' || typeof value === 'boolean') && credentials.has(String(value))) return REDACTED_VALUE as T;
-  if (Array.isArray(value)) return value.map((item) => protectSettingValues(item, credentials, maskPaths)) as T;
-  if (value === null || typeof value !== 'object') return value;
-  return Object.fromEntries(Object.entries(value).map(([key, child]) => [
-    maskText(key, true), protectSettingValues(child, credentials, maskPaths),
-  ])) as T;
+  function protect(input: unknown): unknown {
+    if (typeof input === 'string') return maskText(input, false);
+    if (typeof input === 'number' || typeof input === 'boolean') return mask(input);
+    if (Array.isArray(input)) return input.map(protect);
+    if (input === null || typeof input !== 'object') return input;
+    return Object.fromEntries(Object.entries(input).map(([key, child]) => [maskText(key, true), protect(child)]));
+  }
+  return protect(value) as T;
 }
 
 function requestsCredentialWrite(message: string): boolean {
@@ -193,14 +196,14 @@ async function consultSettings(directory: string, target: SettingsYamlTarget, bo
   if (conversationId !== undefined && conversation?.targetKey !== conversationTargetKey(target)) throw settingsConversationExpired();
   const credentialWrite = requestsCredentialWrite(message);
   const scopes = settingsScopeSources(scope);
-  let credentials: Set<string>;
+  let credentials: SettingsCredentials;
   try {
     credentials = settingsCredentialValues(scopes);
     for (const [file, source] of scopes) {
       listSettingsLocalPaths(parseSettingsYaml(source, { file }).toJS(), file).forEach(registerPath);
     }
   } catch { throw settingsChatConfigFailed(); }
-  const textCredentials = new Set(credentials);
+  const textCredentials = copySettingsCredentials(credentials);
   const embeddedCredentials = new Set<string>();
   for (const text of [message, ...history.map((turn) => turn.text), ...(historyToProtect ?? []).map((turn) => turn.text)]) {
     collectEmbeddedSensitiveValues(text, embeddedCredentials);
@@ -214,12 +217,13 @@ async function consultSettings(directory: string, target: SettingsYamlTarget, bo
     if (conversation !== undefined) {
       for (const value of embeddedCredentials) conversation.credentials.add(value);
     }
-    for (const value of conversation?.credentials ?? embeddedCredentials) textCredentials.add(value);
+    for (const value of conversation?.credentials ?? embeddedCredentials) textCredentials.literals.add(value);
   }
   updateTextCredentials();
-  const maskChatText = (text: string, paths: Iterable<string>) => maskSensitiveRanges(text, [
-    ...sensitiveTextRanges(text, textCredentials), ...substringSensitiveRanges(text, paths),
-  ]);
+  const maskChatText = (text: string, paths: Iterable<string>) => textCredentials.pluginKeys.has(text) ? REDACTED_VALUE
+    : maskSensitiveRanges(text, [
+      ...sensitiveTextRanges(text, settingsTextCredentialValues(textCredentials)), ...substringSensitiveRanges(text, paths),
+    ]);
   const redact = (text: string) => limitSettingsChatText(maskChatText(text, privatePaths));
   const safeTurns = (turns: typeof history) => turns.map((turn) => ({ ...turn, text: redact(turn.text) }));
   const historyUpdate = () => {
@@ -237,7 +241,7 @@ async function consultSettings(directory: string, target: SettingsYamlTarget, bo
   let reprotectHistory: true | undefined;
   function protectionMetadata(draftVerified: boolean) {
     return {
-      existingProposalSafe: existingProposal === undefined ? undefined : draftVerified && proposalIsSafe(existingProposal, textCredentials),
+      existingProposalSafe: existingProposal === undefined ? undefined : draftVerified && proposalIsSafe(existingProposal, target.file, textCredentials),
       reprotectHistory,
     };
   }
@@ -266,7 +270,7 @@ async function consultSettings(directory: string, target: SettingsYamlTarget, bo
     if (Buffer.byteLength(restored, 'utf8') > MAX_SETTINGS_YAML_BYTES) {
       throw new DashboardSettingsError(413, 'YAML の下書きが大きすぎます。', undefined, { key: 'settings.draftLimit' });
     }
-    for (const value of restoration.credentials) textCredentials.add(value);
+    for (const value of restoration.credentials.literals) textCredentials.literals.add(value);
     listSettingsLocalPaths(parseSettingsYaml(restored, { file: target.file }).toJS(), target.file).forEach(registerPath);
     if (historyToProtect !== undefined) {
       // Re-editing can lead to a new turn without the current path selection.
@@ -343,10 +347,10 @@ async function consultSettings(directory: string, target: SettingsYamlTarget, bo
       if (result.status !== 'done' || result.error !== undefined || !reply.success) {
         throw settingsChatFailed();
       }
-      const previousCredentialCount = textCredentials.size;
+      const previousCredentialCount = textCredentials.literals.size;
       collectEmbeddedSensitiveValues(reply.data.message, embeddedCredentials);
       updateTextCredentials();
-      if (textCredentials.size > previousCredentialCount) reprotectHistory = true;
+      if (textCredentials.literals.size > previousCredentialCount) reprotectHistory = true;
       const changes = decodeSettingsChanges(reply.data.changes);
       const userMessage = redact(message);
       try {
@@ -355,7 +359,7 @@ async function consultSettings(directory: string, target: SettingsYamlTarget, bo
           await readConsultationScope(directory, target, verified, revision, signal);
         }
         assertConversationActive();
-        if (containsSettingsCredential(changes, textCredentials)) throw new ProtectedSettingsError();
+        if (changes.some((change) => changeContainsCredential(change, change.file, textCredentials))) throw new ProtectedSettingsError();
         const proposal = buildProposal(content, snapshot.content, target, changes, credentials, textCredentials);
         return { ...protectionMetadata(true), message: redact(reply.data.message), userMessage,
           history: historyUpdate(), sharedPathAliases: sharedPathAliases(), proposal };
@@ -368,9 +372,22 @@ async function consultSettings(directory: string, target: SettingsYamlTarget, bo
   }
 }
 
-function proposalIsSafe(proposal: SettingsChatProposal, credentials: ReadonlySet<string>): boolean {
+function changeContainsCredential(change: TargetedSettingsPatch | SettingsChange, file: SettingsYamlTarget['file'], credentials: SettingsCredentials): boolean {
+  const mask = settingsCredentialMask(credentials);
+  const settings = { file, path: change.path };
+  return change.path.some((part, index) => {
+    const keyKind = isDeclaredSettingsKey(file, change.path.slice(0, index + 1)) ? 'declared' : 'arbitrary';
+    return mask(part, keyKind) !== part;
+  })
+    || 'value' in change && containsSettingsCredential(change.value, credentials, settings)
+    || 'before' in change && containsSettingsCredential(change.before, credentials, settings)
+    || 'after' in change && containsSettingsCredential(change.after, credentials, settings);
+}
+
+function proposalIsSafe(proposal: SettingsChatProposal, file: SettingsYamlTarget['file'], credentials: SettingsCredentials): boolean {
   try {
-    return !containsSettingsCredential([proposal.content, parseSettingsYaml(proposal.content).toJS(), proposal.changes], credentials);
+    return !containsSettingsYamlCredential(proposal.content, file, credentials)
+      && !proposal.changes.some((change) => changeContainsCredential(change, file, credentials));
   } catch {
     return false;
   }
@@ -414,8 +431,8 @@ async function readConsultationScope(directory: string, target: SettingsYamlTarg
 }
 
 function buildProposal(draft: string, original: string, target: SettingsYamlTarget,
-  patches: readonly TargetedSettingsPatch[], credentials: ReadonlySet<string>,
-  textCredentials: ReadonlySet<string>): SettingsChatProposal | null {
+  patches: readonly TargetedSettingsPatch[], credentials: SettingsCredentials,
+  textCredentials: SettingsCredentials): SettingsChatProposal | null {
   if (patches.length === 0) return null;
   const changes: SettingsChange[] = [];
   const knownPaths = new Set<string>();
@@ -454,12 +471,18 @@ function buildProposal(draft: string, original: string, target: SettingsYamlTarg
       throw new DashboardSettingsError(413, '変更案を反映すると YAML が 256 KiB を超えます。', undefined, { key: 'settings.yamlLimit' });
     }
     validateDashboardSettingsYaml(target, restored);
-    if (containsSettingsCredential([content, parseSettingsYaml(content).toJS()], textCredentials)) {
+    if (containsSettingsYamlCredential(content, target.file, textCredentials)) {
       content = protectSettingsYaml(restored, target.file, textCredentials).content;
       if (restoreSettingsYaml(original, content, target.file, credentials) !== restored) throw new ProtectedSettingsError();
       if (Buffer.byteLength(content, 'utf8') > MAX_SETTINGS_DRAFT_BYTES) throw new ProtectedSettingsError();
     }
-    return { content, changes: protectSettingValues(changes, textCredentials) };
+    const mask = settingsCredentialMask(textCredentials);
+    return { content, changes: changes.map((change) => ({
+      ...change,
+      path: change.path.map((part) => mask(part, 'declared')),
+      ...('before' in change ? { before: protectSettingValues(change.before, textCredentials) } : {}),
+      ...('after' in change ? { after: protectSettingValues(change.after, textCredentials) } : {}),
+    })) };
   } catch (error) {
     if (error instanceof DashboardSettingsError || error instanceof ProtectedSettingsError) throw error;
     const path: SettingsPath | undefined = error instanceof SettingsPatchError && error.collision ? error.path : undefined;

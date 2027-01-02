@@ -9,6 +9,7 @@ import { hasMcpCredentialLiteral, mcpCredentialArgumentLiteral } from '../../inf
 import { MAX_SETTINGS_YAML_BYTES, parseSettingsYaml, SettingsYamlInputError, SettingsYamlSyntaxError } from '../../infra/config/settingsYaml.js';
 import { addSensitiveValue, maskKnownSensitiveValues, maskSensitiveRanges, REDACTED_VALUE, substringSensitiveRanges } from '../../shared/utils/sensitive-text.js';
 import { LOCAL_PATH_MASK } from '../../shared/utils/redaction-markers.js';
+import { isDeclaredSettingsKey } from './settings-fields.js';
 
 const credentialKeys = new Set<string>(Object.values(PROVIDER_CREDENTIAL_FIELDS).map(([key]) => key));
 const remoteCredentialPath = ['daemon', 'remote_worker', 'credentials'];
@@ -19,7 +20,22 @@ const COPY_MARKER_PATTERN = /^\[REDACTED:copy:[a-f0-9]{24}\]$/u;
 // Earlier edits may shift byte offsets without changing which item holds a copy.
 const copyMarker = (path: string) => `${COPY_MARKER_PREFIX}${createHash('sha256').update(path).digest('hex').slice(0, 24)}]`;
 export const MAX_SETTINGS_MASK_BYTES = JSON.stringify(copyMarker('')).length;
-const noCredentials: ReadonlySet<string> = new Set();
+export interface SettingsCredentials {
+  readonly literals: ReadonlySet<string>;
+  readonly pluginValues: ReadonlySet<string>;
+  readonly pluginKeys: ReadonlySet<string>;
+}
+
+export function copySettingsCredentials(credentials?: SettingsCredentials) {
+  return {
+    literals: new Set(credentials?.literals),
+    pluginValues: new Set(credentials?.pluginValues),
+    pluginKeys: new Set(credentials?.pluginKeys),
+  };
+}
+
+const noCredentials: SettingsCredentials = copySettingsCredentials();
+type CollectedSettingsCredentials = ReturnType<typeof copySettingsCredentials>;
 const MAX_CREDENTIAL_NODE_VISITS = 100;
 
 function matchesPath(path: SettingsPath, expected: readonly string[]): boolean {
@@ -32,14 +48,15 @@ function isMcpField(file: SettingsYamlFile, path: SettingsPath): boolean {
     : path.length === 3 && path[0] === 'mcp_servers';
 }
 
+function isPluginConfig(file: SettingsYamlFile, path: SettingsPath): boolean {
+  if (path.at(-1) !== 'config' || path.at(-3) !== 'plugins' || typeof path.at(-2) !== 'number') return false;
+  return file === 'config.yaml'
+    ? path.at(-4) === 'deepseek_harness' && isConfigProviderOptionsPath(path.slice(0, -4))
+    : path.length === 7 && path[0] === 'provider' && path[1] === 'profiles' && path[3] === 'options';
+}
+
 function isConfigCredential(file: SettingsYamlFile, path: SettingsPath): boolean {
-  const key = path.at(-1);
-  if (key === 'config' && path.at(-3) === 'plugins' && typeof path.at(-2) === 'number') {
-    return file === 'config.yaml'
-      ? path.at(-4) === 'deepseek_harness' && isConfigProviderOptionsPath(path.slice(0, -4))
-      : path.length === 7 && path[0] === 'provider' && path[1] === 'profiles' && path[3] === 'options';
-  }
-  return file === 'config.yaml' && path.length === 1 && typeof key === 'string' && credentialKeys.has(key);
+  return file === 'config.yaml' && path.length === 1 && typeof path[0] === 'string' && credentialKeys.has(path[0]);
 }
 
 interface SourceRange {
@@ -160,10 +177,13 @@ function hasMergeKeys(doc: SettingsDocument) {
 function findCredentialNodes(doc: SettingsDocument, file: SettingsYamlFile, resolve: ResolveSettingsNode, savedArgument?: (node: Node) => string | undefined) {
   const mergeEnabled = hasMergeKeys(doc);
   const sensitive = new Map<Node, Set<string>>();
+  const pluginConfigs = new Set<Node>();
   const argumentsByNode = new Map<Node, string>();
   const diagnosticParts = new Map<Node, readonly { value: string; key?: string }[]>();
 
-  function mark(node: Node, path: SettingsPath): void {
+  function mark(node: Node, path: SettingsPath, plugin = false): void {
+    if (!plugin) pluginConfigs.delete(node);
+    else if (!sensitive.has(node)) pluginConfigs.add(node);
     const paths = sensitive.get(node) ?? new Set<string>();
     paths.add(JSON.stringify(path));
     sensitive.set(node, paths);
@@ -203,6 +223,10 @@ function findCredentialNodes(doc: SettingsDocument, file: SettingsYamlFile, reso
         mark(resolved, path);
         return;
       }
+    }
+    if (isPluginConfig(file, path)) {
+      mark(resolved, path, true);
+      return;
     }
     if (isConfigCredential(file, path)
       || file === 'config.yaml' && matchesPath(path, remoteCredentialPath)
@@ -254,36 +278,39 @@ function findCredentialNodes(doc: SettingsDocument, file: SettingsYamlFile, reso
   }
 
   if (isNode(doc.contents)) visitLogical(doc.contents, []);
-  return { sensitive, argumentsByNode, diagnosticParts, countVisit, resolve };
+  return { sensitive, pluginConfigs, argumentsByNode, diagnosticParts, countVisit, resolve };
 }
 
-function collectSettingsCredentialNodes(doc: SettingsDocument, nodes: ReturnType<typeof findCredentialNodes>, credentials: Set<string>) {
-  const seen = new Set<Node>();
+function collectSettingsCredentialNodes(doc: SettingsDocument, nodes: ReturnType<typeof findCredentialNodes>, credentials: CollectedSettingsCredentials) {
+  const scanned = new Set<Node>();
+  const scannedPlugin = new Set<Node>();
   for (const node of nodes.sensitive.keys()) {
+    const plugin = nodes.pluginConfigs.has(node);
     if (doc.errors.length === 0) {
-      collectCredentialValue(node.toJS(doc), credentials, new WeakSet<object>());
+      collectCredentialValue(node.toJS(doc), credentials, new WeakSet<object>(), plugin);
     } else {
       // A partial document can retain useful scalars even when an alias cannot be resolved.
-      const collect = (_key: unknown, child: unknown) => {
+      const seen = plugin ? scannedPlugin : scanned;
+      const collect = (position: unknown, child: unknown) => {
         if (!isNode(child)) return;
         if (seen.has(child)) return visit.SKIP;
         seen.add(child);
         nodes.countVisit(child);
-        if (isScalar(child)) collectCredentialValue(child.value, credentials, new WeakSet<object>());
-        if (isAlias(child)) {
-          const resolved = nodes.resolve(child);
-          if (resolved !== undefined) visit(resolved, collect);
-        }
+        const resolved = isAlias(child) ? nodes.resolve(child) : child;
+        if (isScalar(resolved)) {
+          if (plugin && position === 'key' && typeof resolved.value === 'string') credentials.pluginKeys.add(resolved.value);
+          else collectCredentialValue(resolved.value, credentials, new WeakSet<object>(), plugin);
+        } else if (isAlias(child) && resolved !== undefined) visit(resolved, collect);
         return undefined;
       };
       visit(node, collect);
     }
-    for (const { value, key } of nodes.diagnosticParts.get(node) ?? []) addSensitiveValue(credentials, value, key);
+    for (const { value, key } of nodes.diagnosticParts.get(node) ?? []) addSensitiveValue(credentials.literals, value, key);
   }
 }
 
 function inspectSettings(source: string, file: SettingsYamlFile, doc: SettingsDocument,
-  related: ReadonlySet<string>, saved?: { slots: ReadonlyMap<string, ProtectedSlot>; copies: ReadonlyMap<string, ProtectedSlot> }) {
+  related: SettingsCredentials, saved?: { slots: ReadonlyMap<string, ProtectedSlot>; copies: ReadonlyMap<string, ProtectedSlot> }) {
   if (saved !== undefined) {
     visit(doc, {
       Scalar(_key, { value }) {
@@ -331,8 +358,9 @@ function inspectSettings(source: string, file: SettingsYamlFile, doc: SettingsDo
       });
     }
   }
-  const credentials = new Set(related);
+  const credentials = copySettingsCredentials(related);
   collectSettingsCredentialNodes(doc, nodes, credentials);
+  const maskCredential = settingsCredentialMask(credentials);
   const slots = new Map<string, ProtectedSlot>();
   const copies = new Map<string, ProtectedSlot>();
   let coveredThrough = 0;
@@ -349,7 +377,7 @@ function inspectSettings(source: string, file: SettingsYamlFile, doc: SettingsDo
       if (saved === undefined) throw new LegacySettingsMigrationError();
       throw new ProtectedSettingsError();
     }
-    const copy = paths === undefined && (isCopyMarker || scalarContainsCredential(scalar, credentials));
+    const copy = paths === undefined && (isCopyMarker || isSettingsScalar(scalar) && maskCredential(scalar) !== scalar);
     if (paths === undefined && !copy) continue;
     if (slots.has(path)) throw new LegacySettingsMigrationError();
     const marker = copy ? (isCopyMarker ? scalar : copyMarker(path)) : REDACTED_VALUE;
@@ -408,16 +436,17 @@ function replaceSlots<T extends SourceRange>(source: string, slots: Iterable<T>,
   return parts.join('');
 }
 
-function privateYamlComments(comments: readonly SourceRange[], slots: ReadonlyMap<string, ProtectedSlot>, credentials: ReadonlySet<string>) {
+function privateYamlComments(comments: readonly SourceRange[], slots: ReadonlyMap<string, ProtectedSlot>, credentials: SettingsCredentials) {
+  const textValues = settingsTextCredentialValues(credentials);
   const occupied = [...slots.values()];
   // A block scalar's header and comments inside a protected collection travel with the value.
-  return comments.filter((comment) => scalarContainsCredential(comment.original, credentials)
+  return comments.filter((comment) => maskKnownSensitiveValues(comment.original, textValues) !== comment.original
     && !occupied.some((slot) => slot.start <= comment.start && comment.end <= slot.end));
 }
 
 export function protectSettingsYaml(source: string, file: SettingsYamlFile, related = noCredentials) {
   const { slots, credentials } = inspectSettings(source, file, parseSettingsYaml(source, { file }), related);
-  if (credentials.size === 0 && slots.size === 0) return { content: source };
+  if (credentials.literals.size === 0 && credentials.pluginValues.size === 0 && slots.size === 0) return { content: source };
   const comments = yamlComments(source);
   const hiddenComments = privateYamlComments(comments, slots, credentials);
   if (hiddenComments.length > 0 && comments.some(({ original }) => original === MASKED_COMMENT)) {
@@ -431,8 +460,7 @@ export function protectSettingsYaml(source: string, file: SettingsYamlFile, rela
   ].sort((left, right) => left.start - right.start);
   const content = replaceSlots(source, replacements, ({ text }) => text);
   try {
-    const projected: unknown = parseSettingsYaml(content, { file }).toJS();
-    if (scalarContainsCredential(content, credentials) || containsSettingsCredential(projected, credentials)) {
+    if (containsSettingsYamlCredential(content, file, credentials)) {
       throw new LegacySettingsMigrationError();
     }
     return { content };
@@ -449,10 +477,10 @@ export function restoreSettingsYaml(original: string, candidate: string, file: S
 }
 
 export function restoreSettingsYamlDraft(original: string, candidate: string, file: SettingsYamlFile, related = noCredentials):
-  { ok: true; content: string; credentials: ReadonlySet<string> } | { ok: false; error: SettingsYamlInputError } {
+  { ok: true; content: string; credentials: SettingsCredentials } | { ok: false; error: SettingsYamlInputError } {
   const saved = inspectSettings(original, file, parseSettingsYaml(original, { file }), related);
   const copies = new Map(saved.copies);
-  const credentials = new Set(saved.credentials);
+  const credentials = copySettingsCredentials(saved.credentials);
   let edited: ReturnType<typeof inspectSettings>;
   try {
     const document = parseSettingsYaml(candidate, { file });
@@ -536,36 +564,69 @@ export function restoreSettingsYamlDraft(original: string, candidate: string, fi
   return { ok: true, content, credentials };
 }
 
-function collectCredentialValue(value: unknown, credentials: Set<string>, seen: WeakSet<object>): void {
-  if (typeof value === 'string' && value !== REDACTED_VALUE) addSensitiveValue(credentials, value);
-  else if (typeof value === 'number' || typeof value === 'boolean') credentials.add(String(value));
-  else if (value !== null && typeof value === 'object' && !seen.has(value)) {
+function collectCredentialValue(value: unknown, credentials: CollectedSettingsCredentials, seen: WeakSet<object>, plugin = false): void {
+  if (typeof value === 'string' && value !== REDACTED_VALUE) {
+    addSensitiveValue(plugin ? credentials.pluginValues : credentials.literals, value);
+  } else if (!plugin && (typeof value === 'number' || typeof value === 'boolean')) {
+    credentials.literals.add(String(value));
+  } else if (value !== null && typeof value === 'object' && !seen.has(value)) {
     seen.add(value);
-    for (const child of Object.values(value)) collectCredentialValue(child, credentials, seen);
+    if (plugin && !Array.isArray(value)) for (const key of Object.keys(value)) credentials.pluginKeys.add(key);
+    for (const child of Object.values(value)) collectCredentialValue(child, credentials, seen, plugin);
   }
 }
 
-function scalarContainsCredential(value: unknown, credentials: ReadonlySet<string>): boolean {
-  if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') return false;
-  const text = String(value);
-  return maskKnownSensitiveValues(text, credentials) !== text;
+export function settingsTextCredentialValues(credentials: SettingsCredentials): ReadonlySet<string> {
+  return credentials.pluginValues.size === 0 ? credentials.literals : new Set([...credentials.literals, ...credentials.pluginValues]);
 }
 
-export function containsSettingsCredential(value: unknown, credentials: ReadonlySet<string>): boolean {
-  if (credentials.size === 0) return false;
-  const seen = new WeakSet<object>();
-  function contains(input: unknown): boolean {
-    if (input === null || typeof input !== 'object') return scalarContainsCredential(input, credentials);
-    if (seen.has(input)) return false;
-    seen.add(input);
-    if (Array.isArray(input)) return input.some(contains);
-    return Object.entries(input).some(([key, child]) => scalarContainsCredential(key, credentials) || contains(child));
+function isSettingsScalar(value: unknown): value is string | number | boolean {
+  return typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
+}
+
+export function settingsCredentialMask(credentials: SettingsCredentials) {
+  const textValues = settingsTextCredentialValues(credentials);
+  return <T extends string | number | boolean>(value: T, key?: 'declared' | 'arbitrary'): T | string => {
+    if (typeof value !== 'string') {
+      const text = String(value);
+      return maskKnownSensitiveValues(text, credentials.literals) === text ? value : REDACTED_VALUE;
+    }
+    const opaqueCopy = key !== 'declared' && value !== '' && value !== REDACTED_VALUE && !COPY_MARKER_PATTERN.test(value);
+    if (key === undefined && opaqueCopy && credentials.pluginKeys.has(value)) return REDACTED_VALUE;
+    return maskKnownSensitiveValues(value, opaqueCopy ? textValues : credentials.literals);
+  };
+}
+
+export function containsSettingsCredential(value: unknown, credentials: SettingsCredentials,
+  settings?: { file: SettingsYamlFile; path?: SettingsPath }): boolean {
+  if (credentials.literals.size === 0 && credentials.pluginValues.size === 0 && credentials.pluginKeys.size === 0) return false;
+  const mask = settingsCredentialMask(credentials);
+  const ancestors = new WeakSet<object>();
+  function contains(input: unknown, path: SettingsPath): boolean {
+    if (input === null || typeof input !== 'object') return isSettingsScalar(input) && mask(input) !== input;
+    if (ancestors.has(input)) return false;
+    ancestors.add(input);
+    const found = Array.isArray(input) ? input.some((child, index) => contains(child, [...path, index]))
+      : Object.entries(input).some(([key, child]) => {
+        const location = [...path, key];
+        const keyKind = settings === undefined || isDeclaredSettingsKey(settings.file, location) ? 'declared' : 'arbitrary';
+        return mask(key, keyKind) !== key || contains(child, location);
+      });
+    ancestors.delete(input);
+    return found;
   }
-  return contains(value);
+  return contains(value, settings?.path ?? []);
 }
 
-export function settingsCredentialValues(sources: readonly (readonly [SettingsYamlFile, string])[]): Set<string> {
-  const values = new Set<string>();
+export function containsSettingsYamlCredential(content: string, file: SettingsYamlFile, credentials: SettingsCredentials): boolean {
+  const value: unknown = parseSettingsYaml(content, { file }).toJS();
+  return maskKnownSensitiveValues(content, credentials.literals) !== content || containsSettingsCredential(value, credentials, { file })
+    || (credentials.pluginValues.size > 0 && content.includes('#') && yamlComments(content).some(({ original }) =>
+      original !== MASKED_COMMENT && maskKnownSensitiveValues(original, credentials.pluginValues) !== original));
+}
+
+export function settingsCredentialValues(sources: readonly (readonly [SettingsYamlFile, string])[], related = noCredentials): SettingsCredentials {
+  const values = copySettingsCredentials(related);
   for (const [file, source] of sources) {
     let documents: readonly SettingsDocument[];
     try { documents = [parseSettingsYaml(source, { file })]; }
@@ -579,8 +640,8 @@ export function settingsCredentialValues(sources: readonly (readonly [SettingsYa
 }
 
 export function redactSettingsDiagnostic(text: string, sources: readonly (readonly [SettingsYamlFile, string])[],
-  restored: ReadonlySet<string> = noCredentials): string {
-  try { return maskKnownSensitiveValues(text, new Set([...restored, ...settingsCredentialValues(sources)])); }
+  restored: SettingsCredentials = noCredentials): string {
+  try { return settingsCredentialMask(settingsCredentialValues(sources, restored))(text); }
   catch { return REDACTED_VALUE; }
 }
 

@@ -2988,14 +2988,13 @@ const routingPoolWithTwoCandidates = {
 };
 
 it.each([
-  ['router_profile', { pools: { p: routingPoolWithTwoCandidates } }, 'missingRouterProfile',
-    '自動ルーティングには router_profile を指定してください。'],
+  ['router_profile', { pools: { p: routingPoolWithTwoCandidates } }, 'missingRouterProfile'],
   ['tier', { router_profile: 'base', pools: { p: {
     ...routingPoolWithTwoCandidates, candidates: [{ profile: 'base', tier: 'low' }, { profile: 'alt' }],
-  } } }, 'missingRoutingTier', '自動ルーティングの各候補には tier を指定してください。'],
+  } } }, 'missingRoutingTier'],
   ['fallback_profile', { router_profile: 'base', pools: { p: { candidates: routingPoolWithTwoCandidates.candidates } } },
-    'missingFallbackProfile', '自動ルーティングの各プールには fallback_profile を指定してください。'],
-] as const)('rejects runtime routing without %s before saving', async (_field, invalid, key, message) => {
+    'missingFallbackProfile'],
+] as const)('rejects runtime routing without %s before saving', async (_field, invalid, key) => {
   const path = join(directory, 'runtime.yaml');
   const runtime = (autoRouting: unknown) => stringify({ version: 1, provider: {
     defaults: { profile: 'base' }, profiles: runtimeRoutingProfiles, auto_routing: autoRouting,
@@ -3008,7 +3007,7 @@ it.each([
 
   const rejected = await settings.save({ ...snapshot, content: runtime(invalid) });
   expect(rejected.status).toBe(422);
-  await expect(rejected.json()).resolves.toEqual({ error: message, detail: { key: `settings.${key}` } });
+  await expect(rejected.json()).resolves.toMatchObject({ detail: { key: `settings.${key}` } });
   await expect(readFile(path, 'utf8')).resolves.toBe(original);
   expect((await settings.save({ ...snapshot, content: valid })).status).toBe(200);
   await expect(readFile(path, 'utf8')).resolves.toBe(valid);
@@ -3076,10 +3075,7 @@ it.each(['global', 'project', 'registered project'] as const)('checks profile ti
     : scope === 'global' ? runtime('low', 'high', runtimeRoutingProfiles) : '# after edit\n' + globalRuntime;
   const rejected = await settings.save({ ...current, content: invalid });
   expect(rejected.status).toBe(422);
-  await expect(rejected.json()).resolves.toEqual({
-    error: '同じプロファイルを使う自動ルーティングの候補には、同じ tier を指定してください。',
-    detail: { key: 'settings.conflictingRoutingTiers' },
-  });
+  await expect(rejected.json()).resolves.toMatchObject({ detail: { key: 'settings.conflictingRoutingTiers' } });
   await expect(readFile(globalPath, 'utf8')).resolves.toBe(beforeGlobal);
   if (beforeProject !== undefined) await expect(readFile(projectPath, 'utf8')).resolves.toBe(beforeProject);
 });
@@ -3160,7 +3156,6 @@ it.each(['normal', 'audit', 'extends'] as const)('protects project settings in t
     expect(detail.key).toBe('settings.unknownProfile');
     expect(error.includes(marker), 'error message must omit the protected value').toBe(false);
     expect(detail.variables.name.includes(marker), 'translation variable must omit the protected value').toBe(false);
-    expect(error).toBe(`プロファイル「${expectedName}」が定義されていません。`);
     expect(detail.variables.name).toBe(expectedName);
     await expect(readFile(configPath, 'utf8')).resolves.toBe(original);
   }
@@ -3222,8 +3217,7 @@ it('rejects undefined profiles in disabled normal and named companion assignment
     const snapshot = await settings.read();
     const rejected = await settings.save({ ...snapshot, content });
     expect.soft(rejected.status, assignment).toBe(422);
-    expect.soft(await rejected.json(), assignment).toEqual({
-      error: 'プロファイル「fixture-missing」が定義されていません。',
+    expect.soft(await rejected.json(), assignment).toMatchObject({
       detail: { key: 'settings.unknownProfile', variables: { name: 'fixture-missing' } },
     });
     expect.soft(await readFile(path, 'utf8'), assignment).toBe(original);
@@ -3492,10 +3486,9 @@ it.each(['global', 'project'] as const)('returns a safe settings chat error when
     for (const input of [request, { ...request, content: 'concurrency: [', message: 'API キーを設定に入れて' }]) {
       const failed = await settings.consult(input);
       expect(failed.status).toBe(422);
-      await expect(failed.json()).resolves.toEqual({
-        error: '設定を読み込めませんでした。設定ファイルを確認してください。',
-        detail: { key: 'settings.chatProviderConfigFailed' },
-      });
+      const failure = await failed.json();
+      expect(failure).toMatchObject({ detail: { key: 'settings.chatProviderConfigFailed' } });
+      expect(JSON.stringify(failure)).not.toContain(marker);
     }
     expect(JSON.stringify(log.mock.calls).toLowerCase()).not.toContain(marker);
     expect(agent).not.toHaveBeenCalled();

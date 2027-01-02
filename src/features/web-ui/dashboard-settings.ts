@@ -37,7 +37,7 @@ import { connectOrStartIndependentDaemon } from '../daemon/lifecycle.js';
 import { ConversationIpcClient } from '../manager/conversationIpcClient.js';
 import { settingsSchema } from './settings-fields.js';
 import { LegacySettingsMigrationError, protectSettingsYaml, ProtectedSettingsError, redactSettingsDiagnostic, restoreSettingsYamlDraft, settingsCredentialValues,
-  MAX_SETTINGS_MASK_BYTES, UnmaskedSettingsDraftError } from './settings-privacy.js';
+  MAX_SETTINGS_MASK_BYTES, UnmaskedSettingsDraftError, type SettingsCredentials } from './settings-privacy.js';
 import { readSettingsScope, settingsScopeSources } from './settings-scope.js';
 
 // Each replaced YAML value occupies at least one byte in the saved file.
@@ -197,7 +197,7 @@ export async function saveDashboardSettingsYaml(directory: string, target: Setti
 
 async function validateSettingsCombination(directory: string, target: SettingsYamlTarget,
   candidate: RuntimeProviderFile | undefined, source: string, original: string | undefined,
-  restoredCredentials: ReadonlySet<string>): Promise<void> {
+  restoredCredentials: SettingsCredentials): Promise<void> {
   const projectDirectory = target.scope === 'project' ? target.directory : undefined;
   const runtimeEdit = target.file === 'runtime.yaml';
   async function readLayer(scope: SettingsYamlTarget['scope'], root: string | undefined) {

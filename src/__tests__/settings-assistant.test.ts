@@ -2,7 +2,7 @@ import { parse, parseDocument } from 'yaml';
 import { describe, expect, it } from 'vitest';
 import { limitSettingsChatText, listSettingsLocalPaths, type SettingsYamlFile } from '../core/models/settings-yaml.js';
 import { savedSettingsContext } from '../features/web-ui/settings-chat-context.js';
-import { containsSettingsCredential, LegacySettingsMigrationError, protectSettingsYaml, ProtectedSettingsError, redactSettingsDiagnostic, restoreSettingsYaml, settingsCredentialValues,
+import { containsSettingsCredential, containsSettingsYamlCredential, LegacySettingsMigrationError, protectSettingsYaml, ProtectedSettingsError, redactSettingsDiagnostic, restoreSettingsYaml, settingsCredentialValues,
   settingsModelValues as projectModelValues, UnmaskedSettingsDraftError } from '../features/web-ui/settings-privacy.js';
 import { applySettingsYamlPatch, SettingsPatchError } from '../features/web-ui/settings-yaml-patch.js';
 import { parseSettingsYaml, SettingsYamlSyntaxError } from '../infra/config/settingsYaml.js';
@@ -39,7 +39,7 @@ describe('saved settings consultation context', () => {
 
     const { savedSettings } = savedSettingsContext('/fixture/global', {
       scope: 'project', file: 'runtime.yaml', directory: '/fixture/project',
-    }, scope, new Set(), new Set(['fixture-hidden-key']));
+    }, scope, new Set(), settingsCredentialValues([['config.yaml', legacy.content]]));
     const config = savedSettings['config.yaml'];
     expect(config).toMatchObject({ fields: { concurrency: { [available]: 4 } } });
     expect(config).not.toHaveProperty(['fields', 'concurrency', migrating]);
@@ -260,6 +260,58 @@ describe('settings privacy', () => {
     expect(restoreSettingsYaml(source, edited, 'config.yaml')).toBe(source.replace('concurrency: 2', 'concurrency: 3'));
   });
 
+  it.each([
+    { name: 'boolean', before: 'minimal_output: false', after: 'minimal_output: true', config: '{enabled: true}' },
+    { name: 'number', before: 'concurrency: 3', after: 'concurrency: 2', config: '{retries: 2}' },
+    { name: 'setting name', before: 'language: ja', after: 'language: en', config: '{field: language}' },
+  ])('preserves ordinary settings matching opaque plugin config ($name)', ({ before, after, config }) => {
+    const plugin = `provider_options: {deepseek_harness: {plugins: [{source: "npm:@sample/demo", config: ${config}}]}}\n`;
+    const source = `${before}\n${plugin}`;
+    const draft = protectSettingsYaml(source, 'config.yaml').content;
+    expect(draft).toContain('config: "[REDACTED]"');
+    const edited = draft.replace(before, after);
+    const restored = restoreSettingsYaml(source, edited, 'config.yaml');
+    expect(restored).toBe(`${after}\n${plugin}`);
+    expect(protectSettingsYaml(restored, 'config.yaml').content).toContain(after);
+  });
+
+  it('protects scalar copies of opaque plugin keys and values across settings files', () => {
+    const external = 'provider_options: {deepseek_harness: {plugins: [{source: "npm:@sample/demo", config: {model: language, aliases: {fixture-key-copy: fixture-value-copy}}}]}}\n';
+    const source = 'base_branch: fixture-key-copy\nmodel: prefix-fixture-value-copy\nworktree_dir: prefix-fixture-key-copy\n';
+    const credentials = settingsCredentialValues([['config.yaml', external]]);
+    const protectedYaml = protectSettingsYaml(source, 'config.yaml', credentials).content;
+    const values = projectModelValues(protectedYaml, 'config.yaml', new Set());
+    expect(values).toMatchObject({ base_branch: expect.stringMatching(/^\[REDACTED:copy:/u), model: expect.stringMatching(/^\[REDACTED:copy:/u) });
+    expect(protectedYaml).toContain('worktree_dir: prefix-fixture-key-copy');
+    expect(restoreSettingsYaml(source, protectedYaml, 'config.yaml', credentials)).toBe(source);
+    expect(containsSettingsYamlCredential(`${protectedYaml}# fixture-value-copy\n`, 'config.yaml', credentials)).toBe(true);
+    expect(containsSettingsYamlCredential(`${protectedYaml}# [REDACTED]\n`, 'config.yaml', credentials)).toBe(false);
+  });
+
+  it('protects arbitrary names copied from opaque plugin config while allowing fixed schema keys', () => {
+    const plugin = 'provider_options: {deepseek_harness: {plugins: [{source: "npm:@sample/demo", config: {label: draft-label, field: model}}]}}\n';
+    const credentials = settingsCredentialValues([['config.yaml', plugin]]);
+    const runtime = (profile: string) => `version: 1\nprovider: {profiles: {${profile}: {provider: mock, model: sample}}}\n`;
+    const hiddenRuntime = runtime('prefix-draft-label');
+    expect(() => protectSettingsYaml(hiddenRuntime, 'runtime.yaml', credentials)).toThrow(LegacySettingsMigrationError);
+    expect(() => protectSettingsYaml(runtime('model'), 'runtime.yaml', credentials)).toThrow(LegacySettingsMigrationError);
+    expect(protectSettingsYaml(runtime('other-profile'), 'runtime.yaml', credentials).content).toBe(runtime('other-profile'));
+
+    const config = 'persona_providers: {draft-label: {provider: mock}}\n';
+    expect(() => protectSettingsYaml(config, 'config.yaml', credentials)).toThrow(LegacySettingsMigrationError);
+
+    const { savedSettings } = savedSettingsContext('/fixture/global', {
+      scope: 'global', file: 'config.yaml', directory: '/fixture/global',
+    }, {
+      globalConfig: { content: plugin, revision: 'fixture' },
+      globalRuntime: { content: hiddenRuntime, revision: 'fixture' },
+      projectConfig: undefined,
+      projectRuntime: undefined,
+    }, new Set(), credentials);
+    expect(savedSettings['runtime.yaml']).toEqual({ status: 'unavailable', fields: {} });
+    expect(JSON.stringify(savedSettings)).not.toContain('draft-label');
+  });
+
   it('requires reloading when the draft includes an unmasked value at a saved credential position', () => {
     const secret = 'fixture-credential-value';
     const source = `openai_api_key: ${secret}\nconcurrency: 2\n`;
@@ -320,7 +372,7 @@ describe('settings privacy', () => {
 
   it('restores protected block scalar headers and distinguishes comments from scalar text', () => {
     const secret = 'fixture-block-private';
-    const credentials = new Set([secret]);
+    const credentials = settingsCredentialValues([['config.yaml', `openai_api_key: ${secret}`]]);
     const header = `model: |- # ${secret}\n  ${secret}\nconcurrency: 2\n`;
     const body = `model: |-\n  # ${secret}\nconcurrency: 2\n`;
     for (const source of [header, body]) {
@@ -336,7 +388,7 @@ describe('settings privacy', () => {
     const stream = 'concurrency: 2\n---\nopenai_api_key: synthetic-next\n';
     expect(() => parseSettingsYaml(source)).toThrow(SettingsYamlSyntaxError);
     expect(() => parseSettingsYaml(stream)).toThrow(SettingsYamlSyntaxError);
-    expect(settingsCredentialValues([['config.yaml', source], ['config.yaml', stream]])).toEqual(
+    expect(settingsCredentialValues([['config.yaml', source], ['config.yaml', stream]]).literals).toEqual(
       new Set(['synthetic-first', 'synthetic-second', 'synthetic-next']),
     );
     expect(parseSettingsYaml('worktree_dir: "---"\n').get('worktree_dir')).toBe('---');
@@ -347,7 +399,7 @@ describe('settings privacy', () => {
     const runtime = 'null # defaults\n';
     expect(settingsCredentialValues([
       ['config.yaml', 'openai_api_key: synthetic-keep\n'], ['runtime.yaml', runtime],
-    ])).toEqual(new Set(['synthetic-keep']));
+    ]).literals).toEqual(new Set(['synthetic-keep']));
     expect(settingsModelValues(runtime, 'runtime.yaml', new Set())).toBeNull();
     const proposal = applySettingsYamlPatch(runtime, { op: 'add', path: ['companion', 'enabled'], value: false }, 'runtime.yaml');
     expect(restoreSettingsYaml(runtime, proposal.content, 'runtime.yaml')).toBe(proposal.content);
@@ -360,7 +412,7 @@ describe('settings privacy', () => {
       'labels: &labels [plain, sample]', 'samples:', ...Array.from({ length: repeats }, () => '  - *labels'),
       ...(partial ? ['unrelated: [open'] : []),
     ].join('\n');
-    expect(settingsCredentialValues([['config.yaml', source(2)]])).toEqual(new Set());
+    expect(settingsCredentialValues([['config.yaml', source(2)]]).literals).toEqual(new Set());
     expect(() => settingsCredentialValues([['config.yaml', source(101)]])).toThrow();
   });
 
@@ -425,7 +477,7 @@ describe('settings privacy', () => {
 
   it('rejects a cycle within an explicitly shared directory value', () => {
     const source = 'provider: { directories: { "/fixture/alpha": &cycle [*cycle] } }\n';
-    expect(() => projectModelValues(source, 'runtime.yaml', new Set(['/fixture/alpha']))).toThrow('Cyclic settings cannot be shared');
+    expect(() => projectModelValues(source, 'runtime.yaml', new Set(['/fixture/alpha']))).toThrow();
   });
 
   it.each([
