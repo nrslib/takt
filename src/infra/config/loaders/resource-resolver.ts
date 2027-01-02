@@ -683,12 +683,18 @@ function applyFacetDirectives(
     const facetsRoots = buildFacetsRoots(context);
     const sourceLayerIndex = findSourceLayerIndex(resolved.sourcePath, facetsRoots);
     const includeRoots = facetsRoots.slice(sourceLayerIndex ?? 0);
-    body = expandIncludes === undefined ? expandFacetIncludes({
-      body,
-      facetsRoots: includeRoots,
-      repertoireDirs: [],
-      allowedRoots: includeRoots,
-    }).body : expandIncludes(body, includeRoots);
+    if (expandIncludes !== undefined) {
+      body = expandIncludes(body, includeRoots);
+    } else if (context.resourceRoot !== undefined) {
+      body = expandFacetIncludes({
+        body,
+        facetsRoots: includeRoots,
+        repertoireDirs: [],
+        allowedRoots: includeRoots,
+      }).body;
+    } else {
+      body = expandPromptIncludes(body, context.lang, includeRoots);
+    }
   }
   if (machineCheckContext === undefined || resolved.facetType !== 'policies' || !hasMachineCheckDirectives(body)) {
     return body !== resolved.content ? { ...resolved, content: body } : resolved;

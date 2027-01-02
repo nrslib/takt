@@ -173,6 +173,26 @@ describe('facet include expansion', () => {
     expect(content).not.toContain('{{include:instructions/common-rules}}');
   });
 
+  it.each(['ja', 'en'] as const)('%s: resolves moved builtin partials in a project workflow', (lang) => {
+    const parts = [
+      ['instructions/compatibility-decision', 'parts/compatibility_decision'],
+      ['instructions/goal-compatibility', 'parts/goal_compatibility'],
+      ['instructions/goal-proposal-gherkin', 'parts/goal_proposal_gherkin'],
+      ['instructions/manager-specification-notation', 'manager/parts/specification_notation'],
+      ['output-contracts/human-notification', 'parts/human_notification'],
+    ] as const;
+    const instructionsDir = join(tempDir, '.takt', 'facets', 'instructions');
+    mkdirSync(instructionsDir, { recursive: true });
+    writeFileSync(join(tempDir, '.takt', 'config.yaml'), `language: ${lang}\nprovider: mock\n`);
+    writeFileSync(join(instructionsDir, 'custom.md'), parts.map(([ref]) => `{{include:${ref}}}`).join('\n\n'));
+    const workflowPath = join(tempDir, 'workflow.yaml');
+    writeFileSync(workflowPath, `name: custom\nsteps:\n  - name: work\n    instruction: custom\n`);
+
+    const instruction = loadWorkflowByIdentifier(workflowPath, tempDir)?.steps[0]?.instruction;
+    const expected = parts.map(([, template]) => loadTemplate(template, lang)).join('\n\n');
+    expect(instruction?.trim()).toBe(expected.trim());
+  });
+
   it('should expand {{include:policies/<name>}} in a policy facet', () => {
     const policiesDir = join(tempDir, '.takt', 'facets', 'policies');
     const partialsDir = join(tempDir, '.takt', 'facets', 'partials', 'policies');

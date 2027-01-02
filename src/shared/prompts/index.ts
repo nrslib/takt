@@ -71,14 +71,20 @@ function readTemplate(filePath: string): string {
   return content;
 }
 
-/** Resolve reusable parts for internal prompts, including user-authored overrides. */
-export function expandPromptIncludes(body: string, lang: Language, facetsRoots: readonly string[]): string {
-  const promptRoot = join(templateDirectory, lang);
+/** Locate bundled prompt parts by their facet include names. */
+export function getBundledPromptIncludeFallback(lang: Language) {
+  const root = join(templateDirectory, lang);
   const paths = new Map(Object.entries(internalParts).map(([ref, name]) =>
-    [ref, join(promptRoot, `${name}.md`)]));
+    [ref, join(root, `${name}.md`)]));
+  return { root, paths };
+}
+
+/** Expand includes with bundled prompt parts as fallbacks. */
+export function expandPromptIncludes(body: string, lang: Language, facetsRoots: readonly string[]): string {
+  const { root, paths } = getBundledPromptIncludeFallback(lang);
   return expandFacetIncludes({
     body, facetsRoots, repertoireDirs: [], allowedRoots: facetsRoots,
-    fallback: { paths, allowedRoots: [promptRoot] },
+    fallback: { paths, allowedRoots: [root] },
   }).body;
 }
 
