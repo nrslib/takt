@@ -5,7 +5,7 @@ import { getProvider } from '../../infra/providers/index.js';
 import { getGlobalConfigDir, getProjectConfigDir } from '../../infra/config/paths.js';
 import { resolveInvocationRuntimeProviderFileWithOrigins } from '../../infra/config/runtime-provider/invocation.js';
 import { resolveInternalAgentMcpServers } from '../../infra/config/runtime-provider/mcp-assignment.js';
-import { resolveFacetByName, resolveFacetByNameWithSource, resolveRefToContent } from '../../infra/config/loaders/resource-resolver.js';
+import { resolveConversationFacets } from '../interactive/conversationFacets.js';
 import type { AssistantCliOverrides } from '../../core/config/provider-resolution.js';
 import type { McpServerConfig, StepProviderOptions } from '../../core/models/index.js';
 import type { Provider, ProviderType } from '../../infra/providers/index.js';
@@ -75,9 +75,7 @@ function buildManagerConversationPlan(
     globalConfigDir: getGlobalConfigDir(), projectConfigDir: getProjectConfigDir(cwd),
   });
   const { servers } = resolveInternalAgentMcpServers(runtimeFile?.mcp, 'manager', cwd);
-  const persona = resolveFacetByName('manager', 'personas', context);
-  const policy = resolveFacetByName('manager', 'policies', context);
-  const knowledge = resolveFacetByName('manager', 'knowledge', context);
+  const facets = resolveConversationFacets('manager', context);
   const managerConfig = resolveManagerConfig(cwd, resolved.provider);
   const workflowSelection = resolveManagerWorkflowSelection(cwd, managerConfig, lang);
   const runtimeAssignments = [];
@@ -97,10 +95,6 @@ function buildManagerConversationPlan(
       warn(`Manager runtime assignment not found: ${name}; ignored in ${repositoryDirectory}. Check manager.runtime_assignments in config.yaml and provider.assignments in runtime.yaml.`);
     }
   }
-  const instructionSource = resolveFacetByNameWithSource('manager', 'instructions', context);
-  const instruction = instructionSource === undefined ? undefined
-    : resolveRefToContent('manager', { manager: instructionSource }, cwd, 'instructions', context);
-  if (persona === undefined || instruction === undefined || policy === undefined || knowledge === undefined) throw new Error('Manager facets are missing');
   return {
     ctx: {
       provider,
@@ -110,7 +104,7 @@ function buildManagerConversationPlan(
     },
     strategy: {
       systemPrompt: buildManagerSystemPrompt({
-        lang, facets: { persona, policy, knowledge, instruction }, repository: cwd,
+        lang, facets, repository: cwd,
         mainMerge: managerConfig.mainMerge,
         concurrency: resolveConfigValue(cwd, 'concurrency'),
         runtimeAssignments,

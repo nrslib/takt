@@ -569,7 +569,10 @@ export const runtimeFieldHelp: Readonly<Record<string, FieldHelp>> = {
     },
     example: managerExample('合意と担当タスクからの明白な逸脱だけを根拠付きで是正してください。レビュー指摘の採否は再裁定しないでください。'),
     englishExample: managerExample('Correct clear departures from the agreement or assigned task and cite the evidence. Do not reconsider which review findings were accepted.'),
-    defaultNote: { ja: 'facets/instructions/manager-step-review.md', en: 'facets/instructions/manager-step-review.md' },
+    defaultNote: {
+      ja: 'プロジェクトとグローバルのどちらの runtime.yaml にも指示本文がない場合は、プロジェクト、グローバルの順に facets/instructions/manager-step-review.md を探します。ファイルが見つからなければ TAKT の既定の指示を使います。',
+      en: 'If neither runtime.yaml specifies the instruction, TAKT looks for facets/instructions/manager-step-review.md in the project configuration directory first, then in the global configuration directory. If neither provides the file, TAKT uses its built-in instruction.',
+    },
   },
   provider: {
     description: {

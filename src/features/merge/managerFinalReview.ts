@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { executeIsolatedStructuredInternalAgent } from '../../agents/agent-usecases.js';
 import type { ManagerFinalReviewConfig } from '../../core/models/config-types.js';
 import { resolveConfigValue, resolveNonWorkflowProviderOptions } from '../../infra/config/index.js';
-import { resolveFacetByNameWithSource, resolveRefToContent } from '../../infra/config/loaders/resource-resolver.js';
+import { resolveInternalFacet } from '../../infra/config/loaders/resource-resolver.js';
 import { resolveNonWorkflowProviderModel } from '../../infra/config/nonWorkflowProvider.js';
 import type { FacetType } from '../../infra/config/paths.js';
 import { goalAgreement } from '../../infra/goals/revision.js';
@@ -19,6 +19,7 @@ import { loadTemplate } from '../../shared/prompts/index.js';
 import { sliceUtf8 } from '../../shared/utils/utf8.js';
 
 const MAX_VERIFICATION_SUMMARY_BYTES = 16 * 1024;
+const DEFAULT_INSTRUCTION = 'review-merge-quality';
 
 const decisionSchema = z.object({
   decision: z.enum(['approve', 'reject', 'uncertain']),
@@ -28,17 +29,19 @@ const decisionSchema = z.object({
 function reviewPrompt(projectDir: string, config: ManagerFinalReviewConfig): string {
   const context = { projectDir, lang: resolveConfigValue(projectDir, 'language') };
   function facet(kind: FacetType, name: string): string {
-    const source = resolveFacetByNameWithSource(name, kind, context);
-    const content = source && resolveRefToContent(name, { [name]: source }, projectDir, kind, context);
+    const content = resolveInternalFacet(name, kind, context, {
+      expandIncludes: true,
+      ...(kind === 'instructions' && { default: { name: DEFAULT_INSTRUCTION, template: 'manager/instructions/final_review' } }),
+    });
     if (!content?.trim()) throw new Error(`Missing manager final review facet: ${kind}/${name}`);
     return content.trim();
   }
   return [
-    loadTemplate('parts/manager_final_review_boundary', context.lang).trim(),
+    loadTemplate('manager/parts/final_review_boundary', context.lang).trim(),
     ...(config.persona ? [facet('personas', config.persona)] : []),
     ...(config.policy ?? []).map(name => facet('policies', name)),
     ...(config.knowledge ?? []).map(name => facet('knowledge', name)),
-    facet('instructions', config.instruction ?? 'review-merge-quality'),
+    facet('instructions', config.instruction ?? DEFAULT_INSTRUCTION),
   ].join('\n\n');
 }
 

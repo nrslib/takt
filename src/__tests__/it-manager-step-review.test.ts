@@ -8,6 +8,8 @@ import { deferred } from './helpers/daemon-turn.js';
 import { executeIsolatedStructuredInternalAgent } from '../agents/agent-usecases.js';
 import type { StepSource } from '../core/workflow/step-completion.js';
 import { bindManagerStepReview, createStepReviewWarningRecorder } from '../features/manager/stepReview.js';
+import { getGlobalConfigDir } from '../infra/config/paths.js';
+import { loadTemplate } from '../shared/prompts/index.js';
 import { GoalStore } from '../infra/goals/store.js';
 import { LiveInterventionFileStore } from '../infra/workflow/live-intervention-store.js';
 import * as privateFiles from '../shared/utils/private-file.js';
@@ -53,7 +55,8 @@ describe('Manager step review', () => {
   });
   afterEach(() => rmSync(projectCwd, { recursive: true, force: true }));
 
-  it('sends the custom prompt and goal evidence, issuing and recording only one correction', async () => {
+  it('sends the project runtime prompt and goal evidence, issuing and recording only one correction', async () => {
+    writeFileSync(join(getGlobalConfigDir(), 'runtime.yaml'), 'version: 1\nmanager:\n  prompt:\n    event:\n      step-end: Global runtime instruction\n');
     writeFileSync(join(projectCwd, '.takt', 'runtime.yaml'), 'version: 1\nmanager:\n  prompt:\n    event:\n      step-end: Check scope\n');
     judge.mockResolvedValue(deviation);
     const finish = start();
@@ -329,6 +332,30 @@ describe('Manager step review', () => {
     expect(live.read().issuedTotal).toBe(1);
   });
 
+  it.each(['ja', 'en'] as const)('uses the internal %s step review prompt with no override', async (language) => {
+    writeFileSync(join(projectCwd, '.takt', 'config.yaml'), `provider: mock\nlanguage: ${language}\n`);
+    judge.mockResolvedValue(aligned);
+    const finish = start();
+    complete('implementation evidence');
+    await finish();
+    expect(judge.mock.calls[0]![0]).toBe(loadTemplate('manager/instructions/step_review', language).trim());
+  });
+
+  it.each(['facet', 'runtime'] as const)('applies the global step review %s at its documented priority', async (source) => {
+    const root = source === 'facet' ? getGlobalConfigDir() : join(projectCwd, '.takt');
+    const directory = join(root, 'facets', 'instructions');
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(join(directory, 'manager-step-review.md'), 'File instruction');
+    if (source === 'runtime') {
+      writeFileSync(join(getGlobalConfigDir(), 'runtime.yaml'), 'version: 1\nmanager:\n  prompt:\n    event:\n      step-end: Global runtime instruction\n');
+    }
+    judge.mockResolvedValue(aligned);
+    const finish = start();
+    complete('implementation evidence');
+    await finish();
+    expect(judge.mock.calls[0]![0]).toBe(source === 'facet' ? 'File instruction' : 'Global runtime instruction');
+  });
+
   it('checks every repeated completion without sending an outdated decision while the run advances', async () => {
     const first = deferred<typeof deviation>();
     judge.mockReturnValueOnce(first.promise).mockResolvedValue(aligned);
@@ -346,6 +373,9 @@ describe('Manager step review', () => {
   });
 
   it('uses the dedicated instruction facet and records a final deviation without sending to a closed run', async () => {
+    const global = join(getGlobalConfigDir(), 'facets', 'instructions');
+    mkdirSync(global, { recursive: true });
+    writeFileSync(join(global, 'manager-step-review.md'), 'Global check instruction');
     const directory = join(projectCwd, '.takt', 'facets', 'instructions');
     mkdirSync(directory, { recursive: true });
     writeFileSync(join(directory, 'manager-step-review.md'), 'Check local constraints');

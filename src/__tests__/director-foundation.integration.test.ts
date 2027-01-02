@@ -42,7 +42,7 @@ import { createTuiConversationPort } from '../features/manager/tuiConversationPo
 import { createConversationIpcServer } from '../features/daemon/conversationIpcServer.js';
 import { createDaemonConversationRuntime } from '../features/director/conversationRuntime.js';
 import { createDirectorConversationPlan } from '../features/director/conversationPlan.js';
-import { resolveFacetByName, resolveFacetByNameWithSource, resolveRefToContent } from '../infra/config/loaders/resource-resolver.js';
+import { loadTemplate } from '../shared/prompts/index.js';
 import { resolveAssistantProviderModel } from '../features/interactive/assistantConfig.js';
 import { resolveNonWorkflowProviderOptions } from '../infra/config/index.js';
 import { createDirectorMcpServer, DIRECTOR_MCP_SERVER_NAME, DIRECTOR_TOOL_NAMES, DIRECTOR_TOOL_ALLOWLIST, type DirectorStateActions } from '../features/director/mcp.js';
@@ -1017,22 +1017,33 @@ it.each(['ja', 'en'] as const)('assembles the %s director instructions, policy, 
   writeFileSync(join(directory, 'config.yaml'), `provider: mock\nlanguage: ${language}\n`);
   invalidateGlobalConfigCache(); invalidateAllResolvedConfigCache();
   const plan = createDirectorConversationPlan(directory, {});
-  const context = { projectDir: directory, lang: language };
-  const instructionSource = resolveFacetByNameWithSource('director', 'instructions', context);
-  const instructions = instructionSource === undefined ? undefined
-    : resolveRefToContent('director', { director: instructionSource }, directory, 'instructions', context);
-  expect(instructions?.trim()).toBeTruthy();
-  expect(plan.systemPrompt).toContain(instructions!.trim());
-  for (const kind of ['policies', 'knowledge'] as const) {
-    const facet = resolveFacetByName('director', kind, context)?.trim();
-    expect(facet).toBeTruthy();
-    expect(plan.systemPrompt).toContain(facet);
-  }
+  const parts = ['personas', 'policies', 'knowledge', 'instructions'].map(kind => loadTemplate(`director/${kind}/conversation`, language).trim());
+  expect(plan.systemPrompt).toBe(parts.join('\n\n'));
+  expect(plan.systemPrompt).toContain(loadTemplate('parts/goal_proposal_gherkin', language).trim());
+  expect(plan.systemPrompt).not.toContain('{{include:');
   expect(plan.ctx.lang).toBe(language);
+});
 
-  const gherkin = readFileSync(join(process.cwd(), 'builtins', language, 'facets', 'partials', 'instructions', 'goal-proposal-gherkin.md'), 'utf8');
-  expect(gherkin.trim()).not.toBe('');
-  expect(plan.systemPrompt).toContain(gherkin.trim());
+it('uses Director files from both configuration layers and inherits its default policy', () => {
+  const global = join(directory, 'facets');
+  const project = join(directory, '.takt', 'facets');
+  const fixtures = [
+    [global, 'personas', 'Global Director persona'],
+    [project, 'personas', 'Project Director persona'],
+    [global, 'policies', '{extends:director}\n\nGlobal Director policy'],
+    [project, 'knowledge', 'Project Director knowledge'],
+    [global, 'instructions', 'Global Director instruction'],
+  ] as const;
+  for (const [root, kind, body] of fixtures) {
+    mkdirSync(join(root, kind), { recursive: true });
+    writeFileSync(join(root, kind, 'director.md'), body);
+  }
+  const { systemPrompt } = createDirectorConversationPlan(directory, {});
+  expect(systemPrompt).toBe([
+    'Project Director persona',
+    `${loadTemplate('director/policies/conversation', 'en')}\n\nGlobal Director policy`,
+    'Project Director knowledge', 'Global Director instruction',
+  ].join('\n\n'));
 });
 
 it('uses global assistant settings and runtime profiles and rejects providers without strict tool support', () => {
