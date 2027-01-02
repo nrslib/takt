@@ -383,6 +383,41 @@ describe('settings privacy', () => {
     expect(restoreSettingsYaml(source, edit(content), 'config.yaml')).toBe(edit(source));
   });
 
+  it.each(['URL', 'MCP header'] as const)('protects both credential copies when the %s defines a shared anchor', (first) => {
+    const endpoint = 'https://fixture:anchor%2Bpass@provider.invalid/v1?view=compact;mode=fixture-cookie-part';
+    const anchor = `&shared "${endpoint}"`;
+    const provider = `provider:
+  profiles:
+    endpoint:
+      provider: codex
+      model: prefix-anchor%2bpass
+      options: {base_url: ${first === 'URL' ? anchor : '*shared'}}
+    ordinary:
+      provider: mock
+      model: prefix-fixture-cookie-part
+`;
+    const mcp = `mcp:
+  servers:
+    sample:
+      type: http
+      url: https://mcp.invalid/mcp
+      headers: {Cookie: ${first === 'MCP header' ? anchor : '*shared'}}
+`;
+    const source = 'version: 1\n' + (first === 'URL' ? provider + mcp : mcp + provider);
+    const { content } = protectSettingsYaml(source, 'runtime.yaml');
+    expect(parse(content)).toMatchObject({
+      provider: { profiles: {
+        endpoint: { model: expect.stringMatching(/^\[REDACTED:copy:/u), options: { base_url: '[REDACTED]' } },
+        ordinary: { model: expect.stringMatching(/^\[REDACTED:copy:/u) },
+      } },
+      mcp: { servers: { sample: { headers: { Cookie: '[REDACTED]' } } } },
+    });
+    const model = JSON.stringify(projectModelValues(content, 'runtime.yaml', new Set()));
+    expect(model).not.toContain('anchor%2bpass');
+    expect(model).not.toContain('fixture-cookie-part');
+    expect(restoreSettingsYaml(source, content + '# Unrelated change\n', 'runtime.yaml')).toBe(source + '# Unrelated change\n');
+  });
+
   it('keeps ordinary values and map keys independent of credential names and patterns', () => {
     const source = 'model: openai_api_key\nopenai_api_key: fixture-private\nother: {token: ordinary}\n';
     expect(settingsModelValues(source, 'config.yaml', new Set())).toEqual({

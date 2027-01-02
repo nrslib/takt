@@ -208,12 +208,20 @@ function hasMergeKeys(doc: SettingsDocument) {
   return doc.schema.tags.some((tag) => tag.tag === 'tag:yaml.org,2002:merge' && tag.default);
 }
 
-function findCredentialNodes(doc: SettingsDocument, file: SettingsYamlFile, resolve: ResolveSettingsNode, savedArgument?: (node: Node) => string | undefined) {
+function findCredentialNodes(doc: SettingsDocument, file: SettingsYamlFile, resolve: ResolveSettingsNode,
+  credentials: CollectedSettingsCredentials, savedArgument?: (node: Node) => string | undefined) {
   const mergeEnabled = hasMergeKeys(doc);
   const sensitive = new Map<Node, Set<string>>();
   const pluginConfigs = new Set<Node>();
   const argumentsByNode = new Map<Node, string>();
-  const diagnosticParts = new Map<Node, readonly CredentialLiteral[]>();
+
+  function registerCredentialLiteral({ value, key, urlEncoded }: CredentialLiteral): void {
+    // Each use of a shared scalar can reveal different parts of the same credential.
+    addSensitiveValue(credentials.literals, value, key);
+    if (urlEncoded && value.search(URL_PERCENT_ESCAPE) >= 0) {
+      credentials.urlEscapes.add(normalizeUrlEscapes(value));
+    }
+  }
 
   function mark(node: Node, path: SettingsPath, plugin = false): void {
     if (!plugin) pluginConfigs.delete(node);
@@ -248,7 +256,7 @@ function findCredentialNodes(doc: SettingsDocument, file: SettingsYamlFile, reso
     if (string !== undefined && isSettingsCredentialUrl(file, path)) {
       const literals = settingsUrlCredentialLiterals(string);
       if (string === REDACTED_VALUE || literals.length > 0) {
-        diagnosticParts.set(resolved, literals);
+        literals.forEach(registerCredentialLiteral);
         mark(resolved, path);
         return;
       }
@@ -262,7 +270,7 @@ function findCredentialNodes(doc: SettingsDocument, file: SettingsYamlFile, reso
         && !RemoteCredentialsConfigSchema.safeParse(resolved.toJS(doc)).success
       || typeof field === 'string' && (header || container.at(-1) === 'env') && isMcpField(file, container)
         && isMcpCredentialKey(field) && (string === undefined || hasMcpCredentialLiteral(string, header ? field : undefined))) {
-      if (string !== undefined && typeof field === 'string') diagnosticParts.set(resolved, [{ value: string, key: field }]);
+      if (string !== undefined && typeof field === 'string') registerCredentialLiteral({ value: string, key: field });
       mark(resolved, path);
       return;
     }
@@ -296,7 +304,7 @@ function findCredentialNodes(doc: SettingsDocument, file: SettingsYamlFile, reso
           if (literal === undefined || item === undefined) continue;
           mark(item, [...path, index]);
           argumentsByNode.set(item, args[index]!);
-          diagnosticParts.set(item, [{ value: literal }]);
+          registerCredentialLiteral({ value: literal });
         }
       }
       resolved.items.forEach((item, index) => {
@@ -307,7 +315,7 @@ function findCredentialNodes(doc: SettingsDocument, file: SettingsYamlFile, reso
   }
 
   if (isNode(doc.contents)) visitLogical(doc.contents, []);
-  return { sensitive, pluginConfigs, argumentsByNode, diagnosticParts, countVisit, resolve };
+  return { sensitive, pluginConfigs, argumentsByNode, countVisit, resolve };
 }
 
 function collectSettingsCredentialNodes(doc: SettingsDocument, nodes: ReturnType<typeof findCredentialNodes>, credentials: CollectedSettingsCredentials) {
@@ -333,12 +341,6 @@ function collectSettingsCredentialNodes(doc: SettingsDocument, nodes: ReturnType
         return undefined;
       };
       visit(node, collect);
-    }
-    for (const { value, key, urlEncoded } of nodes.diagnosticParts.get(node) ?? []) {
-      addSensitiveValue(credentials.literals, value, key);
-      if (urlEncoded && value.search(URL_PERCENT_ESCAPE) >= 0) {
-        credentials.urlEscapes.add(normalizeUrlEscapes(value));
-      }
     }
   }
 }
@@ -379,7 +381,8 @@ function inspectSettings(source: string, file: SettingsYamlFile, doc: SettingsDo
     }
   }
   if (isNode(doc.contents)) locate(doc.contents, []);
-  const nodes = findCredentialNodes(doc, file, resolve, saved === undefined ? undefined : (node) => {
+  const credentials = copySettingsCredentials(related);
+  const nodes = findCredentialNodes(doc, file, resolve, credentials, saved === undefined ? undefined : (node) => {
     const path = physical.get(node);
     return path === undefined ? undefined : saved.slots.get(path)?.argument;
   });
@@ -392,7 +395,6 @@ function inspectSettings(source: string, file: SettingsYamlFile, doc: SettingsDo
       });
     }
   }
-  const credentials = copySettingsCredentials(related);
   collectSettingsCredentialNodes(doc, nodes, credentials);
   const maskCredential = settingsCredentialMask(credentials);
   const slots = new Map<string, ProtectedSlot>();
@@ -682,7 +684,10 @@ export function settingsCredentialValues(sources: readonly (readonly [SettingsYa
       if (!(error instanceof SettingsYamlSyntaxError)) throw error;
       documents = parseAllDocuments(source, { logLevel: 'error' });
     }
-    for (const doc of documents) collectSettingsCredentialNodes(doc, findCredentialNodes(doc, file, settingsNodeResolver(doc)), values);
+    for (const doc of documents) {
+      const nodes = findCredentialNodes(doc, file, settingsNodeResolver(doc), values);
+      collectSettingsCredentialNodes(doc, nodes, values);
+    }
   }
   return values;
 }
