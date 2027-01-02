@@ -90,7 +90,7 @@ export const runtimeFieldHelp: Readonly<Record<string, FieldHelp>> = {
   manager: {
     description: 'ゴールタスクの各ステップ完了時に Manager が使う判定指示だけを差し替えます。通常の会話には影響しません。',
     example: { prompt: { event: { 'step-end': '合意と担当タスクからの明白な逸脱だけを根拠付きで是正してください。レビュー指摘の採否は再裁定しないでください。' } } },
-    defaultNote: 'プロジェクト、グローバルの順に facets/instructions/manager-step-review.md を探します。見つからなければ TAKT の既定の指示を使います。',
+    defaultNote: 'プロジェクトとグローバルのどちらの runtime.yaml にも指示本文がない場合は、プロジェクト、グローバルの順に facets/instructions/manager-step-review.md を探します。ファイルが見つからなければ TAKT の既定の指示を使います。',
   },
   provider: { description: 'AI のプロファイルと、ステップや内部エージェントへの割り当てを設定します。', example: { defaults: { profile: 'coding' }, profiles: { coding: { provider: 'codex', model: 'gpt-5.6-sol' } } } },
   mcp: { description: '利用可能な MCP サーバーと、エージェントへの割り当てを設定します。', example: { servers: {} } },
