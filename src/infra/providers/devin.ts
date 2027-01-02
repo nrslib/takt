@@ -1,4 +1,5 @@
 import { callDevin, type DevinCallOptions } from '../devin/index.js';
+import { SessionDiscardedBeforeDispatch } from '../../shared/types/session-dispatch.js';
 import { resolveDevinCliPath } from '../config/index.js';
 import { createLogger, getErrorMessage } from '../../shared/utils/index.js';
 import type { AgentResponse } from '../../core/models/index.js';
@@ -24,6 +25,7 @@ function toDevinOptions(options: ProviderCallOptions, systemPrompt?: string): De
     cwd: options.cwd,
     abortSignal: options.abortSignal,
     sessionId: options.sessionId,
+    sessionDispatchGuard: options.sessionDispatchGuard,
     model: options.model,
     systemPrompt,
     permissionMode: options.permissionMode,
@@ -37,6 +39,7 @@ function toDevinOptions(options: ProviderCallOptions, systemPrompt?: string): De
 }
 
 export class DevinProvider implements Provider {
+  readonly validatesSessionAtDispatch = true;
   readonly supportsStructuredOutput = false;
   readonly supportsNativeImageInput = false;
   // Devin CLI has no per-invocation MCP config flag; MCP servers only come
@@ -63,6 +66,7 @@ export class DevinProvider implements Provider {
         try {
           return await callDevin(name, prompt, toDevinOptions(options, systemPrompt));
         } catch (error) {
+          if (error instanceof SessionDiscardedBeforeDispatch) throw error;
           const message = `Devin provider call failed: ${getErrorMessage(error)}`;
           return {
             persona: name,

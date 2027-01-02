@@ -1,5 +1,7 @@
 import type { AgentResponse, CompanionFinding } from '../../models/index.js';
 import type { CompanionFixPolicy } from '../../models/companion-types.js';
+import type { Phase1RecoveryState } from '../phase1-recovery-result.js';
+import { Phase1ResumeRecoveryError } from '../phase1-recovery-result.js';
 import { safeExternalErrorMessage } from '../../../shared/utils/safeExternalErrorMessage.js';
 import { createAbortError } from './abort.js';
 import { buildCompanionSingleFixInstruction } from './evidence.js';
@@ -15,6 +17,7 @@ import {
 interface CompanionFixPolicyInput<TOptions extends object> {
   readonly initialResponse: AgentResponse;
   readonly phase1Options: TOptions;
+  readonly onResponseReplaced?: (response: AgentResponse) => void;
   readonly completeReview: (
     context: CompanionFollowUpContext & { readonly implementerResponse: string },
   ) => Promise<{ readonly findings: readonly CompanionFinding[] }>;
@@ -36,6 +39,7 @@ export async function runCompanionFixPolicy<TOptions extends object>(input: Comp
   readonly latestSessionId: string | undefined;
   readonly followUpRounds: number;
   readonly followUpFailureReason?: string;
+  readonly recovery?: Phase1RecoveryState;
 }> {
   if (input.policy === 'loop') {
     return runCompanionFixLoop(input);
@@ -67,8 +71,15 @@ export async function runCompanionFixPolicy<TOptions extends object>(input: Comp
       instruction: buildCompanionSingleFixInstruction(review.findings),
     });
   } catch (error) {
+    if (error instanceof Phase1ResumeRecoveryError) {
+      input.onResponseReplaced?.(input.initialResponse);
+      throw error;
+    }
     throwIfAborted(input.abortSignal);
-    if (isLiveInterventionStructuredOutputFinalizationError(error)) throw error;
+    if (isLiveInterventionStructuredOutputFinalizationError(error)) {
+      input.onResponseReplaced?.(input.initialResponse);
+      throw error;
+    }
     return {
       phaseResponse: input.initialResponse,
       latestSessionId,
@@ -78,10 +89,24 @@ export async function runCompanionFixPolicy<TOptions extends object>(input: Comp
   }
   throwIfAborted(input.abortSignal);
   const fixed = fixedResult;
-  if (fixed.kind === 'live_intervention' && fixed.response.status !== 'done') {
+  const recovery = fixed.recovery;
+  const retainedSessionId = recovery?.sessionDiscarded === true ? undefined : latestSessionId;
+  if (recovery?.resumeRecoveryFailed === true) {
+    input.onResponseReplaced?.(input.initialResponse);
     return {
       phaseResponse: fixed.response,
-      latestSessionId: fixed.response.sessionId ?? latestSessionId,
+      latestSessionId: fixed.response.sessionId,
+      followUpRounds: 1,
+      followUpFailureReason: safeExternalErrorMessage(fixed.response.error ?? fixed.response.content),
+      recovery,
+    };
+  }
+  if (fixed.kind === 'live_intervention' && fixed.response.status !== 'done') {
+    input.onResponseReplaced?.(input.initialResponse);
+    return {
+      phaseResponse: fixed.response,
+      latestSessionId: fixed.response.sessionId ?? retainedSessionId,
+      ...(recovery === undefined ? {} : { recovery }),
       followUpRounds: 1,
       followUpFailureReason: safeExternalErrorMessage(
         fixed.response.error ?? fixed.response.content,
@@ -91,7 +116,8 @@ export async function runCompanionFixPolicy<TOptions extends object>(input: Comp
   if (fixed.response.status !== 'done') {
     return {
       phaseResponse: input.initialResponse,
-      latestSessionId,
+      latestSessionId: retainedSessionId,
+      ...(recovery === undefined ? {} : { recovery }),
       followUpRounds: 1,
       followUpFailureReason: safeExternalErrorMessage(
         fixed.response.error ?? fixed.response.content,
@@ -99,12 +125,14 @@ export async function runCompanionFixPolicy<TOptions extends object>(input: Comp
     };
   }
 
-  const fixedSessionId = fixed.response.sessionId ?? latestSessionId;
+  const fixedSessionId = fixed.response.sessionId ?? retainedSessionId;
+  input.onResponseReplaced?.(input.initialResponse);
   return {
     phaseResponse: fixed.response.sessionId === undefined && fixedSessionId !== undefined
       ? { ...fixed.response, sessionId: fixedSessionId }
       : fixed.response,
     latestSessionId: fixedSessionId,
+    ...(recovery === undefined ? {} : { recovery }),
     followUpRounds: 1,
   };
 }

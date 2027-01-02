@@ -53,11 +53,14 @@ import type { CompanionFixPolicy } from '../../models/companion-types.js';
 import { buildCompanionSingleFixInstruction } from '../companion/evidence.js';
 import {
   buildTeamLeaderErrorPartResult,
+  buildPartScopedSessionKey,
   runTeamLeaderPart,
 } from './team-leader-part-runner.js';
+import { discardPersonaSession, type SessionDiscardCallback } from './session-invalidation.js';
 import { runWithPhaseSpan } from '../observability/workflowSpans.js';
 import { buildPhaseExecutionId } from '../../../shared/utils/phaseExecutionId.js';
 import { Phase1ExecutionLog } from '../phase1-execution-log.js';
+import { Phase1ResumeRecoveryError } from '../phase1-recovery-result.js';
 import { runQualityGates } from '../quality-gates/qualityGateRunner.js';
 import { getReportFiles } from '../output-contract-files.js';
 import { resolveTeamLeaderInspectToolsForProvider, isTeamLeaderInspectGuidanceApplicable } from './engine-provider-options.js';
@@ -191,6 +194,7 @@ function selectTeamLeaderOutcomePartResults(
 }
 
 export interface TeamLeaderRunnerDeps {
+  readonly onSessionDiscard?: SessionDiscardCallback;
   readonly optionsBuilder: OptionsBuilder;
   readonly stepExecutor: StepExecutor;
   readonly engineOptions: WorkflowEngineOptions;
@@ -268,6 +272,12 @@ export class TeamLeaderRunner {
     }
     const parentIteration = state.iteration;
     const attemptState = captureTeamLeaderAttemptState(state, step.name, activeStepIteration);
+    const recordPartSessionDiscard: SessionDiscardCallback = (sessionKey, sessionId) => {
+      if (attemptState.personaSessions.get(sessionKey) === sessionId) {
+        attemptState.personaSessions.delete(sessionKey);
+      }
+      this.deps.onSessionDiscard?.(sessionKey, sessionId);
+    };
     const instructionTransaction = new InstructionBuildTransaction();
 
     const stepIteration = activeStepIteration ?? incrementStepIteration(state, step.name);
@@ -433,6 +443,7 @@ export class TeamLeaderRunner {
         return followUpResponse;
       } catch (error) {
         context.abortSignal?.throwIfAborted();
+        if (error instanceof Phase1ResumeRecoveryError) throw error;
         activeTeamCompanionRuntime!.completeFollowUpFailure(
           state,
           1,
@@ -547,6 +558,9 @@ export class TeamLeaderRunner {
         phase1ExecutionLog?.recordInstruction('leader_feedback', promptParts, 'leader');
       },
       ...(leaderSessionId === undefined ? {} : { sessionId: leaderSessionId }),
+      discardRefusedSession: (sessionId: string | undefined) => {
+        if (leaderSessionId === sessionId) leaderSessionId = undefined;
+      },
       onDispatch: (permissionMode: Parameters<NonNullable<RunAgentOptions['onDispatch']>>[0]) => {
         onDispatch?.(permissionMode);
         phase1ExecutionLog?.markDispatched('leader');
@@ -560,9 +574,9 @@ export class TeamLeaderRunner {
           response.providerUsage,
         );
       },
-      onAgentError: (error: unknown) => {
+      onAgentError: (error: unknown, usage?: AgentResponse['providerUsage']) => {
         phase1ExecutionLog?.recordFailure(error, 'leader');
-        this.recordUsage(leaderStep.name, leaderProviderInfo, false);
+        this.recordUsage(leaderStep.name, leaderProviderInfo, false, usage);
       },
       onValidationError: (error: unknown) => {
         phase1ExecutionLog?.recordFailure(error, 'leader');
@@ -761,10 +775,9 @@ export class TeamLeaderRunner {
             )),
             parts: retainedResponseParts,
             cancelPartIds,
-            ...(followUpResponse.sessionId === undefined && response.sessionId === undefined
-              ? {}
-              : { sessionId: followUpResponse.sessionId ?? response.sessionId }),
           };
+          if (leaderSessionId === undefined) delete response.sessionId;
+          else response.sessionId = leaderSessionId;
         } finally {
           await followUpCommitter?.settle();
         }
@@ -1154,7 +1167,7 @@ export class TeamLeaderRunner {
           if (feedbackSignal.aborted) {
             throw error;
           }
-          if (error instanceof LiveInterventionSessionError) {
+          if (error instanceof LiveInterventionSessionError || error instanceof Phase1ResumeRecoveryError) {
             throw error;
           }
           if (isProviderStreamParseError(error)) {
@@ -1214,6 +1227,7 @@ export class TeamLeaderRunner {
               maxSteps,
               teamLeaderConfig.timeoutMs,
               updatePersonaSession,
+              recordPartSessionDiscard,
               parallelLogger,
               partRuntime,
               partProviderInfo,
@@ -1513,6 +1527,7 @@ export class TeamLeaderRunner {
     maxSteps: WorkflowMaxSteps,
     defaultTimeoutMs: number,
     updatePersonaSession: (persona: string, sessionId: string | undefined) => void,
+    recordPartSessionDiscard: SessionDiscardCallback,
     parallelLogger: ParallelLogger | undefined,
     runtime: RuntimeStepResolution | undefined,
     providerInfo: StepProviderInfo,
@@ -1605,18 +1620,26 @@ export class TeamLeaderRunner {
             true,
             initialResponse.providerUsage,
           );
-          return this.deps.stepExecutor.completeCompanionReview({
+          return (await this.deps.stepExecutor.completeCompanionReview({
             phase1Instruction,
             phase1RecoveryInstruction,
             eventStep: partStep,
             executableStep: partStep,
             state: partCompanionState,
             initialResponse,
+            usageOwner: 'caller',
             agentOptions,
             runtime,
             companionRuntime,
             providerInfo,
             nextSequence: () => companionPhaseSequence++,
+            discardSession: (sessionId) => discardPersonaSession(
+              state,
+              buildPartScopedSessionKey(partStep, { provider: providerInfo.provider, model: providerInfo.model }),
+              sessionId,
+              updatePersonaSession,
+              recordPartSessionDiscard,
+            ),
             phase1ExecutionLog,
             phase1LogSource: part.id,
             abortSignal,
@@ -1626,7 +1649,7 @@ export class TeamLeaderRunner {
               success,
               usage,
             ),
-          });
+          })).response;
         },
       },
     );

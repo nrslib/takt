@@ -3,7 +3,7 @@
  */
 
 import type { Status, RuleMatchMethod } from './status.js';
-import type { AgentFailureCategory } from '../../shared/types/agent-failure.js';
+import { AGENT_FAILURE_CATEGORIES, type AgentFailureCategory } from '../../shared/types/agent-failure.js';
 import type { ProviderType } from '../../shared/types/provider.js';
 import type { MachineCheckEvidence } from './machine-check-types.js';
 
@@ -65,6 +65,8 @@ export interface AgentResponse {
   rateLimitInfo?: RateLimitInfo;
   /** Machine-readable failure classification normalized at the provider boundary */
   failureCategory?: AgentFailureCategory;
+  /** Session failure evidence used by Phase 1 recovery independently of the reported diagnostic. */
+  sessionFailureReason?: 'new_session_id_collision' | 'resume_refused' | 'resume_process_exited';
   /** Matched rule index (0-based) when rules-based detection was used */
   matchedRuleIndex?: number;
   /** How the rule match was detected */
@@ -92,4 +94,11 @@ export interface AgentResponse {
    * メトリクス）。閾値校正・調査用の観測データであり、制御フローには使わない。
    */
   debugInfo?: Record<string, unknown>;
+}
+
+export function isRecoverableSessionResumeFailure(response: AgentResponse): boolean {
+  if (response.status !== 'error' || response.sessionFailureReason === 'new_session_id_collision') return false;
+  return response.failureCategory === AGENT_FAILURE_CATEGORIES.SESSION_CONTINUATION_UNSUPPORTED
+    || (response.failureCategory === AGENT_FAILURE_CATEGORIES.PROVIDER_ERROR
+      && (response.sessionFailureReason === 'resume_refused' || response.sessionFailureReason === 'resume_process_exited'));
 }

@@ -1,4 +1,5 @@
 import type { McpServerConfig, PermissionMode } from '../../core/models/index.js';
+import type { SessionDispatchGuard } from '../../shared/types/session-dispatch.js';
 import type { PermissionHandler, AskUserQuestionHandler, AskUserQuestionInput } from '../../core/workflow/types.js';
 import type {
   InternalAgentIsolation,
@@ -28,7 +29,7 @@ export interface TerminalStartOptions {
 
 export interface TerminalBackend {
   start(options: TerminalStartOptions): Promise<TerminalSession>;
-  pasteText(session: TerminalSession, text: string): Promise<void>;
+  pasteText(session: TerminalSession, text: string, dispatch?: { validate(): void; markDispatched(): void }): Promise<void>;
   stop(session: TerminalSession): Promise<void>;
 }
 
@@ -108,6 +109,7 @@ export interface ClaudeTerminalCallOptions {
   callerManagedMcp?: true;
   abortSignal?: AbortSignal;
   sessionId?: string;
+  sessionDispatchGuard?: SessionDispatchGuard;
   internalAgentIsolation?: InternalAgentIsolation;
   allowReadonlyFileRead?: boolean;
   readonlyFileReadPaths?: readonly string[];

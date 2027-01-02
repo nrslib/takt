@@ -1,4 +1,5 @@
 import { executionEnvironment } from '../../shared/utils/execution-env.js';
+import { SessionDiscardedBeforeDispatch, type SessionDispatchGuard } from '../../shared/types/session-dispatch.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { withUpdateAdvice } from '../managed-providers/messages.js';
 import { readFileSync, realpathSync, unwatchFile, watchFile } from 'node:fs';
@@ -154,6 +155,12 @@ class DeepSeekHarnessTransportError extends Error {
     super(message);
     this.name = 'DeepSeekHarnessTransportError';
   }
+}
+
+/** These failures can occur only after the runtime exit has been confirmed. */
+function isPostExitDisposalError(error: unknown): boolean {
+  return error instanceof DeepSeekHarnessTransportError
+    && (error.sdkCode === 'credential-patch-cleanup-failed' || error.sdkCode === 'plugin-cleanup-failed');
 }
 
 class DeepSeekHarnessTimeoutError extends Error {
@@ -1104,12 +1111,15 @@ class DeepSeekHarnessProcess {
   private async applyPermissionPreset(
     session: ReturnType<DeepSeekHarness['session']>,
     abortSignal: AbortSignal | undefined,
+    onDispatch?: () => void,
   ): Promise<void> {
     const preset = this.configuration.permissionMode;
     if (preset === undefined || this.appliedPermissionPresets.get(session.id) === preset) {
       return;
     }
-    const result = await waitForAbortable(session.run(`/permission ${preset}`), abortSignal);
+    const request = session.run(`/permission ${preset}`);
+    onDispatch?.();
+    const result = await waitForAbortable(request, abortSignal);
     const events = result.events as Array<{ type: string; data?: Record<string, unknown> }> | undefined;
     const presetEvent = events?.find((event) => event.type === 'permission/preset');
     if (presetEvent !== undefined && presetEvent.data?.preset !== preset) {
@@ -1136,30 +1146,37 @@ class DeepSeekHarnessProcess {
     state: HarnessStreamState,
     onStream: StreamCallback | undefined,
     abortSignal: AbortSignal | undefined,
+    sessionDispatchGuard: SessionDispatchGuard | undefined,
   ): Promise<HarnessRunResult> {
     await this.start(abortSignal);
+    sessionDispatchGuard?.validate(sessionId);
     try {
+      let dispatched = false;
+      const markDispatched = (): void => {
+        if (dispatched) return;
+        dispatched = true;
+        sessionDispatchGuard?.markDispatched();
+      };
       // The preset is applied through the SDK's native /permission command on
       // the session; harness.run() options do not accept a permission field.
       let promptSessionId = sessionId;
       if (this.configuration.permissionMode !== undefined) {
         const session = this.harness.session(sessionId);
-        await this.applyPermissionPreset(session, abortSignal);
+        await this.applyPermissionPreset(session, abortSignal, markDispatched);
         promptSessionId = session.id;
       }
-      const result = await waitForAbortable(
-        this.harness.run(prompt, {
-          ...(promptSessionId === undefined ? {} : { sessionId: promptSessionId }),
-          onNotification: (notification) => normalizeHarnessNotification(
-            notification,
-            state,
-            onStream,
-            this.configuration.model,
-            this.knownSecrets,
-          ),
-        }),
-        abortSignal,
-      );
+      const request = this.harness.run(prompt, {
+        ...(promptSessionId === undefined ? {} : { sessionId: promptSessionId }),
+        onNotification: (notification) => normalizeHarnessNotification(
+          notification,
+          state,
+          onStream,
+          this.configuration.model,
+          this.knownSecrets,
+        ),
+      });
+      markDispatched();
+      const result = await waitForAbortable(request, abortSignal);
       const activeSessionId = requireString(result.sessionId, 'run result sessionId');
       assertSafeSessionId(activeSessionId);
       assertOpaqueSessionId(activeSessionId, this.knownSecrets);
@@ -1179,7 +1196,7 @@ class DeepSeekHarnessProcess {
         await this.close();
         throw abortError(abortSignal?.reason);
       }
-      throw mapSdkError(error, this.modules.sdk, this.observeNpmPluginLoadFailure());
+      throw mapSdkError(error, this.modules.sdk, this.observeNpmPluginLoadFailure(), sessionId);
     }
   }
 
@@ -1257,8 +1274,7 @@ class DeepSeekHarnessProcess {
         cleanupAcknowledged = await this.reconcileRuntimeExit(allowMissingOwnerAfterSdkClose);
       } catch (error) {
         // Exit confirmation failure is quarantinable; resource disposal failure must withhold completion.
-        if (error instanceof DeepSeekHarnessTransportError
-          && (error.sdkCode === 'credential-patch-cleanup-failed' || error.sdkCode === 'plugin-cleanup-failed')) {
+        if (isPostExitDisposalError(error)) {
           throw error;
         }
         return false;
@@ -1379,6 +1395,7 @@ function mapSdkError(
   error: unknown,
   sdk: ManagedDeepSeekHarnessModules['sdk'],
   npmPluginLoadFailureObserved = false,
+  resumedSessionId?: string,
 ): Error {
   if (error instanceof DeepSeekRuntimeBusyError) return error;
   if (error instanceof DeepSeekHarnessProviderError) return error;
@@ -1398,7 +1415,9 @@ function mapSdkError(
       && error.data === undefined
       && /^session "[^"\r\n]+" already exists$/u.test(error.message)
     ) {
-      return new DeepSeekHarnessContinuationError();
+      return new DeepSeekHarnessContinuationError(
+        resumedSessionId === undefined ? 'new_session_id_collision' : 'resume_refused',
+      );
     }
     if (
       error.code === -32603
@@ -1494,7 +1513,7 @@ function removeProcess(processRecord: DeepSeekHarnessProcess): void {
 
 class DeepSeekHarnessContinuationError extends Error {
   /** Create the fixed unsupported-continuation error without exposing raw SDK history details. */
-  constructor() {
+  constructor(readonly sessionFailureReason?: AgentResponse['sessionFailureReason']) {
     super(deepSeekContinuationMessage());
     this.name = 'DeepSeekHarnessContinuationError';
   }
@@ -1916,6 +1935,7 @@ export async function callDeepSeekHarness(
       : { childProcessEnv: { ...options.childProcessEnv } }),
   };
   let processRecord: DeepSeekHarnessProcess | undefined;
+  let sessionFailureReason: AgentResponse['sessionFailureReason'];
   const requestedSessionId = turnOptions.sessionId;
   if (requestedSessionId !== undefined) {
     sessionRequests.set(requestedSessionId, (sessionRequests.get(requestedSessionId) ?? 0) + 1);
@@ -1952,15 +1972,16 @@ export async function callDeepSeekHarness(
           state,
           turnOptions.onStream,
           turnOptions.abortSignal,
+          turnOptions.sessionDispatchGuard,
         );
         if (startsFreshSession) {
           if (!(await markDeepSeekSessionUsed(result.sessionId))) {
-            throw new DeepSeekHarnessContinuationError();
+            throw new DeepSeekHarnessContinuationError('new_session_id_collision');
           }
           const sessionKey = sessionProcessKey(result.sessionId);
           const existingProcess = processes.get(sessionKey);
           if (existingProcess !== undefined && existingProcess !== currentProcess) {
-            throw new DeepSeekHarnessContinuationError();
+            throw new DeepSeekHarnessContinuationError('new_session_id_collision');
           }
           removeProcess(currentProcess);
           currentProcess.sessionId = result.sessionId;
@@ -1987,6 +2008,10 @@ export async function callDeepSeekHarness(
         }
         return response;
       } catch (error) {
+        if (error instanceof SessionDiscardedBeforeDispatch) throw error;
+        if (error instanceof DeepSeekHarnessContinuationError) {
+          sessionFailureReason = error.sessionFailureReason;
+        }
         const isTimeout = error instanceof DeepSeekHarnessTimeoutError
           || (error instanceof Error && error.name === 'TimeoutError');
         try {
@@ -2007,6 +2032,7 @@ export async function callDeepSeekHarness(
       : await sessionDispatchQueue.run(requestedSessionId, turnOptions.abortSignal, run);
     return response;
   } catch (error) {
+    if (error instanceof SessionDiscardedBeforeDispatch) throw error;
     const knownSecrets = processRecord?.knownSecrets
       ?? resolveKnownSecretsForFailure(turnOptions.providerOptions, turnOptions.childProcessEnv);
     flushHarnessResponseRedactor(state.responseRedactionContext, turnOptions.onStream, knownSecrets);
@@ -2034,6 +2060,12 @@ export async function callDeepSeekHarness(
     const responseStatus = error instanceof DeepSeekHarnessTurnEndError
       ? error.responseStatus
       : 'error';
+    // An unconfirmed exit still blocks startup. Preserve refusal evidence only
+    // when the diagnostic changed to a disposal failure after confirmed exit.
+    if (sessionFailureReason === 'resume_refused'
+      && (detail.category !== AGENT_FAILURE_CATEGORIES.PROVIDER_ERROR || !isPostExitDisposalError(reportedError))) {
+      sessionFailureReason = undefined;
+    }
     const preserveRequestedSessionId = requestedSessionId !== undefined
       && (
         processRecord !== undefined
@@ -2055,6 +2087,7 @@ export async function callDeepSeekHarness(
       content,
       error: content,
       ...(responseStatus === 'error' ? { failureCategory: detail.category } : {}),
+      ...(sessionFailureReason === undefined ? {} : { sessionFailureReason }),
       timestamp: new Date(),
       sessionId: preserveRequestedSessionId ? requestedSessionId : undefined,
     };

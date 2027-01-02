@@ -917,6 +917,7 @@ export async function runWorkflowToCompletion(deps: WorkflowRunLoopDeps): Promis
 async function runWorkflowToCompletionCore(deps: WorkflowRunLoopDeps): Promise<WorkflowRunResult> {
   let abort: WorkflowAbortResult | undefined;
   let returnValue: string | undefined;
+  let deferredFreshRetryFailure: WorkflowStepFailureSummary | undefined;
 
   while (deps.state.status === 'running') {
     if (workflowInterruptRequested(deps)) {
@@ -925,7 +926,8 @@ async function runWorkflowToCompletionCore(deps: WorkflowRunLoopDeps): Promise<W
     }
 
     const step = deps.getStep(deps.state.currentStep);
-    const consumesIterationBudget = getWorkflowStepKind(step) !== 'workflow_call';
+    const stepKind = getWorkflowStepKind(step);
+    const consumesIterationBudget = stepKind !== 'workflow_call';
     const maxSteps = deps.getMaxSteps();
     if (
       consumesIterationBudget
@@ -1263,6 +1265,11 @@ async function runWorkflowToCompletionCore(deps: WorkflowRunLoopDeps): Promise<W
         continue;
       }
 
+      // Automatic routing can return a label without replacing the previous review.
+      if (stepKind !== 'system' || response.systemWaitTimeout === true || response.matchedRuleMethod !== 'auto_select') {
+        deferredFreshRetryFailure = result.deferredFreshRetryFailure;
+      }
+
       if (transition.returnValue !== undefined) {
         finalizeCompletion(deps);
         result.commitTransition?.({
@@ -1334,7 +1341,11 @@ async function runWorkflowToCompletionCore(deps: WorkflowRunLoopDeps): Promise<W
 
   return abort
     ? { state: deps.state, abort }
-    : { state: deps.state, ...(returnValue !== undefined ? { returnValue } : {}) };
+    : {
+        state: deps.state,
+        ...(returnValue !== undefined ? { returnValue } : {}),
+        ...(deferredFreshRetryFailure === undefined ? {} : { deferredFreshRetryFailure }),
+      };
 }
 
 export async function runSingleWorkflowIteration(deps: WorkflowRunLoopDeps): Promise<SingleWorkflowIterationResult> {

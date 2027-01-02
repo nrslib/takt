@@ -160,6 +160,9 @@ export function execKiro(
     // tool permissions. Session listing uses the same launch boundary.
     const env = buildEnv(options.kiroApiKey, options.childProcessEnv);
     const cwd = trustedWorkspacePath(options.cwd, options.verifiedWorkspace);
+    // The session listing has no prompt and does not resume a conversation.
+    const dispatchGuard = stdinInput === undefined ? undefined : options.sessionDispatchGuard;
+    dispatchGuard?.validate(options.sessionId);
     const child = crossSpawn(options.kiroCliPath ?? KIRO_COMMAND, args, {
       cwd,
       env,
@@ -347,6 +350,15 @@ export function execKiro(
     // total command line on Windows), so large composed prompts would fail
     // at spawn time with E2BIG. kiro-cli reads stdin when INPUT is omitted.
     if (stdinInput !== undefined) {
+      try {
+        dispatchGuard?.markDispatched();
+      } catch (error) {
+        settled = true;
+        terminateChild();
+        cleanup();
+        reject(error);
+        return;
+      }
       child.stdin?.write(stdinInput);
     }
     child.stdin?.end();

@@ -96,6 +96,7 @@ function unsupportedReasoningEffortResponse(
 }
 
 export class DeepSeekHarnessProvider implements Provider {
+  readonly validatesSessionAtDispatch = true;
   readonly supportsStructuredOutput = false;
   readonly supportsNativeImageInput = false;
   readonly supportedMcpTransports: ReadonlySet<'stdio' | 'sse' | 'http'> = new Set();
@@ -130,6 +131,7 @@ export class DeepSeekHarnessProvider implements Provider {
           ...(config.systemPrompt === undefined ? {} : { systemPrompt: config.systemPrompt }),
           abortSignal: options.abortSignal,
           sessionId: options.sessionId,
+          sessionDispatchGuard: options.sessionDispatchGuard,
           model: options.model,
           permissionMode: mapPermissionModeToDshPreset(options.permissionMode, options.bypassPermissions),
           executionPhase: options.executionPhase,
