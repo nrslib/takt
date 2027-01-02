@@ -361,7 +361,7 @@ export function sensitiveTextRanges(text: string, values: ReadonlySet<string>): 
   return ranges;
 }
 
-function knownValueRanges(text: string, values: ReadonlySet<string>): SensitiveRange[] {
+export function knownValueRanges(text: string, values: ReadonlySet<string>): SensitiveRange[] {
   const ranges = substringSensitiveRanges(text, [...values].filter((value) => value.length >= 4));
   for (const value of values) {
     if (value.length === 0 || value.length >= 4) continue;

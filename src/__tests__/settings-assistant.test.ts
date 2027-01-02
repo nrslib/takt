@@ -332,6 +332,57 @@ describe('settings privacy', () => {
     expect(() => restoreSettingsYaml(references, source, 'runtime.yaml')).toThrow(ProtectedSettingsError);
   });
 
+  it.each([
+    {
+      name: 'legacy userinfo', file: 'config.yaml', path: ['provider_options', 'codex', 'base_url'],
+      copyPath: ['model'], url: 'https://fixture-user:fixture-pass%2Bpart@provider.invalid/v1', copy: 'fixture-pass+part',
+    },
+    {
+      name: 'legacy routing query', file: 'config.yaml', path: ['provider_routing', 'tags', 'sample', 'provider_options', 'claude', 'base_url'],
+      copyPath: ['model'], url: 'https://provider.invalid/v1?api_key=fixture-route-part', copy: 'fixture-route-part',
+    },
+    {
+      name: 'runtime query', file: 'runtime.yaml', path: ['provider', 'profiles', 'sample', 'options', 'base_url'],
+      copyPath: ['provider', 'profiles', 'sample', 'model'], url: 'https://provider.invalid/v1?token=fixture-query%2Bpart', copy: 'fixture-query+part',
+    },
+  ] as const)('protects credentials in provider base_url ($name)', ({ file, path, copyPath, url, copy }) => {
+    const document = parseDocument(file === 'runtime.yaml' ? 'version: 1\n' : 'concurrency: 2\n');
+    if (file === 'runtime.yaml') document.setIn(['provider', 'profiles', 'sample', 'provider'], 'codex');
+    document.setIn(path, 'https://provider.invalid/v1?view=compact');
+    expect(protectSettingsYaml(document.toString(), file).content).toBe(document.toString());
+
+    document.setIn(path, url);
+    document.setIn(copyPath, `prefix-${copy}`);
+    const source = document.toString();
+    const draft = protectSettingsYaml(source, file).content;
+    expect(parseDocument(draft).getIn(path)).toBe('[REDACTED]');
+    expect(parseDocument(draft).getIn(copyPath)).toMatch(/^\[REDACTED:copy:/u);
+    const modelValues = JSON.stringify(projectModelValues(draft, file, new Set()));
+    expect(modelValues).not.toContain(url);
+    expect(modelValues).not.toContain(copy);
+
+    const edited = draft + '# Keep the existing endpoint\n';
+    expect(restoreSettingsYaml(source, edited, file)).toBe(source + '# Keep the existing endpoint\n');
+  });
+
+  it('protects copied URL credentials with mixed percent-escape case', () => {
+    const copy = 'Fixture%2b%2F-part';
+    const source = 'openai_api_key: ordinary%2f-key\nbase_branch: ordinary%2F-key\nconcurrency: 2\n'
+      + 'provider_options: {codex: {base_url: "https://fixture:Fixture%2B%2f-part@provider.invalid/v1"}}\n'
+      + `model: prefix-${copy}\nworktree_dir: fixture%2b%2F-part\n# Example ${copy}\n`;
+    const { content } = protectSettingsYaml(source, 'config.yaml');
+    expect(parse(content)).toMatchObject({
+      provider_options: { codex: { base_url: '[REDACTED]' } },
+      model: expect.stringMatching(/^\[REDACTED:copy:/u),
+      worktree_dir: 'fixture%2b%2F-part',
+      base_branch: 'ordinary%2F-key',
+    });
+    expect(content).not.toContain(copy);
+    expect(content).toContain('# [REDACTED]');
+    const edit = (yaml: string) => yaml.replace('concurrency: 2', 'concurrency: 3');
+    expect(restoreSettingsYaml(source, edit(content), 'config.yaml')).toBe(edit(source));
+  });
+
   it('keeps ordinary values and map keys independent of credential names and patterns', () => {
     const source = 'model: openai_api_key\nopenai_api_key: fixture-private\nother: {token: ordinary}\n';
     expect(settingsModelValues(source, 'config.yaml', new Set())).toEqual({

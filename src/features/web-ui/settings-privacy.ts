@@ -7,7 +7,7 @@ import { PROVIDER_CREDENTIAL_FIELDS } from '../../infra/config/credentials.js';
 import { isMcpCredentialKey, mcpCredentialArguments, mcpUrlCredentials } from '../../infra/config/runtime-provider/mcp-credential-fields.js';
 import { hasMcpCredentialLiteral, mcpCredentialArgumentLiteral } from '../../infra/config/runtime-provider/mcp-credentials.js';
 import { MAX_SETTINGS_YAML_BYTES, parseSettingsYaml, SettingsYamlInputError, SettingsYamlSyntaxError } from '../../infra/config/settingsYaml.js';
-import { addSensitiveValue, maskKnownSensitiveValues, maskSensitiveRanges, REDACTED_VALUE, substringSensitiveRanges } from '../../shared/utils/sensitive-text.js';
+import { addSensitiveValue, knownValueRanges, maskKnownSensitiveValues, maskSensitiveRanges, REDACTED_VALUE, substringSensitiveRanges } from '../../shared/utils/sensitive-text.js';
 import { LOCAL_PATH_MASK } from '../../shared/utils/redaction-markers.js';
 import { isDeclaredSettingsKey } from './settings-fields.js';
 
@@ -17,11 +17,13 @@ const directoriesPath = ['provider', 'directories'];
 const MASKED_COMMENT = `# ${REDACTED_VALUE}`;
 const COPY_MARKER_PREFIX = '[REDACTED:copy:';
 const COPY_MARKER_PATTERN = /^\[REDACTED:copy:[a-f0-9]{24}\]$/u;
+const URL_PERCENT_ESCAPE = /%[0-9a-f]{2}/giu;
 // Earlier edits may shift byte offsets without changing which item holds a copy.
 const copyMarker = (path: string) => `${COPY_MARKER_PREFIX}${createHash('sha256').update(path).digest('hex').slice(0, 24)}]`;
 export const MAX_SETTINGS_MASK_BYTES = JSON.stringify(copyMarker('')).length;
 export interface SettingsCredentials {
   readonly literals: ReadonlySet<string>;
+  readonly urlEscapes: ReadonlySet<string>;
   readonly pluginValues: ReadonlySet<string>;
   readonly pluginKeys: ReadonlySet<string>;
 }
@@ -29,6 +31,7 @@ export interface SettingsCredentials {
 export function copySettingsCredentials(credentials?: SettingsCredentials) {
   return {
     literals: new Set(credentials?.literals),
+    urlEscapes: new Set(credentials?.urlEscapes),
     pluginValues: new Set(credentials?.pluginValues),
     pluginKeys: new Set(credentials?.pluginKeys),
   };
@@ -46,6 +49,37 @@ function isMcpField(file: SettingsYamlFile, path: SettingsPath): boolean {
   return file === 'runtime.yaml'
     ? path.length === 4 && path[0] === 'mcp' && path[1] === 'servers'
     : path.length === 3 && path[0] === 'mcp_servers';
+}
+
+function isSettingsCredentialUrl(file: SettingsYamlFile, path: SettingsPath): boolean {
+  if (path.at(-1) === 'url') return isMcpField(file, path);
+  if (path.at(-1) !== 'base_url') return false;
+  return file === 'config.yaml'
+    ? isConfigProviderOptionsPath(path.slice(0, -2)) && isDeclaredSettingsKey(file, path)
+    : path.length === 5 && path[0] === 'provider' && path[1] === 'profiles' && typeof path[2] === 'string' && path[3] === 'options';
+}
+
+interface CredentialLiteral {
+  readonly value: string;
+  readonly key?: string;
+  readonly urlEncoded?: true;
+}
+
+function settingsUrlCredentialLiterals(url: string): CredentialLiteral[] {
+  return mcpUrlCredentials(url, 'redaction').flatMap(({ key, start, end }) => {
+    const value = url.slice(start, end);
+    const passwordStart = key === 'userinfo' ? value.indexOf(':') + 1 : 0;
+    // A separately copied password must be protected even when the username is absent.
+    const values = passwordStart === 0 ? [value] : [value, value.slice(passwordStart)];
+    return values.filter((part) => hasMcpCredentialLiteral(part)).flatMap((part) => {
+      let decoded: string;
+      try {
+        decoded = key === 'userinfo' ? decodeURIComponent(part) : new URLSearchParams(`value=${part}`).get('value')!;
+      } catch { decoded = part; }
+      const raw: CredentialLiteral = { key, value: part, urlEncoded: true };
+      return decoded === part ? [raw] : [raw, { key, value: decoded }];
+    });
+  });
 }
 
 function isPluginConfig(file: SettingsYamlFile, path: SettingsPath): boolean {
@@ -179,7 +213,7 @@ function findCredentialNodes(doc: SettingsDocument, file: SettingsYamlFile, reso
   const sensitive = new Map<Node, Set<string>>();
   const pluginConfigs = new Set<Node>();
   const argumentsByNode = new Map<Node, string>();
-  const diagnosticParts = new Map<Node, readonly { value: string; key?: string }[]>();
+  const diagnosticParts = new Map<Node, readonly CredentialLiteral[]>();
 
   function mark(node: Node, path: SettingsPath, plugin = false): void {
     if (!plugin) pluginConfigs.delete(node);
@@ -211,13 +245,8 @@ function findCredentialNodes(doc: SettingsDocument, file: SettingsYamlFile, reso
     const field = path.at(-1);
     const container = path.slice(0, -1);
     const header = container.at(-1) === 'headers';
-    if (field === 'url' && isMcpField(file, path) && string !== undefined) {
-      const literals = mcpUrlCredentials(string, 'redaction').flatMap(({ key, start, end }) => {
-        const value = string.slice(start, end);
-        if (!hasMcpCredentialLiteral(value)) return [];
-        const decoded = key === 'userinfo' ? value : new URLSearchParams(`value=${value}`).get('value')!;
-        return decoded === value ? [{ key, value }] : [{ key, value }, { key, value: decoded }];
-      });
+    if (string !== undefined && isSettingsCredentialUrl(file, path)) {
+      const literals = settingsUrlCredentialLiterals(string);
       if (string === REDACTED_VALUE || literals.length > 0) {
         diagnosticParts.set(resolved, literals);
         mark(resolved, path);
@@ -305,7 +334,12 @@ function collectSettingsCredentialNodes(doc: SettingsDocument, nodes: ReturnType
       };
       visit(node, collect);
     }
-    for (const { value, key } of nodes.diagnosticParts.get(node) ?? []) addSensitiveValue(credentials.literals, value, key);
+    for (const { value, key, urlEncoded } of nodes.diagnosticParts.get(node) ?? []) {
+      addSensitiveValue(credentials.literals, value, key);
+      if (urlEncoded && value.search(URL_PERCENT_ESCAPE) >= 0) {
+        credentials.urlEscapes.add(normalizeUrlEscapes(value));
+      }
+    }
   }
 }
 
@@ -440,7 +474,7 @@ function privateYamlComments(comments: readonly SourceRange[], slots: ReadonlyMa
   const textValues = settingsTextCredentialValues(credentials);
   const occupied = [...slots.values()];
   // A block scalar's header and comments inside a protected collection travel with the value.
-  return comments.filter((comment) => maskKnownSensitiveValues(comment.original, textValues) !== comment.original
+  return comments.filter((comment) => maskKnownSettingsCredentials(comment.original, credentials, textValues) !== comment.original
     && !occupied.some((slot) => slot.start <= comment.start && comment.end <= slot.end));
 }
 
@@ -580,6 +614,20 @@ export function settingsTextCredentialValues(credentials: SettingsCredentials): 
   return credentials.pluginValues.size === 0 ? credentials.literals : new Set([...credentials.literals, ...credentials.pluginValues]);
 }
 
+function normalizeUrlEscapes(text: string): string {
+  return text.replace(URL_PERCENT_ESCAPE, (escape) => escape.toUpperCase());
+}
+
+export function settingsUrlCredentialRanges(text: string, credentials: SettingsCredentials) {
+  if (credentials.urlEscapes.size === 0 || !text.includes('%')) return [];
+  // Normalizing escapes preserves offsets for redaction in the original text.
+  return knownValueRanges(normalizeUrlEscapes(text), credentials.urlEscapes);
+}
+
+function maskKnownSettingsCredentials(text: string, credentials: SettingsCredentials, values = credentials.literals): string {
+  return maskSensitiveRanges(text, [...knownValueRanges(text, values), ...settingsUrlCredentialRanges(text, credentials)]);
+}
+
 function isSettingsScalar(value: unknown): value is string | number | boolean {
   return typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
 }
@@ -593,7 +641,7 @@ export function settingsCredentialMask(credentials: SettingsCredentials) {
     }
     const opaqueCopy = key !== 'declared' && value !== '' && value !== REDACTED_VALUE && !COPY_MARKER_PATTERN.test(value);
     if (key === undefined && opaqueCopy && credentials.pluginKeys.has(value)) return REDACTED_VALUE;
-    return maskKnownSensitiveValues(value, opaqueCopy ? textValues : credentials.literals);
+    return maskKnownSettingsCredentials(value, credentials, opaqueCopy ? textValues : credentials.literals);
   };
 }
 
@@ -620,7 +668,7 @@ export function containsSettingsCredential(value: unknown, credentials: Settings
 
 export function containsSettingsYamlCredential(content: string, file: SettingsYamlFile, credentials: SettingsCredentials): boolean {
   const value: unknown = parseSettingsYaml(content, { file }).toJS();
-  return maskKnownSensitiveValues(content, credentials.literals) !== content || containsSettingsCredential(value, credentials, { file })
+  return maskKnownSettingsCredentials(content, credentials) !== content || containsSettingsCredential(value, credentials, { file })
     || (credentials.pluginValues.size > 0 && content.includes('#') && yamlComments(content).some(({ original }) =>
       original !== MASKED_COMMENT && maskKnownSensitiveValues(original, credentials.pluginValues) !== original));
 }

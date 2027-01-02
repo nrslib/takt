@@ -22,7 +22,7 @@ import { savedSettingsContext } from './settings-chat-context.js';
 import { isDeclaredSettingsKey, settingsFields } from './settings-fields.js';
 import { containsSettingsCredential, containsSettingsYamlCredential, copySettingsCredentials, LegacySettingsMigrationError, protectSettingsYaml,
   ProtectedSettingsError, restoreSettingsYaml, restoreSettingsYamlDraft, settingsCredentialMask, settingsCredentialValues, settingsLocalPathMask,
-  settingsModelValues, settingsTextCredentialValues, UnmaskedSettingsDraftError, type SettingsCredentials } from './settings-privacy.js';
+  settingsModelValues, settingsTextCredentialValues, settingsUrlCredentialRanges, UnmaskedSettingsDraftError, type SettingsCredentials } from './settings-privacy.js';
 import { readSettingsScope, settingsScopeSources } from './settings-scope.js';
 import { applySettingsYamlPatch, SettingsPatchError } from './settings-yaml-patch.js';
 
@@ -222,7 +222,8 @@ async function consultSettings(directory: string, target: SettingsYamlTarget, bo
   updateTextCredentials();
   const maskChatText = (text: string, paths: Iterable<string>) => textCredentials.pluginKeys.has(text) ? REDACTED_VALUE
     : maskSensitiveRanges(text, [
-      ...sensitiveTextRanges(text, settingsTextCredentialValues(textCredentials)), ...substringSensitiveRanges(text, paths),
+      ...sensitiveTextRanges(text, settingsTextCredentialValues(textCredentials)), ...settingsUrlCredentialRanges(text, textCredentials),
+      ...substringSensitiveRanges(text, paths),
     ]);
   const redact = (text: string) => limitSettingsChatText(maskChatText(text, privatePaths));
   const safeTurns = (turns: typeof history) => turns.map((turn) => ({ ...turn, text: redact(turn.text) }));
