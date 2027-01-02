@@ -1,0 +1,14 @@
+name: ai-antipattern/empty-catch
+implementations:
+  - languages: [javascript, typescript]
+    executor:
+      type: builtin
+      check: empty_catch
+guidance:
+  ja:
+    common: guidance/ja/common.md
+  en:
+    common: guidance/en/common.md
+defaults:
+  scope: task_diff
+  enforcement: advisory

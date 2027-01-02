@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, type RefObject } from 'react';
-import { RELEASE_UNCONFIRMED_LABEL } from '../../shared/acceptance.js';
+import { t } from '../../../public/i18n.js';
 import { useDialogBackdropDismiss } from '../../shared/modal-dialog.js';
 import type { useComposer } from './use-composer.js';
 
@@ -30,27 +30,36 @@ export function GoalProposalDialog({ proposal, composerInput }: {
       onCancel();
     }}
     onKeyDown={(event) => { if (event.key === 'Escape') event.stopPropagation(); }}>
-    <h2 id="goal-proposal-title">ゴール案を作成</h2>
+    <h2 id="goal-proposal-title">{t('director.proposal.open')}</h2>
     <form onSubmit={(event) => {
       event.preventDefault();
       proposal.onSend();
     }}>
-      <label htmlFor="goal-proposal-comment">補足コメント <span className="small" aria-hidden="true">（任意）</span></label>
+      <fieldset className="goal-proposal-mode">
+        <legend>{t('director.proposal.mode')}</legend>
+        {(['single', 'batch'] as const).map((mode) => <label key={mode}>
+          <input type="radio" name="goal-proposal-mode" value={mode} checked={proposal.mode === mode} onChange={() => proposal.onMode(mode)} />
+          {t(`director.proposal.select.${mode}`)}
+        </label>)}
+      </fieldset>
+      <label htmlFor="goal-proposal-comment">{t('director.proposal.comment')} <span className="small" aria-hidden="true">{t('director.proposal.optional')}</span></label>
       <textarea id="goal-proposal-comment" ref={comment} rows={4} value={proposal.comment}
-        placeholder={proposal.batchAllowed ? '例：おすすめを Issue ごとに1案ずつ' : '例：この会話で相談した内容をゴール案にする'}
         onChange={(event) => proposal.onComment(event.currentTarget.value)} />
       {proposal.status !== '' && <p className="small" role="status">{proposal.status}</p>}
-      {proposal.pendingComment !== undefined && <p className="small proposal-request-comment">
-        確認する依頼の補足{'\n'}{proposal.pendingComment === '' ? '補足なし' : proposal.pendingComment}
-      </p>}
+      {proposal.pendingProposal !== undefined && <>
+        <p className="small">{t(`director.proposal.operation.${proposal.pendingProposal.mode}`)}</p>
+        <p className="small proposal-request-comment">
+          {t('director.proposal.pendingComment')}{'\n'}{proposal.pendingProposal.comment ?? t('director.proposal.noComment')}
+        </p>
+      </>}
       {(proposal.onRecheck !== undefined || proposal.onRetry !== undefined || proposal.onRelease !== undefined) && <div className="scope">
-        {proposal.onRecheck !== undefined && <button type="button" onClick={proposal.onRecheck}>作成依頼の受付を確認</button>}
-        {proposal.onRetry !== undefined && <button type="button" onClick={proposal.onRetry}>同じ作成依頼を再試行</button>}
-        {proposal.onRelease !== undefined && <button type="button" onClick={proposal.onRelease}>{RELEASE_UNCONFIRMED_LABEL}</button>}
+        {proposal.onRecheck !== undefined && <button type="button" onClick={proposal.onRecheck}>{t('director.proposal.recheck')}</button>}
+        {proposal.onRetry !== undefined && <button type="button" onClick={proposal.onRetry}>{t('director.proposal.retry')}</button>}
+        {proposal.onRelease !== undefined && <button type="button" onClick={proposal.onRelease}>{t('director.proposal.release')}</button>}
       </div>}
       <div className="scope proposal-dialog-actions">
-        <button type="button" onClick={onCancel}>{proposal.canSend ? 'キャンセル' : '閉じる'}</button>
-        <button type="submit" className="primary" disabled={!proposal.canSend}>作成を依頼</button>
+        <button type="button" onClick={onCancel}>{t(proposal.canEdit ? 'director.proposal.cancel' : 'director.proposal.close')}</button>
+        <button type="submit" className="primary" disabled={!proposal.canSend}>{t('director.proposal.submit')}</button>
       </div>
     </form>
   </dialog>;

@@ -36,7 +36,7 @@ import { connectConversationIpc, conversationFeatures } from '../daemon/conversa
 import { connectOrStartIndependentDaemon } from '../daemon/lifecycle.js';
 import { ConversationIpcClient } from '../manager/conversationIpcClient.js';
 import { settingsSchema } from './settings-fields.js';
-import { LegacySettingsMigrationError, protectSettingsYaml, ProtectedSettingsError, redactSettingsDiagnostic, restoreSettingsYamlDraft, settingsCredentialValues,
+import { isUnresolvedSettingsAlias, LegacySettingsMigrationError, protectSettingsYaml, ProtectedSettingsError, redactSettingsDiagnostic, restoreSettingsYamlDraft, settingsCredentialValues,
   MAX_SETTINGS_MASK_BYTES, UnmaskedSettingsDraftError, type SettingsCredentials } from './settings-privacy.js';
 import { readSettingsScope, settingsScopeSources } from './settings-scope.js';
 
@@ -95,6 +95,19 @@ function hasSettingsYamlSyntaxError(source: string): boolean {
   try { parseSettingsYaml(source); return false; }
   catch (error) {
     if (error instanceof SettingsYamlInputError) return error instanceof SettingsYamlSyntaxError;
+    throw error;
+  }
+}
+
+function isRelatedConfigUnavailable(source: string): boolean {
+  let document: ReturnType<typeof parseSettingsYaml> | undefined;
+  try {
+    document = parseSettingsYaml(source, { file: 'config.yaml' });
+    document.toJS();
+    return false;
+  } catch (error) {
+    if (error instanceof SettingsYamlInputError) return error instanceof SettingsYamlSyntaxError;
+    if (document !== undefined && isUnresolvedSettingsAlias(document, error)) return true;
     throw error;
   }
 }
@@ -315,7 +328,7 @@ async function validateSettingsCombination(directory: string, target: SettingsYa
 
   function validateLayer(projectRoot: string | undefined, projectSources: typeof projectSource) {
     try {
-      const configUnavailable = hasSettingsYamlSyntaxError(globalSource.config) || hasSettingsYamlSyntaxError(projectSources.config);
+      const configUnavailable = isRelatedConfigUnavailable(globalSource.config) || isRelatedConfigUnavailable(projectSources.config);
       const globalRuntimeUnavailable = hasSettingsYamlSyntaxError(globalSource.runtime);
       const projectRuntimeUnavailable = hasSettingsYamlSyntaxError(projectSources.runtime);
       const projectCwd = projectRoot ?? directory;

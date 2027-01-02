@@ -57,11 +57,12 @@ export function hasMcpCredentialLiteral(value: string, header?: string): boolean
   return containsLiteral(value, header !== undefined && AUTHORIZATION_HEADER.test(header));
 }
 
-export function mcpCredentialArgumentLiteral(value: string, isHeader: boolean): string | undefined {
+export function mcpCredentialArgumentLiteral(value: string, isHeader: boolean): { value: string; key?: string } | undefined {
   const header = isHeader ? /^([!#$%&'*+.^_`|~A-Za-z0-9-]+):/u.exec(value) : null;
-  if (header === null) return containsLiteral(value) ? value : undefined;
+  if (header === null) return containsLiteral(value) ? { value } : undefined;
+  const key = header[1]!;
   const literal = value.slice(header[0].length).trimStart();
-  return isMcpCredentialKey(header[1]!) && hasMcpCredentialLiteral(literal, header[1]) ? literal : undefined;
+  return isMcpCredentialKey(key) && hasMcpCredentialLiteral(literal, key) ? { value: literal, key } : undefined;
 }
 
 export function warnLegacyRuntimeCredentials(path: string, servers: Record<string, McpServerConfig>): void {
@@ -79,7 +80,7 @@ export function warnLegacyRuntimeCredentials(path: string, servers: Record<strin
       }
       for (const [index, { value, isHeader }] of mcpCredentialArguments(server.args ?? [])) {
         const literal = mcpCredentialArgumentLiteral(value, isHeader);
-        if (literal !== undefined) record(`${prefix}.args[${index}]`, literal);
+        if (literal !== undefined) record(`${prefix}.args[${index}]`, literal.value);
       }
       continue;
     }

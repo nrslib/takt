@@ -16,7 +16,9 @@ import { Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
-import { loadProjectConfig } from '../infra/config/project/projectConfig.js';
+import { parse } from 'yaml';
+import { WorkflowOverridesSchema } from '../core/models/config-schemas.js';
+import { normalizeWorkflowOverrides } from '../infra/config/configNormalizers.js';
 import { describe, expect, it, vi } from 'vitest';
 import type { JsonTestResults } from 'vitest/reporters';
 import {
@@ -48,6 +50,7 @@ import {
 
 interface PackageManifest {
   scripts: Record<string, string>;
+  overrides?: { 'adm-zip'?: string };
 }
 
 const manifest = JSON.parse(
@@ -760,7 +763,10 @@ describe('release verification wiring', () => {
   });
 
   it('loads the project completion gates for every editing step that requires build and lint', () => {
-    const overrides = loadProjectConfig(process.cwd()).workflowOverrides?.steps;
+    const configFile = new URL('../../.takt/config.yaml', import.meta.url);
+    // A synced project config can also contain settings for the TAKT version driving the run.
+    const config = parse(readFileSync(configFile, 'utf8')) as { workflow_overrides?: unknown } | null;
+    const overrides = normalizeWorkflowOverrides(WorkflowOverridesSchema.parse(config?.workflow_overrides))?.steps;
     for (const step of ['implement', 'reimplement', 'fix', 'fix-retry', 'ai-antipattern-fix']) {
       const gates = overrides?.[step]?.qualityGates;
       for (const check of ['build', 'lint']) {
@@ -973,6 +979,17 @@ describe('release verification wiring', () => {
     expect(packageJson.scripts.test).toContain('test:types');
   });
 
+  it('locks adm-zip to the version specified by the root override', () => {
+    const packageLock = JSON.parse(
+      readFileSync(new URL('../../package-lock.json', import.meta.url), 'utf-8'),
+    ) as { packages?: Record<string, { version?: string }> };
+    const override = manifest.overrides?.['adm-zip'];
+    const lockedVersion = packageLock.packages?.['node_modules/adm-zip']?.version;
+
+    expect(override, 'package.json overrides.adm-zip').toEqual(expect.stringMatching(/\S/));
+    expect(lockedVersion, 'package-lock.json adm-zip version').toBe(override);
+  });
+
   it.each([
     ['path boundary', ['canonical-path-boundary.test.ts', 'pathBoundary.test.ts']],
     ['MCP path scope', ['mcp-path-scope.test.ts']],
@@ -1028,6 +1045,16 @@ ${invocation};`;
       target: 'statusLine.test.ts',
       script: 'test:it:light',
       normalized: 'src/__tests__/statusLine.test.ts',
+    },
+    {
+      target: 'src/__tests__/it-opencode-v2-assistant-mcp.test.ts',
+      script: 'test:it:light',
+      normalized: 'src/__tests__/it-opencode-v2-assistant-mcp.test.ts',
+    },
+    {
+      target: 'src/__tests__/it-opencode-v2-workflow-recovery.test.ts',
+      script: 'test:it:heavy:parallel',
+      normalized: 'src/__tests__/it-opencode-v2-workflow-recovery.test.ts',
     },
     {
       target: 'src/__tests__/taskDeleteActions.test.ts',

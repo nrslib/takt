@@ -36,7 +36,8 @@ function toCodexOptions(options: ProviderCallOptions): CodexCallOptions {
   assertCodexPermissionControlOptions(providerCodexOptions);
   return {
     cwd: options.cwd,
-    callerManagedSession: options.callerManagedSession,
+    sessionDispatchGuard: options.sessionDispatchGuard,
+    callerManagedSession: options.sessionRetryPolicy === 'single_attempt' ? true : options.callerManagedSession,
     stopOnCompaction: options.stopOnCompaction,
     executionPhase: options.executionPhase,
     abortSignal: options.abortSignal,
@@ -75,6 +76,7 @@ function toCodexOptions(options: ProviderCallOptions): CodexCallOptions {
 
 /** Codex provider — delegates to OpenAI Codex SDK */
 export class CodexProvider implements Provider {
+  readonly validatesSessionAtDispatch = true;
   readonly supportsMcpOnlySideEffects = true;
   readonly supportsStructuredOutput = true;
   readonly supportsIsolatedStructuredExecution = true;

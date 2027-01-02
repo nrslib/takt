@@ -37,7 +37,7 @@ function createStep(fileName: string): WorkflowStep {
     personaDisplayName: 'Reviewers',
     instruction: 'review',
     passPreviousResponse: false,
-    outputContracts: [{ name: fileName }],
+    outputContracts: [{ name: fileName, format: 'markdown' }],
   };
 }
 
@@ -58,20 +58,21 @@ function createContext(
     : options.initialSessionId ?? undefined;
   const primaryProvider = options.primaryProvider ?? 'opencode';
   const fallbackProvider = options.fallbackProvider ?? 'claude';
-  const context = {
+  const context: ReportPhaseRunnerContext = {
     cwd: reportDir,
     reportDir,
+    workflowName: 'report-history',
     lastResponse: currentLastResponse,
     reportContentSanitizer: options.reportContentSanitizer,
     resolveSessionKey: (step) => step.persona ?? step.name,
     getSessionId: (_persona: string) => currentSessionId,
     buildResumeOptions: (
       _step,
-      _sessionId,
+      sessionId,
       overrides,
     ) => {
       options.onBuildResumeOptions?.(overrides);
-      return { cwd: reportDir };
+      return { cwd: reportDir, sessionId, resolvedProvider: primaryProvider, maxTurns: overrides.maxTurns };
     },
     buildNewSessionReportOptions: (
       _step,
@@ -97,9 +98,11 @@ function createContext(
     },
     resolveReportFallbackProviderModel: () => ({
       provider: fallbackProvider,
+      model: undefined,
     }),
     resolveStepProviderModel: (_step) => ({
       provider: primaryProvider,
+      model: undefined,
     }),
   };
   return context;
@@ -352,7 +355,7 @@ describe('runReportPhase report history behavior', () => {
       personaDisplayName: 'Reviewers',
       instruction: 'review',
       passPreviousResponse: false,
-      outputContracts: [{ name: 'first.md' }, { name: 'second.md' }],
+      outputContracts: [{ name: 'first.md', format: 'markdown' }, { name: 'second.md', format: 'markdown' }],
     };
     const resumedSessionIds: string[] = [];
     const ctx = createContext(reportDir);

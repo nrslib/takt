@@ -3190,6 +3190,75 @@ describe('WorkflowEngine Integration: Parallel Step Partial Failure', () => {
     ]);
   });
 
+  it('records usage from a refused-session retry after structured output validation', async () => {
+    const reviewer = makeStep('arch-review', {
+      provider: 'mock',
+      session: 'continue',
+      sessionKey: 'review-session',
+      structuredOutput: {
+        schemaRef: 'review-result',
+        schema: {
+          type: 'object',
+          properties: { approved: { type: 'boolean' } },
+          required: ['approved'],
+        },
+      },
+      rules: [makeRule('approved', 'COMPLETE')],
+    });
+    const config: WorkflowConfig = {
+      name: 'parallel-structured-recovery-usage',
+      maxSteps: 1,
+      initialStep: 'reviewers',
+      steps: [makeStep('reviewers', {
+        parallel: [reviewer],
+        rules: [makeRule('all("approved")', 'COMPLETE')],
+      })],
+    };
+    const sessionKey = buildSessionKey(reviewer, { provider: 'mock', model: 'retry-model' });
+    const refusedUsage = { inputTokens: 7, outputTokens: 3, totalTokens: 10, usageMissing: false };
+    const rejectedUsage = { inputTokens: 11, outputTokens: 5, totalTokens: 16, usageMissing: false };
+    const delegatedAgentUsage = vi.fn();
+    const engine = new WorkflowEngine(config, tmpDir, 'test task', {
+      projectCwd: tmpDir,
+      provider: 'mock',
+      model: 'retry-model',
+      initialSessions: { [sessionKey]: 'saved-session' },
+      onDelegatedAgentUsage: delegatedAgentUsage,
+    });
+
+    vi.mocked(runAgent)
+      .mockImplementationOnce(async (persona, _instruction, options) => {
+        options?.onPromptResolved?.({ systemPrompt: String(persona), userInstruction: 'initial review' });
+        return makeResponse({
+          persona: String(persona),
+          status: 'error',
+          content: '',
+          error: 'saved session is unsupported',
+          failureCategory: 'session_continuation_unsupported',
+          sessionId: 'saved-session',
+          providerUsage: refusedUsage,
+        });
+      })
+      .mockImplementationOnce(async (persona, _instruction, options) => {
+        options?.onPromptResolved?.({ systemPrompt: String(persona), userInstruction: 'fresh review' });
+        return makeResponse({
+          persona: String(persona),
+          content: 'review complete',
+          structuredOutput: { approved: 'yes' },
+          providerUsage: rejectedUsage,
+        });
+      });
+
+    await engine.run();
+
+    expect(delegatedAgentUsage.mock.calls
+      .filter(([context]) => context.step === 'arch-review')
+      .map(([, result]) => ({ success: result.success, totalTokens: result.usage?.totalTokens }))).toEqual([
+      { success: false, totalTokens: 10 },
+      { success: false, totalTokens: 16 },
+    ]);
+  });
+
   it('should invalidate only the exhausted parallel sub-step session', async () => {
     const config = buildParallelOnlyConfig();
     const onSessionUpdate = vi.fn();

@@ -379,11 +379,12 @@ describe('managed provider public boundary', () => {
     }
   }
 
+  // The isolated package setup compiles all `src`, so allow headroom on loaded CI workers.
   beforeAll(() => {
     generatedRoot = mkdtempSync(join(tmpdir(), 'takt-managed-package-artifact-'));
     generatedPackage = join(generatedRoot, 'package');
     compileIsolatedPackage();
-  }, 30_000);
+  }, 60_000);
 
   afterAll(() => {
     rmSync(generatedRoot, { recursive: true, force: true });

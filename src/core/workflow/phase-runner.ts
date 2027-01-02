@@ -120,6 +120,8 @@ export interface ReportPhaseRunnerContext extends BasePhaseRunnerContext {
   userInputs?: readonly string[];
   /** Get persona session ID */
   getSessionId: (persona: string) => string | undefined;
+  /** Check a candidate against discards recorded since the session was read. */
+  isSessionDiscarded?: (sessionKey: string, sessionId: string) => boolean;
   /** Resolve the session key shared by Phase 1 and resume phases */
   resolveSessionKey: (step: WorkflowStep) => string;
   /** Build resume options for a step */

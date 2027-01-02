@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
+import { trace } from '@opentelemetry/api';
+import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
 import { stringify as stringifyYaml } from 'yaml';
 import type { AgentResponse, NormalAgentWorkflowStep, WorkflowConfig, WorkflowStep } from '../core/models/index.js';
 import type { ReportPhaseRunnerContext } from '../core/workflow/phase-runner.js';
@@ -31,6 +33,8 @@ import { OptionsBuilder } from '../core/workflow/engine/OptionsBuilder.js';
 import { runReportPhase, runStatusJudgmentPhase } from '../core/workflow/phase-runner.js';
 import { COMPLETION_RETRY_JUDGE_NAME } from '../core/workflow/completion-retry.js';
 import { resolveCompiledProviderEnvironment } from '../infra/config/runtime-provider/provider-environment.js';
+import { SessionDiscardedBeforeDispatch } from '../shared/types/session-dispatch.js';
+import { AGENT_FAILURE_CATEGORIES } from '../shared/types/agent-failure.js';
 import { mockRuleEvaluation } from './rule-evaluator-test-double.js';
 import {
   applyDefaultMocks,
@@ -63,6 +67,14 @@ function normalConfig(step: WorkflowStep): WorkflowConfig {
     initialStep: step.name,
     steps: [step],
   };
+}
+
+function holdResponse<T>(value: T): { promise: Promise<T>; release: () => void } {
+  let release!: () => void;
+  const promise = new Promise<T>((resolve) => {
+    release = () => resolve(value);
+  });
+  return { promise, release };
 }
 
 function reviewerResponse(persona: string, content: string, sessionId: string): AgentResponse {
@@ -658,6 +670,179 @@ describe('WorkflowEngine completion retry wiring', () => {
     expect(phase2.completionRetryDiagnostic).toContain('reviewer_retry_failed');
   });
 
+  it.each([false, true])('pairs phase records when a completion retry is discarded before dispatch (parallel: %s)', async (parallel) => {
+    const reviewer = reviewStep('reviewer');
+    const entry = parallel
+      ? makeStep('reviewers', { parallel: [reviewer], rules: [makeRule('all("approved")', 'COMPLETE')] })
+      : reviewer;
+    engine = new WorkflowEngine(normalConfig(entry), cwd, 'task', { projectCwd: cwd, provider: 'mock' });
+    const starts: (string | undefined)[] = [];
+    const completions: [string, string | undefined][] = [];
+    engine.on('phase:start', (step, phase, _name, _instruction, _prompt, id) => {
+      if (step.name === reviewer.name && phase === 1) starts.push(id);
+    });
+    engine.on('phase:complete', (step, phase, _name, _content, status, _error, id) => {
+      if (step.name === reviewer.name && phase === 1) completions.push([status, id]);
+    });
+    const send = vi.fn();
+    vi.mocked(runAgent).mockImplementation(async (persona, instruction, options, recovery) => {
+      if (options.internalAgentName === COMPLETION_RETRY_JUDGE_NAME) return judgeResponse(send.mock.calls.length === 2);
+      options.onPromptResolved?.({ systemPrompt: String(persona), userInstruction: instruction });
+      if (options.sessionId === 'old') throw new SessionDiscardedBeforeDispatch(options.sessionId);
+      send(options.sessionId, recovery?.failureReason);
+      return send.mock.calls.length === 1
+        ? reviewerResponse(String(persona), 'initial review', 'old')
+        : reviewerResponse(String(persona), 'recovered review', 'fresh');
+    });
+
+    const result = await engine.run();
+
+    expect(result.status).toBe('completed');
+    expect(result.stepOutputs.get(reviewer.name)).toMatchObject({ content: 'recovered review', sessionId: 'fresh' });
+    expect(send.mock.calls).toEqual([[undefined, undefined], [undefined, 'The previous session was discarded.']]);
+    expect(new Set(starts).size).toBe(3);
+    expect(completions).toEqual([['done', starts[0]], ['cancelled', starts[1]], ['done', starts[2]]]);
+  });
+
+  it.each([
+    { parallel: false, maxRetry: 1, discard: true },
+    { parallel: false, maxRetry: 2, discard: true },
+    { parallel: true, maxRetry: 1, discard: true },
+    { parallel: true, maxRetry: 2, discard: true },
+    { parallel: false, maxRetry: 2, discard: false },
+  ])('keeps the successful review after retry validation fails ($parallel, $maxRetry, $discard)', async ({
+    parallel, maxRetry, discard,
+  }) => {
+    const sessionKey = JSON.stringify(['review-session-key', 'mock', 'test']);
+    const reviewer = reviewStep('reviewer', {
+      session: 'continue',
+      sessionKey: 'review-session-key',
+      completionRetry: { ...completion, maxRetry },
+      structuredOutput: { schemaRef: 'review-result', schema: {
+        type: 'object',
+        properties: { accepted: { type: 'boolean' } },
+        required: ['accepted'],
+      } },
+      rules: [makeRule('approved', parallel ? 'COMPLETE' : 'after-review')],
+    });
+    const initial = parallel ? makeStep('reviewers', {
+      parallel: [reviewer],
+      rules: [makeRule('all("approved")', 'after-review')],
+    }) : reviewer;
+    const after = makeStep('after-review', {
+      session: 'continue',
+      sessionKey: 'review-session-key',
+      rules: [makeRule('approved', 'COMPLETE')],
+    });
+    const onSessionUpdate = vi.fn();
+    engine = new WorkflowEngine({
+      ...normalConfig(initial), maxSteps: 8, steps: [initial, after],
+    }, cwd, 'task', { projectCwd: cwd, provider: 'mock', model: 'test', onSessionUpdate });
+
+    const requestedSessions: Array<string | undefined> = [];
+    const laterSessions: Array<string | undefined> = [];
+    vi.mocked(runAgent).mockImplementation(async (persona, instruction, options) => {
+      if (options.internalAgentName === COMPLETION_RETRY_JUDGE_NAME) return judgeResponse(false);
+      options.onPromptResolved?.({ systemPrompt: String(persona), userInstruction: instruction });
+      if (options.workflowMeta?.currentStep === 'after-review') {
+        laterSessions.push(options.sessionId);
+        return makeResponse({ sessionId: undefined });
+      }
+      requestedSessions.push(options.sessionId);
+      if (requestedSessions.length === 1) {
+        return makeResponse({
+          content: 'latest valid report', sessionId: 'old', structuredOutput: { accepted: true },
+        });
+      }
+      if (discard && requestedSessions.length === 2) {
+        return makeResponse({ status: 'error', error: 'provider retry failed', content: '', sessionId: 'old' });
+      }
+      return makeResponse({ content: 'invalid review', sessionId: undefined, structuredOutput: { accepted: 42 } });
+    });
+
+    const state = await engine.run();
+
+    const expectedSession = discard ? undefined : 'old';
+    expect(state.status).toBe('completed');
+    expect(requestedSessions).toEqual([
+      undefined, 'old', ...Array.from({ length: maxRetry - 1 + Number(discard) }, () => expectedSession),
+    ]);
+    expect(laterSessions).toEqual([expectedSession]);
+    expect(state.stepOutputs.get('reviewer')).toMatchObject({ content: 'latest valid report' });
+    expect(state.stepOutputs.get('reviewer')?.sessionId).toBe(expectedSession);
+    expect(onSessionUpdate.mock.calls.filter(([key]) => key === sessionKey)).toEqual(
+      discard ? [[sessionKey, 'old'], [sessionKey, undefined]] : [[sessionKey, 'old']],
+    );
+    const phase2 = vi.mocked(runReportPhase).mock.calls[0]![2] as ReportPhaseRunnerContext;
+    expect(phase2.completionRetryDiagnostic).toContain('reviewer_retry_failed');
+    expect(phase2.completionRetryDiagnostic).toContain('invalid structured_output');
+  });
+
+  it.each([
+    { mode: 'normal', resumedOn: 'completion retry' },
+    { mode: 'parallel', resumedOn: 'completion retry' },
+    { mode: 'parallel', resumedOn: 'initial attempt' },
+  ])('aborts a $mode review when the fresh retry after refusal on the $resumedOn fails validation', async ({
+    mode, resumedOn,
+  }) => {
+    const isInitialResume = resumedOn === 'initial attempt';
+    const reviewer = reviewStep('reviewer', {
+      session: 'continue',
+      sessionKey: 'review-session-key',
+      completionRetry: { ...completion, maxRetry: 2 },
+      structuredOutput: {
+        schemaRef: 'review-result',
+        schema: { type: 'object', properties: { accepted: { type: 'boolean' } }, required: ['accepted'] },
+      },
+    });
+    const entry = mode === 'parallel' ? makeStep('reviewers', {
+      parallel: [reviewer],
+      rules: [makeRule('all("approved")', 'COMPLETE'), makeRule('any("error")', 'reviewers')],
+    }) : reviewer;
+    engine = new WorkflowEngine({ ...normalConfig(entry), maxSteps: 4 }, cwd, 'task', {
+      projectCwd: cwd, provider: 'mock', model: 'test',
+      ...(isInitialResume ? { initialSessions: { '["review-session-key","mock","test"]': 'old' } } : {}),
+    });
+    const abort = vi.fn();
+    engine.on('workflow:abort', abort);
+    const completions: string[] = [];
+    engine.on('phase:complete', (step, phase, _name, _content, status) => {
+      if (step.name === reviewer.name && phase === 1) completions.push(status);
+    });
+    const reviewerResponses = [
+      ...(isInitialResume ? [] : [
+        makeResponse({ content: 'valid review', sessionId: 'old', structuredOutput: { accepted: true } }),
+      ]),
+      makeResponse({
+        status: 'error', content: '', error: 'resume refused', sessionId: 'old',
+        failureCategory: AGENT_FAILURE_CATEGORIES.SESSION_CONTINUATION_UNSUPPORTED,
+      }),
+      makeResponse({ content: 'invalid review', sessionId: undefined, structuredOutput: { accepted: 42 } }),
+    ];
+    const requestedSessions: Array<string | undefined> = [];
+    const judge = vi.fn(() => judgeResponse(false));
+    vi.mocked(runAgent).mockImplementation(async (persona, instruction, options) => {
+      if (options.internalAgentName === COMPLETION_RETRY_JUDGE_NAME) return judge();
+      options.onPromptResolved?.({ systemPrompt: String(persona), userInstruction: instruction });
+      const response = reviewerResponses[requestedSessions.length];
+      requestedSessions.push(options.sessionId);
+      if (response === undefined) throw new Error('Unexpected reviewer retry');
+      return response;
+    });
+
+    const state = await engine.run();
+
+    expect(requestedSessions).toEqual(isInitialResume ? ['old', undefined] : [undefined, 'old', undefined]);
+    expect(judge).toHaveBeenCalledTimes(isInitialResume ? 0 : 1);
+    expect(state.status).toBe('aborted');
+    expect(abort).toHaveBeenCalledWith(expect.anything(), expect.any(String), 'step_error', expect.anything());
+    expect(state.stepOutputs.get(entry.name)).toMatchObject({ status: 'error' });
+    expect(state.stepOutputs.get(reviewer.name)).toMatchObject({ status: 'error' });
+    expect(completions).toEqual(isInitialResume ? ['error', 'error'] : ['done', 'error', 'error']);
+    expect(runReportPhase).not.toHaveBeenCalled();
+    expect(runStatusJudgmentPhase).not.toHaveBeenCalled();
+  });
+
   it('propagates a parent abort raised during the reviewer retry', async () => {
     const controller = new AbortController();
     const step = reviewStep('reviewer');
@@ -684,5 +869,142 @@ describe('WorkflowEngine completion retry wiring', () => {
 
     expect(state.status).toBe('aborted');
     expect(runReportPhase).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { scenario: 'invalid response resolves first', first: 'invalid-review', failWaiting: false },
+    { scenario: 'valid response resolves first', first: 'valid-review', failWaiting: false },
+    { scenario: 'valid retry arrives during cleanup', first: 'invalid-review', failWaiting: true },
+    { scenario: 'invalid retry arrives during cleanup', first: 'valid-review', failWaiting: true },
+    { scenario: 'both retries arrive during cleanup', first: undefined, failWaiting: true },
+  ] as const)('settles parallel refusal recovery when $scenario', async ({ first, failWaiting }) => {
+    const retries = [
+      { name: 'invalid-review', accepted: 42, status: 'error' },
+      { name: 'valid-review', accepted: true, status: 'done' },
+    ].map(({ name, accepted, status }) => ({
+      name, status,
+      refusal: holdResponse(undefined),
+      response: holdResponse(makeResponse({ content: name, structuredOutput: { accepted } })),
+    }));
+    const parallel = retries.map(({ name }) => makeStep(name, {
+      session: 'continue', sessionKey: name,
+      structuredOutput: {
+        schemaRef: 'review-result',
+        schema: { type: 'object', properties: { accepted: { type: 'boolean' } }, required: ['accepted'] },
+      },
+    }));
+    const parent = makeStep('reviewers', {
+      parallel, concurrency: 2,
+      rules: [makeRule('all("approved")', 'COMPLETE'), makeRule('any("error")', 'reviewers')],
+    });
+    // The workflow tracer caches its first provider even after global deregistration.
+    vi.resetModules();
+    const { WorkflowEngine: IsolatedWorkflowEngine } = await import('../core/workflow/index.js');
+    engine = new IsolatedWorkflowEngine({ ...normalConfig(parent), maxSteps: 4 }, cwd, 'task', {
+      projectCwd: cwd, provider: 'mock', model: 'test',
+      initialSessions: Object.fromEntries(retries.map(({ name }) => [`["${name}","mock","test"]`, `session-${name}`])),
+      observability: { enabled: true, monitor: false, sessionLogExporter: false, usageEventsPhase: false },
+    });
+    const exporter = new InMemorySpanExporter();
+    const exportSpans = vi.spyOn(exporter, 'export');
+    const provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
+    expect(trace.setGlobalTracerProvider(provider)).toBe(true);
+    const shutdown = vi.spyOn(provider, 'shutdown');
+    const disable = vi.spyOn(trace, 'disable');
+    const completed = vi.fn();
+    const aborted = vi.fn();
+    engine.on('phase:complete', completed);
+    engine.on('workflow:abort', aborted);
+
+    const arrived = new Set<string>();
+    vi.mocked(runAgent).mockImplementation(async (_persona, instruction, options) => {
+      const retry = retries.find(({ name }) => instruction.includes(`Run ${name}`));
+      if (retry === undefined) throw new Error('Unexpected parallel review prompt');
+      const { name } = retry;
+      options.onPromptResolved?.({ systemPrompt: name, userInstruction: instruction });
+      if (options.sessionId === `session-${name}`) {
+        await retry.refusal.promise;
+        return makeResponse({
+          status: 'error', error: 'resume refused', content: '',
+          failureCategory: AGENT_FAILURE_CATEGORIES.SESSION_CONTINUATION_UNSUPPORTED,
+        });
+      }
+      expect(options.sessionId).toBeUndefined();
+      arrived.add(name);
+      return retry.response.promise;
+    });
+
+    const retryCompletions = (name: string) => completed.mock.calls.filter(([step, phase, , , , , id]) => (
+      step.name === name && phase === 1 && id === `${name}:1:1:2`
+    ));
+    const retrySpans = (name: string) => exportSpans.mock.calls.flatMap(([spans]) => spans).filter(({ attributes }) => (
+      attributes['takt.phase.execution_id'] === `${name}:1:1:2`
+    ));
+    const waitingFailure = new Error('Timed out waiting for both fresh retries');
+    const run = engine.run();
+    const observeRecovery = async () => {
+      try {
+        for (const retry of retries) {
+          if (!failWaiting || retry.name === first) retry.refusal.release();
+        }
+        if (failWaiting) {
+          if (first !== undefined) await vi.waitFor(() => expect(arrived).toContain(first));
+          await vi.waitFor(() => {
+            if (arrived.size !== retries.length) throw waitingFailure;
+          }, { timeout: 100 });
+        }
+
+        await vi.waitFor(() => expect(arrived.size).toBe(retries.length));
+        for (const { name } of retries) {
+          expect(retryCompletions(name)).toHaveLength(0);
+          expect(retrySpans(name)).toHaveLength(0);
+        }
+        const earlier = retries.find(({ name }) => name === first)!;
+        const later = retries.find(({ name }) => name !== first)!;
+        earlier.response.release();
+        await vi.waitFor(() => expect(retryCompletions(earlier.name)).toHaveLength(1));
+        expect(retryCompletions(earlier.name)[0]?.[4]).toBe(earlier.status);
+        expect(retrySpans(earlier.name).map(({ attributes }) => attributes['takt.phase.status'])).toEqual([earlier.status]);
+        expect(retryCompletions(later.name)).toHaveLength(0);
+        expect(retrySpans(later.name)).toHaveLength(0);
+        expect(aborted).not.toHaveBeenCalled();
+        later.response.release();
+      } finally {
+        for (const retry of retries) {
+          retry.response.release();
+          retry.refusal.release();
+        }
+        try {
+          await run.catch(() => {});
+          await provider.shutdown();
+        } finally {
+          trace.disable();
+        }
+      }
+    };
+
+    try {
+      if (failWaiting) {
+        await expect(observeRecovery()).rejects.toBe(waitingFailure);
+      } else {
+        await observeRecovery();
+      }
+      expect(shutdown).toHaveBeenCalledOnce();
+      expect(disable).toHaveBeenCalledOnce();
+      expect(shutdown).toHaveBeenCalledBefore(disable);
+    } finally {
+      shutdown.mockRestore();
+      disable.mockRestore();
+    }
+
+    const state = await run;
+    expect(state.status).toBe('aborted');
+    expect(state.stepOutputs.get('valid-review')).toMatchObject({ status: 'done', content: 'valid-review' });
+    for (const { name, status } of retries) {
+      expect(retryCompletions(name).map((completion) => completion[4])).toEqual([status]);
+      expect(retrySpans(name).map(({ attributes }) => attributes['takt.phase.status'])).toEqual([status]);
+    }
+    expect(aborted).toHaveBeenCalledOnce();
+    expect(runAgent).toHaveBeenCalledTimes(4);
   });
 });

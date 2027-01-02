@@ -40,6 +40,9 @@ import type { PiCallOptions } from './types.js';
 import { PI_CODEMODE_TOOL_NAME, PI_INSPECTION_TOOLS, resolvePiActiveTools } from '../providers/pi-tool-policy.js';
 
 import { loadManagedSdk } from '../managed-providers/loader.js';
+import { SessionDiscardedBeforeDispatch } from '../../shared/types/session-dispatch.js';
+import { currentPiSessionDispatch, runWithPiSessionDispatch, wrapPiDispatchFetch } from './session-dispatch.js';
+import { usesLegacyPiGoogleTransport } from './transport-dispatch-hook.js';
 import { managedFailureResponse, managedFailureStream, warnStaleProvider } from '../managed-providers/messages.js';
 
 type PiModules = Awaited<ReturnType<typeof loadManagedSdk<'pi'>>>;
@@ -53,10 +56,22 @@ interface PiClient {
 }
 
 const MAX_CACHED_PI_SESSIONS = 64;
+// These transports accept an injected fetch in each supported managed SDK.
+const PI_CUSTOM_FETCH_APIS = new Set<Api>([
+  'google-interactions',
+  'mistral-conversations',
+  'pi-messages',
+  'anthropic-messages',
+  'azure-openai-responses',
+  'openai-completions',
+  'openai-responses',
+]);
 
 function createPiClient(modules: PiModules['modules']): PiClient {
   const { createBashToolDefinition, createAgentSession, createCodemodeExtension, DefaultPackageManager, DefaultResourceLoader, getAgentDir, ModelRuntime, SessionManager, SettingsManager } = modules[0];
   const { InMemoryCredentialStore, InMemoryModelsStore } = modules[1];
+  const { PI_AI_VERSION: sdkVersion }: { PI_AI_VERSION: string } = modules[1];
+  const legacyGoogleTransport = usesLegacyPiGoogleTransport(sdkVersion);
 
   const PI_THINKING_LEVEL_VALUES = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
   type PiThinkingLevel = (typeof PI_THINKING_LEVEL_VALUES)[number];
@@ -206,7 +221,7 @@ function createPiClient(modules: PiModules['modules']): PiClient {
   }
 
   async function createModelRuntime(agentDir: string): Promise<ModelRuntime> {
-    return ModelRuntime.create({
+    const runtime = await ModelRuntime.create({
       credentials: await loadPiCredentials(path.join(agentDir, 'auth.json')),
       // Read the user's provider/model declarations, but keep refreshed catalogs
       // in memory so a TAKT call never writes Pi's models-store.json.
@@ -217,6 +232,28 @@ function createPiClient(modules: PiModules['modules']): PiClient {
       allowModelNetwork: false,
       refreshOnCreate: true,
     });
+    const streamSimple = runtime.streamSimple.bind(runtime);
+    runtime.streamSimple = (model, context, options) => {
+      const dispatch = currentPiSessionDispatch();
+      if (dispatch === undefined || model.api === 'openai-codex-responses') {
+        return streamSimple(model, context, options);
+      }
+      const googleGenerate = model.api === 'google-generative-ai' || model.api === 'google-vertex';
+      if (model.api === 'bedrock-converse-stream' || (googleGenerate && legacyGoogleTransport)) {
+        return streamSimple(model, context, options);
+      }
+      if (!googleGenerate && !PI_CUSTOM_FETCH_APIS.has(model.api)) {
+        // For SDK transports without this hook, retain the initial dispatch notification.
+        dispatch.validate();
+        dispatch.markDispatched();
+        return streamSimple(model, context, options);
+      }
+      return streamSimple(model, context, {
+        ...options,
+        fetch: wrapPiDispatchFetch(options?.fetch ?? globalThis.fetch),
+      });
+    };
+    return runtime;
   }
 
   function splitModelReference(modelReference: string): {
@@ -1866,6 +1903,7 @@ function createPiClient(modules: PiModules['modules']): PiClient {
    * toolCall block, which may be empty. A message without a tool call replaces it only when it has text.
    */
   function recordAssistantMessage(state: PiTurnState, message: Record<string, unknown>): void {
+    if (state.assistantError !== undefined && currentPiSessionDispatch()?.discarded !== undefined) return;
     const blocks: readonly unknown[] = Array.isArray(message.content) ? message.content : [];
     let answerStart = 0;
     blocks.forEach((block, index) => {
@@ -2002,10 +2040,11 @@ function createPiClient(modules: PiModules['modules']): PiClient {
             ? `${prompt}\n\n${options.imageAttachments.map((attachment) => attachment.placeholder).join('\n')}`
             : prompt;
           options.onActivity?.({ kind: 'attempt_started' });
-          const promptPromise = session.prompt(
+          options.sessionDispatchGuard?.validate(options.sessionId);
+          const promptPromise = runWithPiSessionDispatch(options.sessionDispatchGuard, options.sessionId, () => session.prompt(
             imagePrompt,
             images.length > 0 ? { images } : undefined,
-          );
+          ));
           await Promise.race([promptPromise, promptAbort]);
         } finally {
           options.abortSignal?.removeEventListener('abort', onAbort);
@@ -2051,6 +2090,7 @@ function createPiClient(modules: PiModules['modules']): PiClient {
         };
       });
     } catch (error) {
+      if (error instanceof SessionDiscardedBeforeDispatch) throw error;
       return createFailureResponse(agentType, error, options, sessionId);
     }
   }
@@ -2166,6 +2206,7 @@ export async function callPi(agentType: string, prompt: string, options: PiCallO
     }
     return managedFailureResponse(response, stale, 'pi');
   } catch (error) {
+    if (error instanceof SessionDiscardedBeforeDispatch) throw error;
     const failure = options.abortSignal?.aborted
       ? classifyAbortSignalReason(options.abortSignal.reason)
       : createProviderErrorFailure(getErrorMessage(error));

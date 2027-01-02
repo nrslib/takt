@@ -5,7 +5,7 @@ import { savedSettingsContext } from '../features/web-ui/settings-chat-context.j
 import { containsSettingsCredential, containsSettingsYamlCredential, LegacySettingsMigrationError, protectSettingsYaml, ProtectedSettingsError, redactSettingsDiagnostic, restoreSettingsYaml, settingsCredentialValues,
   settingsModelValues as projectModelValues, UnmaskedSettingsDraftError } from '../features/web-ui/settings-privacy.js';
 import { applySettingsYamlPatch, SettingsPatchError } from '../features/web-ui/settings-yaml-patch.js';
-import { parseSettingsYaml, SettingsYamlSyntaxError } from '../infra/config/settingsYaml.js';
+import { parseSettingsYaml, SettingsYamlInputError, SettingsYamlSyntaxError } from '../infra/config/settingsYaml.js';
 
 function settingsModelValues(source: string, file: SettingsYamlFile, sharedPaths: ReadonlySet<string>): unknown {
   return projectModelValues(protectSettingsYaml(source, file).content, file, sharedPaths);
@@ -196,6 +196,43 @@ describe('settings privacy', () => {
     expect(safe).not.toContain('fixture-openai-token');
     expect(restoreSettingsYaml(source, safe.replace('concurrency: 2', 'concurrency: 3'), 'config.yaml'))
       .toBe(source.replace('concurrency: 2', 'concurrency: 3'));
+  });
+
+  it('protects copied values from an MCP header passed in arguments', () => {
+    const cookie = [
+      'Cookie: sid=fixture-cookie-value', 'access="fixture-cookie-access"', "refresh='fixture-cookie-refresh'",
+      String.raw`ticket=\"fixture-cookie-ticket\"`, 'blank="  "', 'empty=""',
+    ].join('; ');
+    const source = [
+      'version: 1', 'loop_analysis: {enabled: true}', 'mcp:', '  servers:', '    demo:', '      command: demo',
+      `      args: [-H, ${JSON.stringify(cookie)},`,
+      '             "--header=Authorization: Bearer fixture-authorization-value",',
+      '             -H, "Authorization: Bearer ${FIXTURE_TOKEN}", -H, "Accept: application/json", --mode, standard]',
+      'provider:', '  profiles:', '    cookie: {provider: mock, model: prefix-fixture-cookie-value}',
+      '    access: {provider: mock, model: prefix-fixture-cookie-access}',
+      '    refresh: {provider: mock, model: prefix-fixture-cookie-refresh}',
+      '    ticket: {provider: mock, model: prefix-fixture-cookie-ticket}',
+      '    ordinary: {provider: mock, model: unrelated-value}',
+      '    authorization: {provider: mock, model: prefix-fixture-authorization-value}', '',
+    ].join('\n');
+    const { content } = protectSettingsYaml(source, 'runtime.yaml');
+    expect(content).not.toMatch(/fixture-(?:cookie|authorization)-/u);
+    const { literals } = settingsCredentialValues([['runtime.yaml', source]]);
+    for (const value of ['"fixture-cookie-access"', "'fixture-cookie-refresh'", String.raw`\"fixture-cookie-ticket\"`]) {
+      expect(literals.has(value)).toBe(true);
+    }
+    expect(literals.has('')).toBe(false);
+    expect(literals.has('  ')).toBe(false);
+    expect(settingsModelValues(source, 'runtime.yaml', new Set())).toMatchObject({
+      mcp: { servers: { demo: { args: [
+        '-H', '[REDACTED]', '[REDACTED]', '-H', 'Authorization: Bearer ${FIXTURE_TOKEN}',
+        '-H', 'Accept: application/json', '--mode', 'standard',
+      ] } } },
+      provider: { profiles: { ordinary: { model: 'unrelated-value' } } },
+      loop_analysis: { enabled: true },
+    });
+    expect(restoreSettingsYaml(source, content.replace('enabled: true', 'enabled: false'), 'runtime.yaml'))
+      .toBe(source.replace('enabled: true', 'enabled: false'));
   });
 
   it('preserves remote worker credential references when editing a comment', () => {
@@ -540,6 +577,22 @@ describe('settings privacy', () => {
     expect(containsSettingsCredential({ [secret]: 'ordinary' }, credentials)).toBe(true);
     expect(containsSettingsCredential({ model: ['ordinary', `prefix-${secret}`] }, credentials)).toBe(true);
     expect(containsSettingsCredential({ model: ['ordinary'] }, credentials)).toBe(false);
+  });
+
+  it('protects credentials that can be read from a sibling with an unresolved worker credential alias', () => {
+    const sibling = [
+      'copies: &provider-credential fixture-worker-provider', 'openai_api_key: fixture-config-private',
+      'daemon:', '  remote_worker:', '    credentials:',
+      '      git: *missing', '      providers: {mock: *provider-credential}', '',
+    ].join('\n');
+    const source = 'version: 1\nloop_analysis: {enabled: true} # fixture-worker-provider fixture-config-private\n';
+    expect(() => protectSettingsYaml(sibling, 'config.yaml')).toThrow(SettingsYamlInputError);
+    const credentials = settingsCredentialValues([['config.yaml', sibling]]);
+    expect(credentials.literals).toEqual(new Set(['fixture-worker-provider', 'fixture-config-private']));
+    const { content } = protectSettingsYaml(source, 'runtime.yaml', credentials);
+    expect(content).not.toMatch(/fixture-(?:worker-provider|config-private)/u);
+    expect(restoreSettingsYaml(source, content.replace('enabled: true', 'enabled: false'), 'runtime.yaml', credentials))
+      .toBe(source.replace('enabled: true', 'enabled: false'));
   });
 
   it.each([

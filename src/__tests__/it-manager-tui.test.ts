@@ -161,7 +161,7 @@ it.each(['ja', 'en'] as const)('creates a proposal from a conversation with /mak
   await typeAndSubmit(context, '/make-goal');
   await waitFor(() => expect(context.client.commands()).toEqual([
     { kind: 'message', text: 'Export the current data' },
-    { kind: 'message', text: getLabel('manager.goSummaryRequest', lang), display: false, requestProposal: true },
+    expect.objectContaining({ kind: 'message', requestProposal: true, goalProposalRequest: { mode: 'single' } }),
   ]));
   await showProposal(context, summaryA, 5);
   await finish(context, 'Proposal ready');
@@ -175,6 +175,60 @@ it.each(['ja', 'en'] as const)('creates a proposal from a conversation with /mak
   expect(context.client.commands()).toHaveLength(2);
   context.app.stdin.write(ENTER);
   await waitFor(() => expect(context.client.commands().at(-1)).toEqual({ kind: 'approve_summary', createIssue: false, proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 5, conversationId: managerConversationId }));
+});
+
+it('selects and approves the next pending Manager proposal with Ctrl+P', async () => {
+  const context = mount();
+  await showProposal(context);
+  const initial = context.client.getSnapshot().state!;
+  const next = { ...initial.proposals[0]!, proposalId: randomUUID(), revision: 5, summary: summaryB };
+  context.client.change({ state: { ...initial, revision: next.revision, proposals: [...initial.proposals, next] } });
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.summaryNextHint', 'en')));
+  context.app.stdin.write(ESC);
+  await waitFor(() => expect(context.app.lastFrame()).not.toContain(getLabel('manager.summary.confirmation', 'en')));
+  context.app.stdin.write('\x10');
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.summary.confirmation', 'en')));
+  context.app.stdin.write('\x10');
+  await waitFor(() => expectReplacementProposal(context.app.lastFrame()!));
+
+  approveSummary(context);
+
+  await waitFor(() => expect(context.client.commands()).toEqual([
+    { kind: 'approve_summary', conversationId: managerConversationId, proposalId: next.proposalId, revision: next.revision, createIssue: false },
+  ]));
+});
+
+it.each(['automatic', 'selected', 'closed', 'removed'] as const)('uses only a current Ctrl+P selection for /verify (%s)', async (selection) => {
+  const context = mount();
+  await showProposal(context, summaryA, 3);
+  const initial = context.client.getSnapshot().state!;
+  const next = { ...initial.proposals[0]!, proposalId: randomUUID(), revision: 4,
+    repositoryDirectory: '/test/other-repository', summary: summaryB };
+  context.client.change({ state: { ...initial, revision: next.revision, proposals: [...initial.proposals, next] } });
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.summaryNextHint', 'en')));
+  if (selection !== 'automatic') {
+    context.app.stdin.write(ESC);
+    await waitFor(() => expect(context.app.lastFrame()).not.toContain(getLabel('manager.summary.confirmation', 'en')));
+    context.app.stdin.write('\x10');
+    await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.summary.confirmation', 'en')));
+    context.app.stdin.write('\x10');
+    await waitFor(() => expectReplacementProposal(context.app.lastFrame()!));
+  }
+  if (selection === 'closed') {
+    context.app.stdin.write(ESC);
+    await waitFor(() => expect(context.app.lastFrame()).not.toContain(getLabel('manager.summary.confirmation', 'en')));
+  }
+  if (selection === 'removed') {
+    context.client.change({ state: { ...initial, revision: 5 } });
+    await waitFor(() => expect(context.app.lastFrame()).not.toContain(getLabel('manager.summaryNextHint', 'en')));
+  }
+
+  await typeAndSubmit(context, '/verify');
+
+  await waitFor(() => expect(context.client.commands()).toEqual([{
+    kind: 'message', text: '/verify',
+    ...(selection === 'selected' ? { proposalReference: { proposalId: next.proposalId, revision: next.revision } } : {}),
+  }]));
 });
 
 it('returns to the same Manager proposal on Escape and explicitly approves tracking issue creation', async () => {
@@ -211,13 +265,31 @@ it.each(['typed', 'Tab completion', 'pasted'] as const)('regenerates a displayed
     context.app.stdin.write(ENTER);
   }
   await waitFor(() => expect(context.client.commands()).toEqual([
-    { kind: 'message', text: getLabel('manager.goSummaryRequest', 'en'), display: false, requestProposal: true },
+    expect.objectContaining({ kind: 'message', requestProposal: true, goalProposalRequest: { mode: 'single' } }),
   ]));
   await showProposal(context, summaryB, 5);
   await finish(context, 'Replacement ready');
   await waitFor(() => expectReplacementProposal(context.app.lastFrame()!));
   expect(context.client.commands().map((command) => command.kind)).toEqual(['message']);
   expect((context.client.getSnapshot().state?.approvals[0] ?? null)).toBeNull();
+});
+
+it.each([
+  { text: '/make-goal export only', mode: 'single', comment: 'export only' },
+  { text: '/make-goals', mode: 'batch' },
+  { text: '/make-goals one per issue', mode: 'batch', comment: 'one per issue' },
+] as const)('submits $text as $mode without dismissing the displayed Manager proposal', async ({ text, ...goalProposalRequest }) => {
+  const context = mount();
+  await showProposal(context);
+  for (const character of text) context.app.stdin.write(character);
+  await waitFor(() => expect(promptFrame(context)).toContain(text));
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.client.commands()).toEqual([
+    expect.objectContaining({ kind: 'message', requestProposal: true, goalProposalRequest }),
+  ]));
+  const [command] = context.client.commands();
+  expect(command?.kind === 'message' && command.requestProposalBatch)
+    .toBe(goalProposalRequest.mode === 'batch' ? true : undefined);
 });
 
 it.each(['empty', 'draft', 'proposal'] as const)(
@@ -284,7 +356,9 @@ it.each(['ja', 'en'] as const)('sends the summary instruction but displays only 
   });
   await typeAndSubmit(context, '/make-goal');
   await waitFor(() => {
-    expect(client.commands()).toEqual([{ kind: 'message', text: getLabel('manager.goSummaryRequest', lang), display: false, requestProposal: true }]);
+    expect(client.commands()).toEqual([
+      expect.objectContaining({ kind: 'message', requestProposal: true, goalProposalRequest: { mode: 'single' } }),
+    ]);
     expect(app.lastFrame()).toContain(getLabel('manager.summaryWorking', lang));
     expect(app.lastFrame()).not.toContain(getLabel('manager.goSummaryRequest', lang));
   });

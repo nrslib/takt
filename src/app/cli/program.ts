@@ -109,6 +109,7 @@ program.hook('preSubcommand', async (_command, subcommand) => {
         getLabel(`${name}.description`, lang),
         '',
         getLabel(`${name}.costNotice`, lang),
+        ...(name === 'director' ? ['', getLabel('director.goalProposalCommandHelp', lang)] : []),
       ].join('\n');
     },
   });

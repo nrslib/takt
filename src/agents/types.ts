@@ -3,6 +3,7 @@
  */
 
 import type { StreamCallback } from '../shared/types/provider.js';
+import type { Phase1SessionRetryPolicy } from '../shared/types/phase1-recovery.js';
 import type { PermissionHandler, AskUserQuestionHandler } from '../core/workflow/types.js';
 import type { SkillPermissionHandler } from '../core/workflow/types.js';
 import type {
@@ -49,6 +50,7 @@ export interface RunAgentOptions {
   openCodeExternalDirectories?: readonly string[];
   abortSignal?: AbortSignal;
   sessionId?: string;
+  sessionRetryPolicy?: Phase1SessionRetryPolicy;
   model?: string;
   /** Allows workflow OpenCode calls to resolve an omitted model in the provider runtime. */
   allowDefaultModel?: boolean;
@@ -105,6 +107,8 @@ export interface RunAgentOptions {
   onSkillPermissionRequest?: SkillPermissionHandler;
   onAskUserQuestion?: AskUserQuestionHandler;
   onDispatch?: (permissionMode: PermissionMode | undefined) => void;
+  /** Recheck a workflow-owned session at the provider's dispatch boundary. */
+  validateSessionForDispatch?: (sessionId: string | undefined) => void;
   bypassPermissions?: boolean;
   language?: Language;
   workflowMeta?: WorkflowMeta;

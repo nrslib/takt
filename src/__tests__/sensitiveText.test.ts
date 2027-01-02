@@ -11,9 +11,33 @@ import {
 } from '../shared/utils/sensitiveText.js';
 import { sanitizeOpenCodeToolInput } from '../infra/opencode/tool-input-sanitizer.js';
 import { collectSensitiveStringValues } from '../shared/utils/sensitive-value.js';
-import { maskSensitiveRanges, sensitiveTextRanges, substringSensitiveRanges } from '../shared/utils/sensitive-text.js';
+import { collectEmbeddedSensitiveValues, maskSensitiveRanges, sensitiveTextRanges, substringSensitiveRanges } from '../shared/utils/sensitive-text.js';
 
 describe('sensitiveText', () => {
+  it.each(['sessionid', 'session_id', 'session-id', 'session ID'])(
+    'masks only the value in a %s diagnostic and preserves it on repeated sanitization', (label) => {
+      const diagnostic = `No conversation found with ${label}: fixture-session`;
+      const expected = `No conversation found with ${label}: [REDACTED]`;
+      const sanitized = sanitizeSensitiveText(diagnostic);
+
+      expect(sanitized).toBe(expected);
+      expect(sanitizeSensitiveText(sanitized)).toBe(expected);
+      expect(maskSensitiveRanges(diagnostic, sensitiveTextRanges(diagnostic, new Set()))).toBe(expected);
+      const values = new Set<string>();
+      collectEmbeddedSensitiveValues(diagnostic, values);
+      expect(values.has('fixture-session')).toBe(true);
+    },
+  );
+
+  it('preserves a session ID explanation without a value assignment', () => {
+    const text = 'The words session ID appear in this explanation.';
+    expect(sanitizeSensitiveText(text)).toBe(text);
+    expect(sensitiveTextRanges(text, new Set())).toEqual([]);
+    const values = new Set<string>();
+    collectEmbeddedSensitiveValues(text, values);
+    expect(values.size).toBe(0);
+  });
+
   it('can inspect property names using the same assignment rules as string values', () => {
     const sample = 'demo-setting';
     const config = { profiles: { [`password=${sample}`]: { enabled: true }, standard: { enabled: true } } };
@@ -496,6 +520,7 @@ describe('sensitiveText', () => {
     ['token=split-token-secret', 'split-token-secret'],
     ['Authorization: Bearer split-authorization-secret', 'split-authorization-secret'],
     ['session_id: split-session-secret', 'split-session-secret'],
+    ['No conversation found with session ID: fixture-session', 'fixture-session'],
   ])('redacts an unregistered credential split at every stream boundary: %s', (text, secret) => {
     for (let split = 1; split < text.length; split += 1) {
       const redactor = createSensitiveTextStreamRedactor();

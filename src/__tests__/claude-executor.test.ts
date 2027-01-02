@@ -63,10 +63,51 @@ import { ClaudeProvider } from '../infra/providers/claude.js';
 import { createManagerTurnExecutor } from '../features/manager/turnExecutor.js';
 import { TAKT_MANAGER_MCP_SERVER_NAME } from '../features/manager/managerMcp.js';
 import { TAKT_MCP_MANAGER_TOOL_NAMES } from '../features/mcp/server.js';
+import { runAgent } from '../agents/runner.js';
+import { runPhase1WithEmptyRecovery } from '../core/workflow/engine/phase1-empty-recovery.js';
+import { SessionDiscardedBeforeDispatch } from '../shared/types/session-dispatch.js';
 
 afterEach(() => {
   vi.clearAllTimers();
   vi.useRealTimers();
+});
+
+it.each([
+  { provider: 'claude-sdk' as const, candidate: 'old', discard: true, expected: undefined },
+  { provider: 'claude' as const, candidate: 'old', discard: false, expected: 'old' },
+  { provider: 'claude-sdk' as const, candidate: 'valid', discard: true, expected: 'valid' },
+])('checks the Phase 1 candidate after loading $provider ($candidate, discard: $discard)', async ({ provider, candidate, discard, expected }) => {
+  queryMock.mockReset().mockImplementation(() => createMockQuery([createResultMessage({ result: 'Repair complete.', session_id: 'result-session' })]));
+  let discarded: string | undefined;
+  const loaded = await managedLoader.loadManagedSdk('claude-sdk');
+  const load = vi.spyOn(managedLoader, 'loadManagedSdk').mockImplementationOnce(async () => {
+    await Promise.resolve();
+    if (discard) discarded = 'old';
+    return loaded;
+  });
+  const onDispatch = vi.fn();
+  try {
+    const result = await runPhase1WithEmptyRecovery({
+      instruction: 'Repair the existing change.',
+      initialSessionId: candidate,
+      resolveSessionId: (id) => id === discarded ? undefined : id,
+      discardSession: (id) => { discarded = id; },
+      execute: (attempt, onStream) => runAgent(undefined, attempt.instruction, {
+        cwd: '/tmp/project', resolvedProvider: provider, executionPhase: 1, sessionId: attempt.sessionId,
+        validateSessionForDispatch: attempt.validateSessionForDispatch, onStream, onDispatch,
+      }, attempt.recoveryContext),
+    });
+    expect(queryMock).toHaveBeenCalledOnce();
+    const [{ options, prompt }] = queryMock.mock.calls[0]!;
+    expect(options.resume).toBe(expected);
+    expect(prompt).toContain('Repair the existing change.');
+    if (expected === undefined) expect(prompt).toContain('The previous session was discarded.');
+    expect(onDispatch).toHaveBeenCalledOnce();
+    expect(result.finalAttempt.sequence).toBe(expected === undefined ? 2 : 1);
+    expect(result.response).toMatchObject({ status: 'done', sessionId: 'result-session' });
+  } finally {
+    load.mockRestore();
+  }
 });
 
 describe('SDK permission mode negotiation', () => {
@@ -1262,6 +1303,39 @@ describe('QueryExecutor transient throttling', () => {
   beforeEach(() => {
     queryMock.mockReset();
     vi.useFakeTimers();
+  });
+
+  it.each([true, false])('keeps the sent query result if the next resume is discarded (%s)', async (discard) => {
+    const sentFailure = createResultMessage({
+      subtype: 'error_during_execution', is_error: true, errors: ['HTTP 429: Too Many Requests'],
+    });
+    queryMock.mockReturnValueOnce(createMockQuery([sentFailure]))
+      .mockReturnValueOnce(createMockQuery([createResultMessage({ result: 'Retry worked' })]));
+    let discarded = false;
+    const onDispatch = vi.fn();
+    const onStream = vi.fn();
+    const pending = runAgent(undefined, 'Review this change.', {
+      cwd: '/tmp/project', resolvedProvider: 'claude-sdk', executionPhase: 1, sessionId: 'old',
+      validateSessionForDispatch: (id) => {
+        if (discarded && id === 'old') throw new SessionDiscardedBeforeDispatch(id);
+      },
+      onDispatch, onStream,
+    });
+    await vi.advanceTimersByTimeAsync(999);
+    expect(queryMock).toHaveBeenCalledOnce();
+    expect(queryMock.mock.calls[0]?.[0].options.resume).toBe('old');
+    discarded = discard;
+    await vi.advanceTimersByTimeAsync(1);
+    const result = await pending;
+    expect(queryMock).toHaveBeenCalledTimes(discard ? 1 : 2);
+    expect(onDispatch).toHaveBeenCalledOnce();
+    expect(onStream.mock.calls.filter(([event]) => event.type === 'result')).toHaveLength(1);
+    if (discard) {
+      expect(result).toMatchObject({ status: 'rate_limited', errorKind: 'rate_limit', error: expect.stringContaining('429') });
+    } else {
+      expect(queryMock.mock.calls[1]?.[0].options.resume).toBe('old');
+      expect(result).toMatchObject({ status: 'done', content: 'Retry worked' });
+    }
   });
 
   it.each(['result', 'exception', 'assistant'] as const)(

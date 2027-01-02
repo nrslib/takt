@@ -46,7 +46,7 @@ const SENSITIVE_HEADER_ASSIGNMENT_BARE_VALUE_REGEX = new RegExp(
   'gi',
 );
 const SENSITIVE_HEADER_ASSIGNMENT_COLON_VALUE_REGEX = new RegExp(
-  String.raw`((?:session[_-]?id)\s*:\s*["']?)([^"';,\s}\]]+)(["']?)`,
+  String.raw`((?:session[ _-]?id)\s*:\s*["']?)(?!\[REDACTED\])([^"';,\s}\]]+)(["']?)`,
   'gi',
 );
 // `(?<!-)` skips `--` start positions preceded by another `-`: such a match
@@ -297,6 +297,8 @@ function addCookieValues(values: Set<string>, value: string): void {
     const cookieValue = separator >= 0 ? cookie.slice(separator + 1).trim() : '';
     if (cookieValue.length > 0) {
       values.add(cookieValue);
+      const unquoted = stripMatchingQuotes(cookieValue);
+      if (unquoted !== cookieValue && unquoted.trim().length > 0) values.add(unquoted);
     }
   }
 }

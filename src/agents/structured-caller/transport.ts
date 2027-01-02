@@ -1,4 +1,5 @@
 import type { AgentResponse, Language, PermissionMode } from '../../core/models/types.js';
+import { isRecoverableSessionResumeFailure } from '../../core/models/response.js';
 import type { StepProviderOptions } from '../../core/models/workflow-types.js';
 import { validateStructuredOutputAgainstSchema } from '../../core/workflow/engine/structured-output-schema-validator.js';
 import { resolveAllowedToolsForProvider } from '../../core/workflow/engine/engine-provider-options.js';
@@ -44,6 +45,7 @@ export interface StructuredAgentCallOptions {
   readonly language?: Language;
   readonly abortSignal?: AbortSignal;
   readonly sessionId?: string;
+  readonly sessionRetryPolicy?: RunAgentOptions['sessionRetryPolicy'];
   readonly executionPhase?: RunAgentOptions['executionPhase'];
   readonly edit?: RunAgentOptions['edit'];
   readonly childProcessEnv?: Readonly<Record<string, string>>;
@@ -181,6 +183,7 @@ async function executeFreshAgent(
     ...(options.workflowMeta === undefined ? {} : { workflowMeta: options.workflowMeta }),
     ...(options.outputSchema === undefined ? {} : { outputSchema: options.outputSchema }),
     sessionId: options.sessionId,
+    ...(options.sessionRetryPolicy === undefined ? {} : { sessionRetryPolicy: options.sessionRetryPolicy }),
     edit: options.edit,
     ...(options.executionPhase === undefined ? {} : { executionPhase: options.executionPhase }),
   });
@@ -235,7 +238,11 @@ export async function executeStructuredAgent<T extends Record<string, unknown>>(
     if (isRejectedProviderError(response)) {
       throw new StructuredOutputRejectedError(response, response.rejectedStructuredOutput);
     }
-    if (response.failureCategory !== undefined) {
+    const returnResponse = options.sessionRetryPolicy === 'single_attempt' || (
+      options.sessionRetryPolicy === 'return_resume_refusal'
+      && isRecoverableSessionResumeFailure(response)
+    );
+    if (response.failureCategory !== undefined && !returnResponse) {
       throw createAgentResponseFailureError(response, `Structured agent "${options.name}" did not complete`);
     }
     throw new StructuredAgentResponseError(

@@ -162,22 +162,34 @@ function hasUnresolvedMergeSource(doc: SettingsDocument, mergeEnabled: boolean):
   return unresolved;
 }
 
-function readSettingsValue(doc: SettingsDocument, mergeEnabled: boolean): unknown {
+export function isUnresolvedSettingsAlias(doc: SettingsDocument, error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  // YAML uses ReferenceError for expansion limits and the same merge message for invalid source types.
+  const unresolvedAliasPrefix = 'Unresolved alias (the anchor must be set before the alias): ';
+  return error instanceof ReferenceError && error.message.startsWith(unresolvedAliasPrefix)
+    ? hasUnresolvedAlias(doc, error.message.slice(unresolvedAliasPrefix.length))
+    : error.message === 'Merge sources must be maps or map aliases' && hasUnresolvedMergeSource(doc, hasMergeKeys(doc));
+}
+
+function readSettingsValue(doc: SettingsDocument): unknown {
   try {
     return doc.toJS();
   } catch (error) {
-    if (!(error instanceof Error)) throw error;
-    // YAML uses ReferenceError for expansion limits and the same merge message for invalid source types.
-    const unresolvedAliasPrefix = 'Unresolved alias (the anchor must be set before the alias): ';
-    const unresolved = error instanceof ReferenceError && error.message.startsWith(unresolvedAliasPrefix)
-      ? hasUnresolvedAlias(doc, error.message.slice(unresolvedAliasPrefix.length))
-      : error.message === 'Merge sources must be maps or map aliases' && hasUnresolvedMergeSource(doc, mergeEnabled);
-    if (!unresolved) throw error;
+    if (!isUnresolvedSettingsAlias(doc, error)) throw error;
     throw new SettingsYamlInputError('YAML のエイリアスが参照するアンカーを確認してください。', { cause: error });
   }
 }
 
 type SettingsDocument = Document.Parsed;
+
+function readCredentialNode(doc: SettingsDocument, node: Node): { value: unknown } | undefined {
+  try {
+    return { value: node.toJS(doc) };
+  } catch (error) {
+    if (!isUnresolvedSettingsAlias(doc, error)) throw error;
+    return undefined;
+  }
+}
 
 function settingsNodeResolver(doc: SettingsDocument) {
   const anchors = new Map<string, Node>();
@@ -267,7 +279,7 @@ function findCredentialNodes(doc: SettingsDocument, file: SettingsYamlFile, reso
     }
     if (isConfigCredential(file, path)
       || file === 'config.yaml' && matchesPath(path, remoteCredentialPath)
-        && !RemoteCredentialsConfigSchema.safeParse(resolved.toJS(doc)).success
+        && !RemoteCredentialsConfigSchema.safeParse(readCredentialNode(doc, resolved)?.value).success
       || typeof field === 'string' && (header || container.at(-1) === 'env') && isMcpField(file, container)
         && isMcpCredentialKey(field) && (string === undefined || hasMcpCredentialLiteral(string, header ? field : undefined))) {
       if (string !== undefined && typeof field === 'string') registerCredentialLiteral({ value: string, key: field });
@@ -304,7 +316,7 @@ function findCredentialNodes(doc: SettingsDocument, file: SettingsYamlFile, reso
           if (literal === undefined || item === undefined) continue;
           mark(item, [...path, index]);
           argumentsByNode.set(item, args[index]!);
-          registerCredentialLiteral({ value: literal });
+          registerCredentialLiteral(literal);
         }
       }
       resolved.items.forEach((item, index) => {
@@ -323,13 +335,15 @@ function collectSettingsCredentialNodes(doc: SettingsDocument, nodes: ReturnType
   const scannedPlugin = new Set<Node>();
   for (const node of nodes.sensitive.keys()) {
     const plugin = nodes.pluginConfigs.has(node);
-    if (doc.errors.length === 0) {
-      collectCredentialValue(node.toJS(doc), credentials, new WeakSet<object>(), plugin);
+    const parsed = doc.errors.length === 0 ? readCredentialNode(doc, node) : undefined;
+    if (parsed !== undefined) {
+      collectCredentialValue(parsed.value, credentials, new WeakSet<object>(), plugin);
     } else {
       // A partial document can retain useful scalars even when an alias cannot be resolved.
       const seen = plugin ? scannedPlugin : scanned;
       const collect = (position: unknown, child: unknown) => {
         if (!isNode(child)) return;
+        if (!plugin && position === 'key') return visit.SKIP;
         if (seen.has(child)) return visit.SKIP;
         seen.add(child);
         nodes.countVisit(child);
@@ -357,7 +371,7 @@ function inspectSettings(source: string, file: SettingsYamlFile, doc: SettingsDo
     });
   }
   const mergeEnabled = hasMergeKeys(doc);
-  readSettingsValue(doc, mergeEnabled);
+  readSettingsValue(doc);
   const resolve = settingsNodeResolver(doc);
   const physical = new Map<Node, string>();
   const sequenceByNode = new Map<Node, string>();

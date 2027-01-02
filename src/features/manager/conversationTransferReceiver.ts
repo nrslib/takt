@@ -5,8 +5,9 @@ import { createHash } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { parseGitHubPullRequestTarget } from '../../infra/github/pull-request-target.js';
 import { conversationId } from '../../infra/conversations/identity.js';
-import { ApprovalSchema, ConversationAgentOverridesSchema, ConversationAssignmentSchema, ManagerConversationAssignmentSchema, ConversationIdSchema, PendingSummarySchema,
-  RunningOperationSchema } from '../../infra/conversations/schema.js';
+import { ApprovalSchema, ConversationAgentOverridesSchema, ConversationAssignmentSchema, ManagerConversationAssignmentSchema,
+  ConversationIdSchema, PendingSummarySchema, ProposalReferenceSchema, RunningOperationSchema, hasCurrentManagerProposalRevisions }
+  from '../../infra/conversations/schema.js';
 import { GoalQuestionSchema, GoalRecordObjectSchema, GoalSchema } from '../../infra/goals/schema.js';
 import { TrackingIssueAttemptSchema } from '../../infra/goals/registration-issue-schema.js';
 import type { ConversationState, OutputVersion, PortOutput, SnapshotValue, SnapshotMode } from './conversationPort.js';
@@ -15,6 +16,8 @@ import { MAX_RESPONSE_TOOL_PREVIEWS, ResponseToolPreviewSchema } from '../../sha
 import { ToolActivityTurnStateSchema, ManagerToolActivityEntrySchema } from '../../shared/tool-activity/schema.js';
 import type { ConversationDisplayAssignment } from './conversationPort.js';
 import { DirectorNoticeAttributionSchema } from '../director/notificationDisplay.js';
+import { GoalProposalRequestSchema } from '../../shared/types/goal-proposal-request.js';
+import { ProposalImagesSchema } from '../../shared/types/image-attachments.js';
 
 const sequence = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const repository = z.string().refine(isAbsolute);
@@ -33,7 +36,7 @@ const stateSchema = stateFields.superRefine((state, ctx) => {
     if (state.assignment.kind === 'daemon' && [...state.proposals, ...state.approvals].some((value) => value.managerId === undefined)) {
       ctx.addIssue({ code: 'custom', message: 'Director proposal requires its manager' });
     }
-    if (conversationId(state.assignment) !== state.conversationId || state.assignment.kind !== 'daemon' && (state.proposals.length > 1 || state.proposals.some((value) => value.revision !== state.revision))) {
+    if (conversationId(state.assignment) !== state.conversationId || state.assignment.kind !== 'daemon' && !hasCurrentManagerProposalRevisions(state.proposals, state.revision)) {
       ctx.addIssue({ code: 'custom', message: 'Inconsistent conversation state' });
     }
     const assignment = state.assignment;
@@ -96,7 +99,8 @@ const savedOperationId = z.string().min(1).max(128);
 const snapshotItemFor = (state: z.ZodType<ConversationState>) => z.discriminatedUnion('kind', [
   EpicSnapshotSchema,
   z.object({ kind: z.literal('tool_history'), history: ToolActivityTurnStateSchema, acceptedSequence: sequence.optional() }).strict(),
-  z.object({ kind: z.literal('user_message'), operationId: savedOperationId, message: z.string(), acceptedSequence: sequence, pending: z.boolean() }).strict(),
+  z.object({ kind: z.literal('user_message'), operationId: savedOperationId, message: z.string(), acceptedSequence: sequence, pending: z.boolean(),
+    goalProposalRequest: GoalProposalRequestSchema.optional(), proposalImages: ProposalImagesSchema.optional() }).strict(),
   z.object({ kind: z.literal('turn_result'), operationId: savedOperationId, acceptedSequence: sequence, result: operationResultSchema,
     directorReport: z.object({ body: z.string(), context: z.string() }).strict().optional() }).strict(),
   z.object({ kind: z.literal('web_history'), interruptibleOperationId: savedOperationId.optional(),
@@ -125,13 +129,13 @@ const outputItemFor = (state: z.ZodType<ConversationState>) => z.discriminatedUn
   ConversationTextSchema.extend({ operationId: z.uuid(), generation: sequence }).strict(),
   z.object({ kind: z.literal('activity'), operationId: z.uuid(), generation: sequence,
     activity: ConversationActivitySchema }).strict(),
-  z.object({ kind: z.literal('user_message'), operationId: z.uuid(), message: z.string() }).strict(),
+  z.object({ kind: z.literal('user_message'), operationId: z.uuid(), message: z.string(), goalProposalRequest: GoalProposalRequestSchema.optional(), proposalImages: ProposalImagesSchema.optional() }).strict(),
   z.object({ kind: z.literal('notice'), ...noticeSchema.shape }).strict(),
   ...(['reply', 'progress'] as const).map((kind) => z.object({ kind: z.literal(kind), operationId: z.uuid(), message: z.string() }).strict()),
   ...(['pending', 'running'] as const).map((kind) => z.object({ kind: z.literal(kind), state }).strict()),
   z.object({ kind: z.literal('inquiry'), target: targetSchema, question: inquirySchema.shape.question }).strict(),
   z.object({ kind: z.literal('result'), operationId: z.uuid(), result: operationResultSchema,
-    reopenProposal: PendingSummarySchema.pick({ proposalId: true, revision: true }).optional() }).strict(),
+    reopenProposal: ProposalReferenceSchema.optional() }).strict(),
 ]);
 const snapshotItemSchema = snapshotItemFor(stateSchema);
 const dashboardSnapshotItemSchema = snapshotItemFor(dashboardStateSchema);

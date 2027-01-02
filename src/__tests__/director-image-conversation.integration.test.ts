@@ -118,6 +118,38 @@ it('accepts director image bytes through preparation and submission and delivers
   f.temporary.cleanup();
 });
 
+it.each(['single', 'batch'] as const)('delivers the image and $mode proposal metadata in the same Director turn', async (mode) => {
+  const f = await fixture();
+  const opened = await f.open();
+  const image = await f.daemon.input.prepareImage({ attachmentId: opened.attachmentId, sourcePath: f.source.tempPath });
+  const goalProposalRequest = mode === 'single' ? { mode } : { mode, comment: 'One proposal per Issue' };
+  try {
+    expect(await f.submit(opened.attachmentId, {
+      kind: 'message', text: `Prepare the requested proposal.\n\n${image.placeholder}`, goalProposalRequest, requestProposal: true,
+      ...(mode === 'batch' ? { requestProposalBatch: true } : { display: false }), imageAttachmentIds: [image.id],
+    })).toMatchObject({ kind: 'accepted' });
+    await f.daemon.settled();
+    expect(f.call).toHaveBeenCalledOnce();
+    const [prompt, options] = f.call.mock.calls[0]!;
+    const humanBody = prompt.split('\n\nImage attachments: ')[0]!.split('\n\n').at(-1)!;
+    expect(JSON.parse(humanBody)).toMatchObject({ goalProposalRequest, requestProposal: true });
+    expect(options.imageAttachments).toEqual([image]);
+    expect(await readFile(image.path)).toEqual(png);
+    // The Web first page reads saved events instead of the full TUI history.
+    await vi.waitFor(async () => {
+      const page = await f.daemon.conversations.snapshot(id, { toolHistory: false, webHistory: { kind: 'page' } });
+      const entries = [];
+      for await (const entry of page.items) entries.push(entry);
+      page.complete();
+      expect(entries.find((entry) => entry.kind === 'user_message')).toMatchObject({
+        goalProposalRequest, proposalImages: [image.placeholder], ...(mode === 'single' ? { message: '' } : {}),
+      });
+    });
+  } finally {
+    f.temporary.cleanup();
+  }
+});
+
 it.each(['metadata', 'body', 'wait', 'retry'] as const)('records the time spent on image preparation at the %s boundary', async (boundary) => {
   const f = await fixture();
   const opened = await f.open();

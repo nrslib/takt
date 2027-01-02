@@ -5,7 +5,8 @@
  */
 
 import { withProviderCredentialRedaction } from '../provider-credential-redaction.js';
-import { captureCodexSdkExec } from './codex-spawn-guard.js';
+import { captureCodexSdkExec, guardCodexSdkExec } from './codex-spawn-guard.js';
+import { SessionDiscardedBeforeDispatch } from '../../shared/types/session-dispatch.js';
 import type {
   CodexOptions,
   Input,
@@ -374,6 +375,21 @@ export class CodexClient {
     let timeoutRetryCount = 0;
     let refusalRetryCount = 0;
     const totalRetryCount = (): number => standardRetryCount + timeoutRetryCount + refusalRetryCount;
+    const dispatchGuard = options.sessionDispatchGuard;
+    let lastSentFailure: (() => AgentResponse) | undefined;
+    const rememberRetryFailure = (
+      failure: AgentFailureDetail,
+      sessionId: string | undefined,
+      activeTool: StreamToolUseEventData | undefined,
+      rateLimitMessage?: string,
+    ): void => {
+      if (dispatchGuard === undefined) return;
+      const retriesSent = totalRetryCount();
+      lastSentFailure = rateLimitMessage === undefined
+        ? () => this.buildErrorResponse(agentType, sessionId,
+          this.withReconnectFailureDiagnostics(failure, activeTool), options, retriesSent)
+        : () => this.buildRateLimitedResponse(agentType, sessionId, rateLimitMessage, options, retriesSent);
+    };
     let sessionConfig: ReturnType<typeof buildCodexSessionConfig>;
     try {
       sessionConfig = buildCodexSessionConfig(options);
@@ -476,6 +492,16 @@ export class CodexClient {
         : createCodexCompactionInterrupt(attemptRolloutObservation, streamAbortController.signal);
       if (compactionInterrupt !== undefined) {
         captureCodexSdkExec(streamAbortController.signal, compactionInterrupt.capture);
+      }
+      if (dispatchGuard !== undefined) {
+        const requestSessionId = threadId;
+        guardCodexSdkExec(streamAbortController.signal, {
+          validate: () => {
+            streamAbortController.signal.throwIfAborted();
+            dispatchGuard.validate(requestSessionId);
+          },
+          markDispatched: () => dispatchGuard.markDispatched(),
+        });
       }
       const timeoutMessage = `Codex stream timed out after ${Math.floor(CODEX_STREAM_IDLE_TIMEOUT_MS / 60000)} minutes of inactivity`;
       let abortCause: 'timeout' | 'external' | undefined;
@@ -665,6 +691,9 @@ export class CodexClient {
           if (!options.callerManagedSession && !compactionInterrupt?.wasRequested()
             && (!failedAfterStreamError || rateLimitClass === 'Transient')
             && this.shouldRetry(failure, standardRetryCount, timeoutRetryCount)) {
+            rememberRetryFailure(failure, currentThreadId, state.activeTool,
+              failure.category === AGENT_FAILURE_CATEGORIES.PROVIDER_ERROR && rateLimitClass === 'Transient'
+                ? failureMessage : undefined);
             const boundedFailureMessage = boundCodexFailureMessage(failure.reason, options, true);
             log.info('Retrying Codex call after transient failure', {
               agentType,
@@ -727,6 +756,9 @@ export class CodexClient {
         const refusalDetected = !looksLikePureStructuredOutput && isCodexSafetyRefusal(finalAnswer);
         if (refusalDetected) {
           if (!options.callerManagedSession && !stoppedForCompaction && refusalRetryCount < CODEX_REFUSAL_MAX_RETRIES) {
+            rememberRetryFailure(createProviderErrorFailure(
+              `Codex safety filter refused the request after ${attempt} attempts: ${finalAnswer.slice(0, 200)}`,
+            ), currentThreadId, undefined);
             refusalRetryCount += 1;
             log.info('Retrying Codex call after safety-filter refusal', { agentType, attempt, refusalRetryCount });
             // 拒否文脈を持ち越さないため、この call がセッションを開始した場合は
@@ -737,7 +769,7 @@ export class CodexClient {
             continue;
           }
           const failure = createProviderErrorFailure(
-            `Codex safety filter refused the request after ${CODEX_REFUSAL_MAX_RETRIES + 1} attempts: ${finalAnswer.slice(0, 200)}`,
+            `Codex safety filter refused the request after ${attempt} attempt${attempt === 1 ? '' : 's'}: ${finalAnswer.slice(0, 200)}`,
           );
           const errorResponse = this.buildErrorResponse(
             agentType,
@@ -779,6 +811,12 @@ export class CodexClient {
         };
         return response;
       } catch (error) {
+        if (error instanceof SessionDiscardedBeforeDispatch) {
+          if (lastSentFailure === undefined) throw error;
+          const response = lastSentFailure();
+          emitResult(onStream, false, response.error ?? response.content, response.sessionId, response.failureCategory);
+          return response;
+        }
         const rawErrorMessage = error instanceof Error ? error.message : String(error);
         let failure = this.resolveFailureDetail(
           redactExecutionSecrets(rawErrorMessage),
@@ -821,6 +859,9 @@ export class CodexClient {
 
         if (!options.callerManagedSession && !compactionInterrupt?.wasRequested()
           && this.shouldRetry(failure, standardRetryCount, timeoutRetryCount)) {
+          rememberRetryFailure(failure, currentThreadId, state.activeTool,
+            failure.category === AGENT_FAILURE_CATEGORIES.PROVIDER_ERROR && rateLimitClass === 'Transient'
+              ? rawErrorMessage : undefined);
           const retryErrorMessage = boundCodexFailureMessage(errorMessage, options, true);
           log.info('Retrying Codex call after transient exception', {
             agentType,

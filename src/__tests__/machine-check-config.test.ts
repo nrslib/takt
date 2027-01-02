@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import type { MachineCheckReference } from '../core/models/machine-check-types.js';
-import type { MachineCheckRegistry } from '../infra/config/loaders/machineCheckDefinitionLoader.js';
 import { applyMachineCheckOverrides } from '../infra/config/loaders/machineCheckOverrides.js';
 import {
   denormalizeWorkflowOverrides,
@@ -9,7 +8,7 @@ import {
 import { WorkflowOverridesSchema } from '../core/models/config-schemas.js';
 import { MachineCheckDefinitionSchema } from '../core/workflow/machine-checks/definition-schema.js';
 
-function registry(): MachineCheckRegistry {
+function registry(): NonNullable<Parameters<typeof applyMachineCheckOverrides>[0]['registry']> {
   return {
     resolve: (reference: MachineCheckReference) => ({
       ...reference,
@@ -25,7 +24,8 @@ function registry(): MachineCheckRegistry {
         defaults: { scope: 'task_diff', enforcement: 'required', maxAttempts: 3, onExhausted: 'abort' },
       },
     }),
-  } as MachineCheckRegistry;
+    resolveDefaultEditCheck: () => undefined,
+  };
 }
 
 describe('machine check configuration', () => {
@@ -63,6 +63,7 @@ describe('machine check configuration', () => {
       workflowChecks: [{ uses: 'custom/workflow' }],
       workflowChecksPath: ['steps', 0, 'machine_checks'],
       edit: true,
+      includeDefaultEditCheck: true,
       inheritCommonChecks,
       globalOverrides: {
         machineChecks: [{ uses: 'custom/global' }],
@@ -85,6 +86,7 @@ describe('machine check configuration', () => {
       workflowChecks: undefined,
       workflowChecksPath: ['steps', 0, 'machine_checks'],
       edit: false,
+      includeDefaultEditCheck: false,
       inheritCommonChecks: true,
       globalOverrides: {
         machineChecks: [{ uses: 'custom/global' }],
@@ -116,9 +118,9 @@ describe('machine check configuration', () => {
       registry: registry(),
     };
 
-    expect(applyMachineCheckOverrides({ ...options, edit: false })?.map((check) => check.uses))
+    expect(applyMachineCheckOverrides({ ...options, edit: false, includeDefaultEditCheck: false })?.map((check) => check.uses))
       .toEqual(['custom/review']);
-    expect(() => applyMachineCheckOverrides({ ...options, edit: true }))
+    expect(() => applyMachineCheckOverrides({ ...options, edit: true, includeDefaultEditCheck: true }))
       .toThrow(/duplicate machine check "custom\/review"/i);
   });
 

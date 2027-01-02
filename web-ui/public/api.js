@@ -19,6 +19,7 @@ function responseError(response, body) {
   error.status = response.status;
   if (typeof body?.detail?.key === 'string' || body?.detail?.reason === 'protectedSettingsDraft'
     || body?.detail?.reprotectHistory === true) error.detail = body.detail;
+  if (typeof body?.code === 'string') error.code = body.code;
   return error;
 }
 

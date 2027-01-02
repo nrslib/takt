@@ -1267,6 +1267,7 @@ steps:
         for (const view of [work, report]) {
           expect(view.current_results).toEqual([
             expect.objectContaining({ check_id: checkId, status: 'NOT_RUN', attempts: [] }),
+            expect.objectContaining({ check_id: 'ai-antipattern/empty-catch', status: 'NOT_RUN', attempts: [] }),
           ]);
           if (context === initialContext) {
             expect(view.upstream_results).toBeUndefined();

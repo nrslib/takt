@@ -38,10 +38,12 @@ export class ClaudeClient {
     return {
       cwd: options.cwd,
       callerManagedSession: options.callerManagedSession,
+      ...(options.returnResumeRefusal ? { returnResumeRefusal: true } : {}),
       strictToolAllowlist: options.strictToolAllowlist,
       mcpOnlySideEffects: options.mcpOnlySideEffects,
       abortSignal: options.abortSignal,
       sessionId: options.sessionId,
+      sessionDispatchGuard: options.sessionDispatchGuard,
       internalAgentIsolation: options.internalAgentIsolation,
       ...(options.allowReadonlyFileRead ? { allowReadonlyFileRead: true } : {}),
       ...(options.readonlyFileReadPaths === undefined
@@ -97,6 +99,7 @@ export class ClaudeClient {
       error: result.error,
       errorKind: result.errorKind,
       failureCategory: result.failureCategory,
+      ...(result.sessionFailureReason === undefined ? {} : { sessionFailureReason: result.sessionFailureReason }),
       rateLimitInfo: result.rateLimitInfo,
       structuredOutput: result.structuredOutput,
       providerUsage: result.providerUsage,
@@ -130,6 +133,7 @@ export class ClaudeClient {
       error: result.error,
       errorKind: result.errorKind,
       failureCategory: result.failureCategory,
+      ...(result.sessionFailureReason === undefined ? {} : { sessionFailureReason: result.sessionFailureReason }),
       rateLimitInfo: result.rateLimitInfo,
       structuredOutput: result.structuredOutput,
       providerUsage: result.providerUsage,

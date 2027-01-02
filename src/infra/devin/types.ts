@@ -2,10 +2,13 @@ import type { PermissionMode } from '../../core/models/index.js';
 import type { ProviderActivityCallback, StreamCallback } from '../../shared/types/provider.js';
 import type { InternalAgentIsolation } from '../../shared/types/provider.js';
 
+import type { SessionDispatchGuard } from '../../shared/types/session-dispatch.js';
+
 export interface DevinCallOptions {
   cwd: string;
   abortSignal?: AbortSignal;
   sessionId?: string;
+  sessionDispatchGuard?: SessionDispatchGuard;
   model?: string;
   systemPrompt?: string;
   permissionMode?: PermissionMode;

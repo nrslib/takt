@@ -1,5 +1,6 @@
 import { withProviderCredentialRedaction } from '../provider-credential-redaction.js';
 import { randomUUID } from 'node:crypto';
+import { SessionDiscardedBeforeDispatch } from '../../shared/types/session-dispatch.js';
 import type { AgentResponse, PermissionMode } from '../../core/models/index.js';
 import { createLogger, getErrorMessage } from '../../shared/utils/index.js';
 import { prepareClaudeMcpConfig } from '../claude/mcp-config.js';
@@ -265,7 +266,7 @@ async function runClaudeHeadless(
   let cleanup: (() => Promise<void>) | undefined = options.preparedMcp === undefined || options.callerManagedMcp
     ? undefined
     : () => options.preparedMcp!.dispose();
-  let response: AgentResponse;
+  let response: AgentResponse | undefined;
   let terminalContent = '';
 
   try {
@@ -295,6 +296,10 @@ async function runClaudeHeadless(
         });
         terminalContent = response.status === 'rate_limited' ? '' : parsed.content;
       } catch (raw) {
+        if (raw instanceof SessionDiscardedBeforeDispatch) {
+          if (response !== undefined) break;
+          throw raw;
+        }
         terminalContent = '';
         const error = raw as ExecError;
         toolExecutionObserved ||= hasToolExecutionEvent(error.stdout);
@@ -305,18 +310,15 @@ async function runClaudeHeadless(
       await waitForRateLimitRetry(++retries, options.abortSignal);
     }
   } catch (raw) {
+    if (raw instanceof SessionDiscardedBeforeDispatch) throw raw;
     terminalContent = '';
     response = buildHeadlessErrorResponse(agentName, raw as ExecError, options);
-  }
-
-  try {
-    await cleanup?.();
-  } catch (raw) {
-    const cleanupError = raw as Error;
-    log.error('Failed to clean up Claude MCP config', {
-      agentName,
-      error: getErrorMessage(cleanupError),
-    });
+  } finally {
+    try {
+      await cleanup?.();
+    } catch (raw) {
+      log.error('Failed to clean up Claude MCP config', { agentName, error: getErrorMessage(raw) });
+    }
   }
 
   options.onStream?.({ type: 'result', data: {
