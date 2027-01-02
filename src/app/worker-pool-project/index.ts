@@ -3,8 +3,12 @@ import { BuiltinProjectRuntime } from '../../features/workerPool/builtinProjectR
 import { ProjectRequestSchema, type ProjectReply } from '../../core/worker-pool/projectProtocol.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
 import { getErrorMessage } from '../../shared/utils/error.js';
+import { openDaemonStorageDiagnostics } from '../../infra/daemon/diagnostics.js';
 
 if (process.send === undefined) throw new Error('Builtin worker requires Node IPC');
+const configDirectory = process.env.TAKT_CONFIG_DIR;
+if (!configDirectory) throw new Error('Builtin worker requires TAKT_CONFIG_DIR');
+const closeDiagnostics = openDaemonStorageDiagnostics(configDirectory);
 const send = (reply: ProjectReply): void => {
   if (process.connected) process.send!(reply, (error: Error | null) => { if (error !== null) void stop(); });
 };
@@ -14,7 +18,10 @@ let closing: Promise<void> | undefined;
 const stop = (): Promise<void> => closing ??= runtime.close().catch((error: unknown) => {
   process.stderr.write(`${sanitizeSensitiveText(getErrorMessage(error))}\n`);
   process.exitCode = 1;
-}).finally(() => { if (process.connected) process.disconnect(); });
+}).finally(async () => {
+  await closeDiagnostics();
+  if (process.connected) process.disconnect();
+});
 process.on('message', (value: unknown) => {
   void (async () => {
     const request = ProjectRequestSchema.parse(value);

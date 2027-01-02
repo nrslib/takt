@@ -6,15 +6,14 @@ import { z } from 'zod/v4';
 import { GoalAnswerSchema, GoalExecutionOriginSchema, GoalIdSchema, StandaloneInquirySchema, GoalSchema, GoalTaskResultSchema, type Goal, type GoalQuestion } from '../goals/schema.js';
 import { projectIdForCanonicalDirectory } from '../config/global/projectRegistry.js';
 import type { ConversationAssignment } from '../conversations/schema.js';
-import type { IoOptions } from '../../core/daemon/io.js';
 import type { Language } from '../../core/models/types.js';
 import { managerTurnFailureNotification } from '../goals/notifications.js';
-import { FileAsyncLock } from './lock.js';
+import { FileAsyncLock, type MeasureSaveWrite } from './lock.js';
+import { reportDaemonError } from './diagnostics.js';
 import { hasCode, readPrivateFile, readEntirePrivateFile, writePrivateFile } from './privateFile.js';
 import { readInboxJson } from './inboxFiles.js';
 import { reviseGoalDefinition, type GoalRevisionInput } from '../goals/revision.js';
-import { withGoalAgreementLock } from '../goals/agreement-lock.js';
-import { assertGoalFilePath } from '../goals/goal-paths.js';
+import { assertGoalAgreementLockPath, assertGoalFilePath } from '../goals/goal-paths.js';
 
 const MAX_PROJECTION_BYTES = 256 * 1024;
 // 業務 schema の値 import は run の同期読取まで到達するため、ここでは保存形式だけを検証する。
@@ -81,17 +80,19 @@ export class DaemonPersistedFiles {
     return goal;
   }
 
-  async reviseGoal(repositoryDirectory: string, input: GoalRevisionInput, signal: AbortSignal): Promise<Goal> {
-    return withGoalAgreementLock(repositoryDirectory, input.goalRevision.goalId, signal, () =>
-      this.updateGoal(repositoryDirectory, input.goalRevision.goalId,
-        (goal) => reviseGoalDefinition(goal, input), { signal, timeoutMs: 5000 }));
+  async reviseGoal(repositoryDirectory: string, input: GoalRevisionInput, signal: AbortSignal,
+    measureAssignmentWrite: MeasureSaveWrite = (write) => write()): Promise<Goal> {
+    const agreementLock = await assertGoalAgreementLockPath(repositoryDirectory, input.goalRevision.goalId);
+    return new FileAsyncLock().save([agreementLock], { signal, operation: 'goal-agreement', acquisitionOnly: true }, ({ measureWrite }) =>
+      this.updateGoal(repositoryDirectory, input.goalRevision.goalId, (goal) => reviseGoalDefinition(goal, input), signal,
+        (write) => measureAssignmentWrite(() => measureWrite(write))));
   }
 
   async markGoalRevisionPublished(repositoryDirectory: string, goalId: string, version: number): Promise<Goal> {
     return this.updateGoal(repositoryDirectory, goalId, (goal) => ({ ...goal,
       definitionHistory: goal.definitionHistory?.map((entry) => entry.version === version
         ? { ...entry, notificationPending: undefined } : entry),
-    }), { signal: new AbortController().signal, timeoutMs: 5000 });
+    }), new AbortController().signal);
   }
 
   async saveTurnFailure(repositoryDirectory: string, goalId: string, operationId: string, message: string, language: Language): Promise<void> {
@@ -99,22 +100,24 @@ export class DaemonPersistedFiles {
       if (goal.notifications?.some((notice) => notice.id === operationId)) return goal;
       const notification = { ...managerTurnFailureNotification(goalId, message, language), id: operationId, recordedAt: new Date().toISOString() };
       return { ...goal, notifications: [...(goal.notifications ?? []), notification] };
-    }, { signal: new AbortController().signal, timeoutMs: 5000 });
+    }, new AbortController().signal);
   }
 
   // GoalStore.update と同じ 2 つのロックファイル（goal.json.lock と goal-execution.lock）を同じ順で取る。
-  private async updateGoal(repositoryDirectory: string, goalId: string, transform: (goal: Goal) => Goal, options: IoOptions): Promise<Goal> {
+  private async updateGoal(repositoryDirectory: string, goalId: string, transform: (goal: Goal) => Goal,
+    signal: AbortSignal, measureWrite: MeasureSaveWrite = (write) => write()): Promise<Goal> {
     const path = await assertGoalFilePath(repositoryDirectory, goalId);
-    const lock = new FileAsyncLock();
-    return lock.exclusive(`${path}.lock`, () => lock.exclusive(join(repositoryDirectory, '.takt', 'goal-execution.lock'), async () => {
+    const paths = [`${path}.lock`, join(repositoryDirectory, '.takt', 'goal-execution.lock')];
+    return new FileAsyncLock().save(paths, { signal, operation: 'goal-update' }, async (attempt) => {
       const goal = await this.readStoredGoal(repositoryDirectory, goalId);
       const updated = transform(goal);
       if (updated === goal) return goal;
       const saved = GoalSchema.parse(updated);
       await assertGoalFilePath(repositoryDirectory, goalId);
-      await writePrivateFile(path, JSON.stringify(saved), options.signal);
+      const content = JSON.stringify(saved);
+      await attempt.writeFile(path, content, measureWrite);
       return saved;
-    }, options), options);
+    });
   }
 
   private async readStoredGoal(repositoryDirectory: string, goalId: string): Promise<Goal> {
@@ -159,14 +162,16 @@ export class DaemonPersistedFiles {
       if (goal.questions?.find((question) => question.id === questionId)?.answerPublicationPending !== true) return goal;
       return { ...goal, questions: goal.questions!.map((question) => question.id === questionId
         ? { ...question, answerPublicationPending: undefined } : question) };
-    }, { signal: new AbortController().signal, timeoutMs: 5000 });
+    }, new AbortController().signal);
   }
 
   // 受信箱のファイル名と置き場所は saveManagerEvent と同じ形式にそろえる。
   private async saveAnswerEvent(repositoryDirectory: string, input: Omit<Extract<z.input<typeof inboxEvent>, { kind: 'answer' }>, 'createdAt'>): Promise<void> {
     const event = inboxEvent.parse({ ...input, createdAt: new Date().toISOString() });
     const name = `${event.createdAt.replaceAll(':', '-')}-${process.hrtime.bigint().toString().padStart(20, '0')}-${randomUUID()}.json`;
-    await writePrivateFile(join(await this.inboxDirectory(repositoryDirectory), name), JSON.stringify(event));
+    await writePrivateFile(join(await this.inboxDirectory(repositoryDirectory), name), JSON.stringify(event), undefined, {
+      reportCommittedCleanupFailure: reportDaemonError,
+    });
   }
 
   async readInboxEvent(repositoryDirectory: string, name: string) {

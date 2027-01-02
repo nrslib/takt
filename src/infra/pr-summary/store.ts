@@ -68,8 +68,23 @@ export async function readSummaryMetadata(cwd: string, key: string): Promise<Sum
   return stored === undefined ? undefined : metadataSchema.parse(stored);
 }
 
+export async function hasGoalSummaryForHead(cwd: string, goalId: string, head: string): Promise<boolean> {
+  const content = await readStoredMetadataContent(await directory(cwd), summaryKey('goal', goalId));
+  if (content === undefined) return false;
+  try {
+    return storedMetadataSchema.safeParse(JSON.parse(content.toString('utf8'))).data?.head === head;
+  } catch (error) {
+    if (error instanceof SyntaxError) return false;
+    throw error;
+  }
+}
+
+function readStoredMetadataContent(root: string, key: string): Promise<Buffer | undefined> {
+  return readPrivateFile(summaryPath(root, key, 'json'), 64 * 1024);
+}
+
 async function readStoredMetadata(root: string, key: string): Promise<StoredSummaryMetadata | undefined> {
-  const content = await readPrivateFile(summaryPath(root, key, 'json'), 64 * 1024);
+  const content = await readStoredMetadataContent(root, key);
   if (content === undefined) return undefined;
   const metadata = storedMetadataSchema.parse(JSON.parse(content.toString('utf8')));
   if (metadata.head === undefined && (!key.startsWith('run-') || metadata.published === true)) {
@@ -197,6 +212,21 @@ async function removeUnreferencedPrPages(cwd: string, root: string, key: string,
       await unlink(join(root, file.name)).catch((error: unknown) => { if (!hasCode(error, 'ENOENT')) throw error; });
     }
   }
+}
+
+export async function withGoalSummaryGeneration(
+  cwd: string, goalId: string, head: string, signal: AbortSignal, generate: () => Promise<void>,
+): Promise<void> {
+  const preparation = AbortSignal.any([signal, AbortSignal.timeout(5_000)]);
+  const root = await ensureSummaryDirectory(cwd, preparation);
+  const key = summaryKey('goal', JSON.stringify([goalId, head]));
+  const name = `${key}.generation.lock`;
+  await assertIgnoredSummaryFile(cwd, name, preparation);
+  // Let a bounded capture finish without holding the goal or page publication lock.
+  const purpose = 'goal-summary-generation';
+  await new FileAsyncLock().exclusiveWithAcquisitionTimeout(join(root, name), generate, {
+    signal, timeoutMs: 5_000, ownerPurpose: purpose, pauseAcquisitionTimeoutFor: purpose,
+  });
 }
 
 export async function withSummaryPublication(

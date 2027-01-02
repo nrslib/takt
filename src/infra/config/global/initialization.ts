@@ -225,7 +225,8 @@ export function initProjectDirs(projectDir: string): void {
   try {
     if (!fstatSync(ignoreFd).isFile()) throw new Error(`Expected a regular Git ignore file: ${ignorePath}`);
     const ignore = readFileSync(ignoreFd, 'utf8');
-    if (ignore.trimEnd().split(/\r?\n/u).slice(-rules.length).join('\n') !== rules.join('\n')) {
+    const ignoreWithoutTrailingNewlines = ignore.replace(/(?:\r?\n)+$/u, '');
+    if (ignoreWithoutTrailingNewlines.split(/\r?\n/u).slice(-rules.length).join('\n') !== rules.join('\n')) {
       const newline = ignore.includes('\r\n') ? '\r\n' : '\n';
       const prefix = ignore === '' || ignore.endsWith('\n') ? '' : newline;
       appendFileSync(ignoreFd, `${prefix}${rules.join(newline)}${newline}`);

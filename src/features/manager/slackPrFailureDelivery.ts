@@ -34,20 +34,24 @@ export async function deliverSlackPrState(cwd: string, goalId: string, webhookUr
   const path = join(cwd, '.takt', 'manager-slack', `${key}.json`);
   let attempted = false;
   try {
-    await lock.exclusiveWithAcquisitionTimeout(`${path}.lock`, async () => {
+    await lock.exclusiveWithAcquisitionTimeout(`${path}.lock`, async (measureWrite) => {
       const last = await readReceipt(path);
       signal.throwIfAborted();
+      const saveReceipt = (fingerprint: string | null) => {
+        const content = JSON.stringify({ fingerprint });
+        return measureWrite(() => writePrivateFile(path, content));
+      };
       if (last === undefined) log.error('Repairing invalid Slack PR failure receipt', { goalId });
       if (failure === null) {
-        if (last !== null) await writePrivateFile(path, JSON.stringify({ fingerprint: null }));
+        if (last !== null) await saveReceipt(null);
         return;
       }
       if (last === failure.fingerprint) return;
       // Invalidate the previous failure before a different one is attempted, even if Slack is unavailable.
-      if (last !== null) await writePrivateFile(path, JSON.stringify({ fingerprint: null }));
+      if (last !== null) await saveReceipt(null);
       attempted = true;
       if (await sendSlackNotificationWithStatus(webhookUrl, failure.message, signal)) {
-        await writePrivateFile(path, JSON.stringify({ fingerprint: failure.fingerprint }));
+        await saveReceipt(failure.fingerprint);
       }
     }, { signal, timeoutMs: 12_000 });
   } catch (error) {

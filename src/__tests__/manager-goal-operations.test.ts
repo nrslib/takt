@@ -5,7 +5,11 @@ import { goalRecord } from './helpers/goal-fixtures.js';
 import { responseBytes, MCP_RESPONSE_MAX_BYTES } from '../features/mcp/response.js';
 const doubles = vi.hoisted(() => ({ get: vi.fn(), update: vi.fn(), states: vi.fn(), tasks: vi.fn(), enqueue: vi.fn(), workflow: vi.fn(), ensure: vi.fn() }));
 vi.mock('../infra/goals/store.js', () => ({ GoalStore: class { get = doubles.get; update = doubles.update; } }));
-vi.mock('../infra/task/runner.js', () => ({ TaskRunner: class { listTaskStateItems = doubles.states; listAllTaskItems = doubles.tasks; } }));
+vi.mock('../infra/task/runner.js', () => ({ TaskRunner: class {
+  async readTaskSnapshotForSave(_signal: AbortSignal, includeOrders: boolean) {
+    return { states: doubles.states(), items: includeOrders ? doubles.tasks() : [] };
+  }
+} }));
 vi.mock('../infra/task/enqueueService.js', () => ({ enqueueTask: doubles.enqueue }));
 vi.mock('../infra/config/index.js', () => ({ loadWorkflowByIdentifier: doubles.workflow }));
 vi.mock('../features/manager/autoRun.js', () => ({ ensureManagerRun: doubles.ensure }));

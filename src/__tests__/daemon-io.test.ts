@@ -3,6 +3,7 @@ import { PassThrough } from 'node:stream';
 import type { ChildProcess } from 'node:child_process';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AsyncCommand } from '../infra/daemon/command.js';
+import { DaemonStorageDeadlineError, isDaemonStorageDeadlineExhausted } from '../infra/daemon/io.js';
 import { AsyncProcess, observeProcess, readProcessOwner } from '../infra/daemon/process.js';
 import { spawnManagedProcess, type ManagedProcessExit } from '../shared/utils/spawn.js';
 import { readPrivateFile } from '../infra/daemon/privateFile.js';
@@ -34,6 +35,14 @@ function processDouble(stdin: PassThrough | null = null) {
   return { child, close, exit, terminating, stopped, stdout, stderr, terminate };
 }
 afterEach(() => { vi.restoreAllMocks(); vi.clearAllMocks(); vi.useRealTimers(); });
+
+it('recognizes exhausted storage when lock cleanup fails without classifying a caller timeout as exhausted', () => {
+  const callerTimeout = new DOMException('I/O deadline exceeded', 'TimeoutError');
+  const releaseFailure = new Error('Lock release failed');
+  expect(isDaemonStorageDeadlineExhausted(new AggregateError([callerTimeout, releaseFailure]))).toBe(false);
+  const exhausted = new DaemonStorageDeadlineError(callerTimeout);
+  expect(isDaemonStorageDeadlineExhausted(new AggregateError([exhausted, releaseFailure]))).toBe(true);
+});
 
 describe('bounded asynchronous commands', () => {
   it('pipes the optional input and closes stdin before accepting the command result', async () => {

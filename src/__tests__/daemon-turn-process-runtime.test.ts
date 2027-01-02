@@ -465,6 +465,30 @@ it('waits for initialization cleanup on shutdown and never advertises a ready ch
   expect(messages.map((message) => message.kind)).toEqual(['shutdown_complete']);
 });
 
+it('waits for diagnostic writes before acknowledging shutdown and closes the output once', async () => {
+  const work = deferred<void>();
+  const diagnosticWrite = deferred<void>();
+  const closeDiagnostics = vi.fn(() => diagnosticWrite.promise);
+  const close = vi.fn(async () => { work.resolve(); });
+  const execute = vi.fn(async (): Promise<TurnOutcome> => { await work.promise; return { kind: 'interrupted' }; });
+  const send = vi.fn(async (_message: TurnProcessMessage) => {});
+  const runtime = createTurnProcessRuntime({ createBusiness: () => ({ execute, close }), closeDiagnostics,
+    onFatal: vi.fn(), transport: { send } });
+  const input = turnStart();
+  const envelope = { protocolVersion: TURN_PROTOCOL_VERSION, launchId: 'diagnostics' };
+  await runtime.receive({ ...envelope, kind: 'initialize', conversationId: input.turn.conversationId,
+    assignment: input.state.assignment, configDirectory: '/config' });
+  await runtime.receive({ ...envelope, kind: 'start_turn', input });
+  const closing = runtime.receive({ ...envelope, kind: 'shutdown' });
+  try {
+    await vi.waitFor(() => expect(closeDiagnostics).toHaveBeenCalledOnce());
+    expect(send.mock.calls.map(([message]) => message.kind)).toEqual(['ready', 'turn_finished']);
+  } finally { diagnosticWrite.resolve(); await closing; }
+  expect(send.mock.calls.map(([message]) => message.kind)).toEqual(['ready', 'turn_finished', 'shutdown_complete']);
+  await runtime.transportClosed();
+  expect(closeDiagnostics).toHaveBeenCalledOnce();
+});
+
 it('starts resource cleanup before waiting for a blocked execution to finish', async () => {
   const released = deferred<void>();
   const f = fixture(vi.fn(async (): Promise<TurnOutcome> => { await released.promise; return { kind: 'interrupted' }; }));

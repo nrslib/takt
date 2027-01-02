@@ -7,9 +7,11 @@ import {
   withdrawGoalQuestion,
 } from '../infra/goals/questions.js';
 import { goalId, goalRecord } from './helpers/goal-fixtures.js';
+import type { writePrivateFile } from '../shared/utils/private-file.js';
 
 const doubles = vi.hoisted(() => ({ read: vi.fn(), write: vi.fn(), lstat: vi.fn(), lock: vi.fn() }));
-vi.mock('node:fs', () => ({
+vi.mock('node:fs', async (original) => ({
+  ...await original<typeof import('node:fs')>(),
   mkdtempSync: (prefix: string) => `${prefix}fixture`,
   renameSync: (source: string, target: string) => {
     for (const [file, content] of files) {
@@ -19,8 +21,8 @@ vi.mock('node:fs', () => ({
     }
   },
 }));
-vi.mock('../infra/fs/file-lock.js', () => ({ withFileLock: doubles.lock }));
-vi.mock('../infra/goals/execution-lock.js', () => ({ withGoalExecutionLock: (_cwd: string, action: () => unknown) => action() }));
+vi.mock('../infra/fs/file-lock.js', () => ({ acquireFileLock: doubles.lock }));
+vi.mock('../infra/goals/execution-lock.js', () => ({ withGoalExecutionLockAsync: async (_cwd: string, action: () => unknown) => action() }));
 vi.mock('../shared/utils/private-file.js', () => ({
   readPrivateFileState: doubles.read, writePrivateFile: doubles.write, ensurePrivateDirectory: vi.fn(),
   capturePrivateDirectoryReadSnapshot: vi.fn(), assertPrivateDirectoryReadSnapshot: vi.fn(),
@@ -38,12 +40,16 @@ beforeEach(() => {
   files = new Map();
   doubles.lstat.mockImplementation((directory: string) =>
     [...files.keys()].some((file) => dirname(file) === directory) ? {} : undefined);
-  doubles.lock.mockImplementation((_path: string, action: () => unknown) => action());
+  doubles.lock.mockResolvedValue(() => {});
   doubles.read.mockImplementation((file: string) => {
     const content = files.get(file);
     return content === undefined ? { state: { exists: false } } : { content: Buffer.from(content) };
   });
-  doubles.write.mockImplementation((file: string, content: string) => { files.set(file, content); });
+  doubles.write.mockImplementation((file: string, content: string, publication?: Parameters<typeof writePrivateFile>[2]) => {
+    publication?.beforePublish();
+    files.set(file, content);
+    publication?.afterPublish();
+  });
 });
 
 describe('inquiry persistence through GoalStore', () => {
@@ -107,11 +113,9 @@ describe('inquiry persistence through GoalStore', () => {
       });
     });
     const error = new Error('lock release failed');
-    doubles.lock.mockImplementationOnce((_path: string, action: () => unknown) => {
-      const saved = action();
+    doubles.lock.mockResolvedValueOnce(() => {
       expect(onSaved).toHaveBeenCalledOnce();
       if (failure) throw error;
-      return saved;
     });
     const saving = store.update(goalId, (goal) => answerGoalQuestion(goal, created.questionId, { text: 'CSV with headers' }, 'tui', 'human'), onSaved);
     if (failure) await expect(saving).rejects.toBe(error);
@@ -139,7 +143,7 @@ describe('inquiry persistence through GoalStore', () => {
     await store.create(goalRecord());
     const error = new Error('update failed');
     if (failure === 'write') doubles.write.mockImplementationOnce(() => { throw error; });
-    else doubles.lock.mockImplementationOnce((_path: string, action: () => unknown) => { action(); throw error; });
+    else doubles.lock.mockResolvedValueOnce(() => { throw error; });
     await expect(store.update(goalId, (goal) => ({ ...goal, objective: 'Updated objective' }))).rejects.toBe(error);
     expect((await store.get(goalId)).objective).toBe(failure === 'write' ? goalRecord().objective : 'Updated objective');
   });

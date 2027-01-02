@@ -22,7 +22,8 @@ import { renderPublicSummary, renderSummaryHtml } from './content.js';
 import { completePartialGitHubAttachment, inspectSummaryPr, SummaryDiffPending, summaryPrTarget, updatePublicSummary, verifySummaryPrTarget,
   type RunPublicationAttempt, type SummaryEditAuthorization, type SummaryPrSelection, type PublishedSummaryImages } from './target.js';
 import { runSummaryPublication } from './publication-lifecycle.js';
-import { readPublishedSummaryMetadata, removePendingGoalSummary, summaryKey, withSummaryPublication, writeSummaryReportSnapshot } from './store.js';
+import { hasGoalSummaryForHead, readPublishedSummaryMetadata, removePendingGoalSummary, summaryKey, withGoalSummaryGeneration,
+  withSummaryPublication, writeSummaryReportSnapshot } from './store.js';
 
 const log = createLogger('pr-summary');
 
@@ -572,28 +573,32 @@ export async function preserveGoalRunReports(
 }
 
 export async function saveIntegratedGoalSummary(
-  cwd: string, goal: Goal, previousHead: string, head: string, signal?: AbortSignal, options?: { readonly base: string },
+  cwd: string, goal: Goal, previousHead: string | undefined, head: string, signal?: AbortSignal, options?: { readonly base: string },
 ): Promise<void> {
   if (previousHead === head) return;
-  await bestEffort('save-goal', async () => {
+  await bestEffort('save-goal', () => runSummaryPublication(signal ?? new AbortController().signal, async (operationSignal) => {
     const settings = resolveConfigValue(cwd, 'prSummary');
     if (settings?.enabled === false) return;
-    const active = summarySignal(signal);
-    const env = await buildSummaryGitEnvironment(cwd, active);
-    const base = options?.base ?? await readIntegratedGoalSummaryBase(cwd, goal.integrationBranch, active, env);
-    const diff = await readSummaryDiff(cwd, base, head, active);
-    const content = await collectSummaryContent(cwd, head, diff, { goal, executionDirectory: cwd }, undefined, active);
-    const media = await captureSummaryMedia({ project: cwd, directory: cwd, commit: head, settings: captureSettings(cwd, settings), signal });
-    const html = renderSummaryHtml(content, media);
     const key = summaryKey('goal', goal.id);
-    const publication = media === undefined ? active : summarySignal(signal);
-    await withSummaryPublication(cwd, key, publication, async (write) => {
-      const current = await new GoalStore(cwd).get(goal.id);
-      if (current.acceptanceCriteriaVersion !== goal.acceptanceCriteriaVersion
-        || (options !== undefined && (current.completion?.pendingPullRequestBody === undefined || current.completion.goalSha !== head))
-        || current.pullRequest?.url !== goal.pullRequest?.url
-        || await resolveGoalBranchSha(cwd, goal.branch, publication, env) !== head) return;
-      await write(html, { title: goal.objective.slice(0, 180), head });
+    const hasSummary = async () => options === undefined && await hasGoalSummaryForHead(cwd, goal.id, head);
+    await withGoalSummaryGeneration(cwd, goal.id, head, operationSignal, async () => {
+      if (await hasSummary()) return;
+      const active = summarySignal(operationSignal);
+      const env = await buildSummaryGitEnvironment(cwd, active);
+      const base = options?.base ?? await readIntegratedGoalSummaryBase(cwd, goal.integrationBranch, active, env);
+      const diff = await readSummaryDiff(cwd, base, head, active);
+      const content = await collectSummaryContent(cwd, head, diff, { goal, executionDirectory: cwd }, undefined, active);
+      const media = await captureSummaryMedia({ project: cwd, directory: cwd, commit: head, settings: captureSettings(cwd, settings), signal: operationSignal });
+      const html = renderSummaryHtml(content, media);
+      const publication = media === undefined ? active : summarySignal(operationSignal);
+      await withSummaryPublication(cwd, key, publication, async (write) => {
+        const current = await new GoalStore(cwd).get(goal.id);
+        if (current.acceptanceCriteriaVersion !== goal.acceptanceCriteriaVersion
+          || (options !== undefined && (current.completion?.pendingPullRequestBody === undefined || current.completion.goalSha !== head))
+          || current.pullRequest?.url !== goal.pullRequest?.url
+          || await resolveGoalBranchSha(cwd, goal.branch, publication, env) !== head) return;
+        if (!await hasSummary()) await write(html, { title: goal.objective.slice(0, 180), head });
+      });
     });
-  });
+  }));
 }

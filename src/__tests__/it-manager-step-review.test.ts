@@ -2,14 +2,15 @@ import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { deferred } from './helpers/daemon-turn.js';
 import { executeIsolatedStructuredInternalAgent } from '../agents/agent-usecases.js';
 import type { StepSource } from '../core/workflow/step-completion.js';
-import { bindManagerStepReview } from '../features/manager/stepReview.js';
+import { bindManagerStepReview, createStepReviewWarningRecorder } from '../features/manager/stepReview.js';
 import { GoalStore } from '../infra/goals/store.js';
 import { LiveInterventionFileStore } from '../infra/workflow/live-intervention-store.js';
+import * as privateFiles from '../shared/utils/private-file.js';
 import { runPrivateFileExclusiveAsync } from '../shared/utils/private-file-lock.js';
 import { sendStepCompletion } from '../features/workerPool/remoteTaskExecutor.js';
 import { RemoteStepReviews } from '../features/workerPool/remoteStepReviews.js';
@@ -385,6 +386,49 @@ describe('Manager step review', () => {
     });
     await done!;
     expect(goals.getSync(goalId).workLog[0]?.summary).toContain('implement');
+  });
+
+  it('does not save a retried warning after losing execution ownership', async () => {
+    const writes = vi.spyOn(privateFiles, 'writePrivateFile').mockImplementationOnce(() => {
+      assertExecutionCurrent.mockImplementation(() => { throw new Error('Task execution was superseded'); });
+      throw Object.assign(new Error('Temporary file write failed'), { code: 'EIO' });
+    });
+    const signal = new AbortController().signal;
+    const record = createStepReviewWarningRecorder({ projectCwd, goalId, runSlug: 'test-run', assertExecutionCurrent, signal });
+    try {
+      await record('warning for a superseded run', signal);
+      expect(writes).toHaveBeenCalledTimes(2);
+      expect(goals.getSync(goalId).workLog).toEqual([]);
+    } finally { writes.mockRestore(); }
+  });
+
+  it.each([false, true])('rechecks execution ownership after a retried review save (issued: %s)', async (issued) => {
+    const { store } = runningLocalTask();
+    if (!issued) await live.recordTerminal('completed');
+    const write = privateFiles.writePrivateFile;
+    let attempts = 0;
+    const writes = vi.spyOn(privateFiles, 'writePrivateFile').mockImplementation((path, ...args) => {
+      if (basename(path) === 'goal.json' && ++attempts === 1) {
+        store.update(current => ({ tasks: current.tasks.map(task => ({ ...task, execution_id: randomUUID() })) }));
+        throw Object.assign(new Error('Temporary goal write failed'), { code: 'EIO' });
+      }
+      return write(path, ...args);
+    });
+    judge.mockResolvedValue(deviation);
+    const finish = start();
+    try {
+      complete('outside scope');
+      await vi.waitFor(() => expect(attempts).toBeGreaterThan(0));
+      await finish();
+      expect(attempts).toBe(2);
+      expect(live.read().issuedTotal).toBe(issued ? 1 : 0);
+      const history = goals.getSync(goalId).workLog;
+      if (issued) expect(history.map(entry => entry.summary)).toEqual([expect.stringContaining('instruction #1')]);
+      else expect(history).toEqual([]);
+    } finally {
+      await finish();
+      writes.mockRestore();
+    }
   });
 
   it('bounds the final wait and discards a late response even when the provider ignores cancellation', async () => {

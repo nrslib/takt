@@ -12,7 +12,7 @@ vi.mock('../infra/task/process.js', async (importOriginal) => ({
   getSelfProcessIdentity: vi.fn(), getProcessIdentity: vi.fn(), isProcessAlive: vi.fn(),
 }));
 
-import { withFileLock } from '../infra/fs/file-lock.js';
+import { acquireFileLock, FileLockContentionError, withFileLock } from '../infra/fs/file-lock.js';
 import { getProcessIdentity, getSelfProcessIdentity, isProcessAlive } from '../infra/task/process.js';
 
 const lockPath = resolve('test.lock');
@@ -66,6 +66,31 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+});
+
+describe('acquireFileLock', () => {
+  it.each([1, 2])('allows another save after %i transient errors releasing a committed lock', async (failures) => {
+    const signal = new AbortController().signal;
+    const release = await acquireFileLock(lockPath, signal);
+    const unlink = vi.mocked(fs.unlinkSync).getMockImplementation()!;
+    const ioError = Object.assign(new Error('cannot release lock'), { code: 'EIO' });
+    let failuresRemaining = failures;
+    vi.mocked(fs.unlinkSync).mockImplementation((path) => {
+      if (path === lockPath && failuresRemaining > 0) {
+        failuresRemaining--;
+        throw ioError;
+      }
+      return unlink(path);
+    });
+
+    if (failures === 1) release(true);
+    else expect(() => release(true)).toThrow(ioError);
+
+    const releaseNext = await acquireFileLock(lockPath, signal, 0);
+    expect(content).toBe(selfContent);
+    releaseNext();
+    expect(content).toBeUndefined();
+  });
 });
 
 describe('withFileLock', () => {
@@ -772,6 +797,24 @@ describe('withFileLock', () => {
     expect(vi.mocked(fs.unlinkSync).mock.calls.filter(([path]) => path === lockPath)).toHaveLength(1);
   });
 
+  it.each(['ENOSPC', 'EDQUOT'] as const)('returns contention without waiting on a young existing lock after %s', (code) => {
+    content = '';
+    injectCapacityErrors('open', code, () => true);
+    const action = vi.fn();
+    expect(() => withFileLock(lockPath, action, { failIfLocked: true })).toThrow(FileLockContentionError);
+    expect(Atomics.wait).not.toHaveBeenCalled();
+    expect(content).toBe('');
+    expect(action).not.toHaveBeenCalled();
+  });
+
+  it.each(['ENOSPC', 'EDQUOT'] as const)('preserves %s when failIfLocked finds no owner', (code) => {
+    const failure = injectCapacityErrors('open', code, () => true);
+    const action = vi.fn();
+    expect(() => withFileLock(lockPath, action, { failIfLocked: true })).toThrow(failure);
+    expect(vi.mocked(fs.openSync).mock.calls.filter(([, flags]) => flags === 'wx')).toHaveLength(2);
+    expect(action).not.toHaveBeenCalled();
+  });
+
   it('preserves the first ENOSPC when the lock is absent and capacity stays full', () => {
     const failure = Object.assign(new Error('disk full'), { code: 'ENOSPC' });
     const retryFailure = Object.assign(new Error('still full'), { code: 'ENOSPC' });
@@ -991,6 +1034,24 @@ describe('withFileLock', () => {
     expect(() => withFileLock(lockPath, () => { throw failure; })).toThrow(failure);
     expect(content).toBeUndefined();
     expect(withFileLock(lockPath, () => 'next')).toBe('next');
+  });
+
+  it('returns the saved result and reports release failure after a retry', () => {
+    const releaseError = Object.assign(new Error('cannot release lock'), { code: 'EIO' });
+    const reportReleaseFailure = vi.fn();
+    const action = vi.fn(() => 'saved');
+    const unlink = vi.mocked(fs.unlinkSync).getMockImplementation()!;
+    let remainingFailures = 2;
+    vi.mocked(fs.unlinkSync).mockImplementation((path) => {
+      if (path === lockPath && remainingFailures-- > 0) throw releaseError;
+      unlink(path);
+    });
+
+    expect(withFileLock(lockPath, action, { reportReleaseFailure })).toBe('saved');
+    expect(action).toHaveBeenCalledOnce();
+    expect(reportReleaseFailure).toHaveBeenCalledExactlyOnceWith(releaseError);
+    expect(withFileLock(lockPath, () => 'next')).toBe('next');
+    expect(content).toBeUndefined();
   });
 
   it('leaves a different owner untouched during release', () => {

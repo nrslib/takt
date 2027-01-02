@@ -3,6 +3,7 @@ import type { TurnToolScope } from '../daemonTurn/toolScope.js';
 import { ManagerRepositoriesError, resolveManagerRepositories } from './managerRepositories.js';
 import { safeExternalErrorMessage } from '../../shared/utils/safeExternalErrorMessage.js';
 import { acquireRepositoryAssignmentLocks } from '../../infra/conversations/assignmentLock.js';
+import type { DaemonSaveLockTiming } from '../../core/daemon/io.js';
 import { FileLockBusyError } from '../../infra/daemon/lock.js';
 import type { McpResponseResources } from '../mcp/responseResources.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -43,7 +44,8 @@ export const DIRECTOR_TOOL_ALLOWLIST = DIRECTOR_TOOL_NAMES.map((name) => `mcp__$
 export interface DirectorStateActions {
   setQuestionRoute(target: DirectorGoalTarget, route: 'human' | 'director', origin: DirectorMessageOrigin): Promise<Record<string, unknown>>;
   authorizeAddManager(): void;
-  addManager(canonicalRepositoryDirectories: readonly string[], signal: AbortSignal, githubAccount?: string): Promise<{ managerId: string }>;
+  addManager(canonicalRepositoryDirectories: readonly string[], signal: AbortSignal,
+    assignmentLockTiming: DaemonSaveLockTiming, githubAccount?: string): Promise<{ managerId: string }>;
   setManagerGithubAccount(managerId: string, githubAccount: string | null, signal: AbortSignal): Promise<{ managerId: string; githubAccount: string | null }>;
   fireManager(managerId: string, signal: AbortSignal): Promise<{ managerId: string }>;
   tellManager(managerId: string, text: string, origin: DirectorMessageOrigin, cwd?: string, imageAttachmentIds?: readonly string[]): Promise<Record<string, unknown>>;
@@ -58,7 +60,8 @@ export function createDirectorMcpServer(configDirectory: string, actions: Direct
     repositoryDirectories: z.array(z.string().min(1)).min(1).optional(), githubAccount: GithubAccountSchema.optional() }).strict()
     .refine(input => (input.repositoryDirectory === undefined) !== (input.repositoryDirectories === undefined),
       'Supply exactly one of repositoryDirectory or repositoryDirectories');
-  type PreparedTool = { suppliedDirectories: readonly string[]; directories: readonly string[] } | { error: unknown }
+  type ManagerPreparation = { suppliedDirectories: readonly string[]; directories: readonly string[] };
+  type PreparedTool = (ManagerPreparation & { assignmentLockTiming: DaemonSaveLockTiming }) | { error: unknown }
     | { failIfAssignmentLocked: true };
   const preparedTools = new Map<RequestId, PreparedTool>();
   const requests = responses.bind(server, signal, async (messages, active, retain) => {
@@ -70,22 +73,26 @@ export function createDirectorMcpServer(configDirectory: string, actions: Direct
     await retain('director-prepared-requests', async () => async () => {
       for (const [id, value] of prepared) if (preparedTools.get(id) === value) preparedTools.delete(id);
     });
+    const managers = new Map<RequestId, ManagerPreparation>();
     for (const message of messages) {
       if (message.method !== 'tools/call' || message.params?.name !== 'takt_add_manager') continue;
-      let value: PreparedTool;
       try {
         const input = addInput.parse(message.params.arguments);
         actions.authorizeAddManager();
         const suppliedDirectories = input.repositoryDirectory === undefined ? input.repositoryDirectories! : [input.repositoryDirectory];
-        value = { suppliedDirectories, directories: await resolveManagerRepositories(suppliedDirectories, active) };
-      } catch (error) { value = { error }; }
-      recordPreparation(message.id, value);
+        managers.set(message.id, { suppliedDirectories, directories: await resolveManagerRepositories(suppliedDirectories, active) });
+      } catch (error) { recordPreparation(message.id, { error }); }
     }
-    const directories = [...prepared.values()].flatMap((value) => 'directories' in value ? value.directories : []);
+    const directories = [...managers.values()].flatMap((value) => value.directories);
     if (directories.length === 0) return;
-    try { await retain('director-assignment-locks', () => acquireRepositoryAssignmentLocks(configDirectory, directories, active)); }
-    catch (error) {
-      for (const [id, value] of prepared) if ('directories' in value) recordPreparation(id, { error });
+    try {
+      await retain('director-assignment-locks', async () => {
+        const { release, timing } = await acquireRepositoryAssignmentLocks(configDirectory, directories, active);
+        for (const [id, value] of managers) recordPreparation(id, { ...value, assignmentLockTiming: timing });
+        return release;
+      });
+    } catch (error) {
+      for (const id of managers.keys()) recordPreparation(id, { error });
       return;
     }
 
@@ -117,7 +124,7 @@ export function createDirectorMcpServer(configDirectory: string, actions: Direct
     if (prepared === undefined || 'failIfAssignmentLocked' in prepared) throw new Error('Manager request was not prepared');
     if ('error' in prepared) throw prepared.error;
     active.throwIfAborted();
-    try { return jsonResult(await actions.addManager(prepared.directories, active,
+    try { return jsonResult(await actions.addManager(prepared.directories, active, prepared.assignmentLockTiming,
       ...(_value.githubAccount === undefined ? [] : [_value.githubAccount]))); }
     catch (error) {
       // The caller already supplied these paths; keep them separate from sanitized internal error details.
