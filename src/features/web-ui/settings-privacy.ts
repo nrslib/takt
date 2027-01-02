@@ -4,7 +4,7 @@ import { CST, isAlias, isMap, isNode, isPair, isScalar, isSeq, parseAllDocuments
 import { RemoteCredentialsConfigSchema } from '../../core/models/daemon-config-schema.js';
 import { isConfigProviderOptionsPath, isSettingsLocalPathValue, listSettingsLocalPaths, settingsLocalPathPart, type SettingsPath, type SettingsYamlFile } from '../../core/models/settings-yaml.js';
 import { PROVIDER_CREDENTIAL_FIELDS } from '../../infra/config/credentials.js';
-import { isMcpCredentialKey, mcpCredentialArguments, mcpUrlCredentials } from '../../infra/config/runtime-provider/mcp-credential-fields.js';
+import { isMcpCredentialKey, mcpCredentialArguments, mcpUrlCredentials, parseMcpFlag } from '../../infra/config/runtime-provider/mcp-credential-fields.js';
 import { hasMcpCredentialLiteral, mcpCredentialArgumentLiterals } from '../../infra/config/runtime-provider/mcp-credentials.js';
 import { MAX_SETTINGS_YAML_BYTES, parseSettingsYaml, SettingsYamlInputError, SettingsYamlSyntaxError } from '../../infra/config/settingsYaml.js';
 import { addSensitiveValue, knownValueRanges, maskKnownSensitiveValues, maskSensitiveRanges, REDACTED_VALUE, substringSensitiveRanges } from '../../shared/utils/sensitive-text.js';
@@ -57,6 +57,17 @@ function isSettingsCredentialUrl(file: SettingsYamlFile, path: SettingsPath): bo
   return file === 'config.yaml'
     ? isConfigProviderOptionsPath(path.slice(0, -2)) && isDeclaredSettingsKey(file, path)
     : path.length === 5 && path[0] === 'provider' && path[1] === 'profiles' && typeof path[2] === 'string' && path[3] === 'options';
+}
+
+function mcpConnectionUrl(file: SettingsYamlFile, path: SettingsPath, value: string): string | undefined {
+  const field = path.at(-1);
+  const kind = path.at(-2);
+  const argument = kind === 'args' && typeof field === 'number';
+  if (!argument && (kind !== 'env' || typeof field !== 'string')) return undefined;
+  if (!isMcpField(file, path.slice(0, -1))) return undefined;
+  const url = (argument ? parseMcpFlag(value)?.inlineValue ?? value : value).trim();
+  // Connection URLs can omit the host, for example when using a Unix socket.
+  return /^[a-z][a-z0-9+.-]*:\/\//iu.test(url) ? url : undefined;
 }
 
 interface CredentialLiteral {
@@ -221,7 +232,7 @@ function hasMergeKeys(doc: SettingsDocument) {
 }
 
 function findCredentialNodes(doc: SettingsDocument, file: SettingsYamlFile, resolve: ResolveSettingsNode,
-  credentials: CollectedSettingsCredentials, savedArgument?: (node: Node) => string | undefined) {
+  credentials: CollectedSettingsCredentials, savedSlot?: (node: Node) => ProtectedSlot | undefined) {
   const mergeEnabled = hasMergeKeys(doc);
   const sensitive = new Map<Node, Set<string>>();
   const pluginConfigs = new Set<Node>();
@@ -265,12 +276,17 @@ function findCredentialNodes(doc: SettingsDocument, file: SettingsYamlFile, reso
     const field = path.at(-1);
     const container = path.slice(0, -1);
     const header = container.at(-1) === 'headers';
-    if (string !== undefined && isSettingsCredentialUrl(file, path)) {
-      const literals = settingsUrlCredentialLiterals(string);
-      if (string === REDACTED_VALUE || literals.length > 0) {
+    if (string !== undefined) {
+      const dedicatedUrl = isSettingsCredentialUrl(file, path);
+      // A placeholder in args or env represents a URL only when its saved slot held that URL.
+      const previous = string === REDACTED_VALUE ? savedSlot?.(resolved) : undefined;
+      const original = previous?.copy === false && typeof previous.value === 'string' ? previous.value : string;
+      const url = dedicatedUrl ? string : mcpConnectionUrl(file, path, original);
+      const literals = url === undefined ? [] : settingsUrlCredentialLiterals(url);
+      if (url === REDACTED_VALUE || literals.length > 0) {
         literals.forEach(registerCredentialLiteral);
         mark(resolved, path);
-        return;
+        if (dedicatedUrl) return;
       }
     }
     if (isPluginConfig(file, path)) {
@@ -308,7 +324,7 @@ function findCredentialNodes(doc: SettingsDocument, file: SettingsYamlFile, reso
         const args = items.map((item) => {
           if (!isScalar(item) || typeof item.value !== 'string') return '';
           if (item.value !== REDACTED_VALUE) return item.value;
-          return savedArgument?.(item) ?? item.value;
+          return savedSlot?.(item)?.argument ?? item.value;
         });
         for (const [index, argument] of mcpCredentialArguments(args)) {
           const literals = mcpCredentialArgumentLiterals(argument);
@@ -398,7 +414,7 @@ function inspectSettings(source: string, file: SettingsYamlFile, doc: SettingsDo
   const credentials = copySettingsCredentials(related);
   const nodes = findCredentialNodes(doc, file, resolve, credentials, saved === undefined ? undefined : (node) => {
     const path = physical.get(node);
-    return path === undefined ? undefined : saved.slots.get(path)?.argument;
+    return path === undefined ? undefined : saved.slots.get(path);
   });
   const { sensitive, argumentsByNode } = nodes;
   for (const node of sensitive.keys()) {

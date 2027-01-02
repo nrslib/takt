@@ -594,6 +594,87 @@ describe('settings privacy', () => {
 
   it.each([
     {
+      file: 'runtime.yaml', server: ['mcp', 'servers', 'demo'], enabled: ['loop_analysis', 'enabled'],
+      original: 'version: 1\nloop_analysis: {enabled: true}\n', copyPath: ['provider', 'profiles', 'demo', 'model'],
+    },
+    {
+      file: 'config.yaml', server: ['mcp_servers', 'demo'], enabled: ['loop_analysis', 'enabled'],
+      original: 'loop_analysis: {enabled: true}\n', copyPath: ['model'],
+    },
+  ] as const)('protects and restores MCP connection URLs in arguments and environment in $file', ({ file, server, enabled, original, copyPath }) => {
+    const publicUrl = 'https://mcp.invalid/public?view=compact';
+    const reference = 'https://mcp.invalid/mcp?token=${FIXTURE_TOKEN}';
+    const urlLikeNote = 'note: ?token=ordinary-fixture';
+    const copies = ['fixture-arg+part', 'fixture-inline-fragment', 'fixture-env+part', 'fixture-overlap', 'fixture-env-overlap',
+      'fixture-socket-arg+part', 'fixture-socket-env+part'];
+    const document = parseDocument(original);
+    document.setIn(server, {
+      command: 'demo',
+      args: [
+        'package-fixture', 'postgresql://app:fixture-arg%2Bpart@mcp.invalid/db',
+        '--url=https://mcp.invalid/mcp#api_key=fixture-inline-fragment',
+        '--token=https://mcp.invalid/mcp?token=fixture-overlap',
+        '--mode', publicUrl, reference, urlLikeNote, '[REDACTED]',
+        'postgresql:///db?password=fixture-socket-arg%2Bpart',
+      ],
+      env: {
+        ENDPOINT: 'postgresql://app:fixture-env%2bpart@mcp.invalid/db',
+        SOCKET_ENDPOINT: 'postgresql:///db?password=fixture-socket-env%2bpart',
+        SERVICE_TOKEN: 'https://mcp.invalid/mcp#auth=fixture-env-overlap',
+        PUBLIC_URL: publicUrl,
+        REFERENCE_URL: reference,
+        LITERAL: '[REDACTED]',
+        INLINE_COPY: 'prefix-fixture-inline-fragment',
+        ENV_COPY: 'prefix-fixture-env+part',
+      },
+    });
+    document.setIn(copyPath, 'prefix-fixture-arg+part');
+    const source = document.toString();
+    const { content } = protectSettingsYaml(source, file);
+    const protectedDraft = parseDocument(content);
+    const parsed = parse(content);
+    const protectedServer = file === 'runtime.yaml' ? parsed.mcp.servers.demo : parsed.mcp_servers.demo;
+    expect.soft(protectedServer.args).toEqual([
+      'package-fixture', '[REDACTED]', '[REDACTED]', '[REDACTED]', '--mode', publicUrl, reference, urlLikeNote, '[REDACTED]',
+      '[REDACTED]',
+    ]);
+    expect.soft(protectedServer.env).toEqual({
+      ENDPOINT: '[REDACTED]', SOCKET_ENDPOINT: '[REDACTED]', SERVICE_TOKEN: '[REDACTED]',
+      PUBLIC_URL: publicUrl, REFERENCE_URL: reference, LITERAL: '[REDACTED]',
+      INLINE_COPY: expect.stringMatching(/^\[REDACTED:copy:/u),
+      ENV_COPY: expect.stringMatching(/^\[REDACTED:copy:/u),
+    });
+    expect(protectedDraft.getIn(copyPath)).toMatch(/^\[REDACTED:copy:/u);
+    expect(JSON.stringify(projectModelValues(content, file, new Set()))).not.toMatch(/fixture-(?:arg|inline|env|overlap|socket)/u);
+
+    const credentials = settingsCredentialValues([[file, source]]);
+    for (const copy of copies) {
+      const related = protectSettingsYaml(`model: prefix-${copy}\n`, 'config.yaml', credentials).content;
+      expect(parse(related).model).toMatch(/^\[REDACTED:copy:/u);
+    }
+    const directory = '/fixture/global';
+    const targetFile = file === 'runtime.yaml' ? 'config.yaml' : 'runtime.yaml';
+    const { savedSettings } = savedSettingsContext(directory, { scope: 'global', directory, file: targetFile }, {
+      globalConfig: { content: file === 'config.yaml' ? source : '', revision: 'fixture' },
+      globalRuntime: { content: file === 'runtime.yaml' ? source : 'version: 1\n', revision: 'fixture' },
+      projectConfig: undefined,
+      projectRuntime: undefined,
+    }, new Set(), credentials);
+    const mcpKey = file === 'runtime.yaml' ? 'mcp' : 'mcp_servers';
+    expect(savedSettings[file].fields[mcpKey]).toMatchObject({ global: parsed[mcpKey] });
+    expect(JSON.stringify(savedSettings)).not.toMatch(/fixture-(?:arg|inline|env|overlap|socket)/u);
+    const proposal = applySettingsYamlPatch(content, { op: 'replace', path: enabled, value: false }, file);
+    expect(restoreSettingsYaml(source, proposal.content, file)).toBe(source.replace('enabled: true', 'enabled: false'));
+    const relocated = parseDocument(content);
+    relocated.setIn([...server, 'args', 1], publicUrl);
+    relocated.setIn([...server, 'args', 5], '[REDACTED]');
+    expect(() => restoreSettingsYaml(source, relocated.toString(), file)).toThrow(ProtectedSettingsError);
+    protectedDraft.setIn([...server, 'env', 'ENDPOINT'], publicUrl);
+    expect(() => restoreSettingsYaml(source, protectedDraft.toString(), file)).toThrow(ProtectedSettingsError);
+  });
+
+  it.each([
+    {
       name: 'legacy userinfo', file: 'config.yaml', path: ['provider_options', 'codex', 'base_url'],
       copyPath: ['model'], url: 'https://fixture-user:fixture-pass%2Bpart@provider.invalid/v1', copy: 'fixture-pass+part',
     },
