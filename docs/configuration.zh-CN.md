@@ -292,6 +292,8 @@ daemon:
       gh: ${WORKER_GH_TOKEN}
       providers:
         openai: ${WORKER_OPENAI_KEY}
+    exclude_repositories:
+      - example-org/*
 ```
 
 | 字段 | 值与行为 |
@@ -302,8 +304,9 @@ daemon:
 | `daemon.remote_worker.credentials.git` | Git 令牌的环境变量引用，供任务子进程的 Git credential helper 使用 |
 | `daemon.remote_worker.credentials.gh` | gh 令牌的环境变量引用，作为任务子进程的 `GH_TOKEN` 和 `GITHUB_TOKEN` 传入 |
 | `daemon.remote_worker.credentials.providers` | 下表中 provider 认证的环境变量引用 |
+| `daemon.remote_worker.exclude_repositories` | 不向远程 worker 分配任务的仓库。单个仓库写作 `owner/repository`，某个 owner 或组下的全部仓库写作 `owner/*`。HTTPS 和 SSH 均按 origin URL 的路径匹配，忽略主机和大小写。省略时不排除任何仓库 |
 
-省略 `remote_worker` 时不启动网络监听。即使明确指定内置上限，也不会超过项目的 `concurrency`。PR 合并任务和没有 origin 的任务仅由内置 worker 执行；内置上限为0时无法推进。在 daemon 机器上用 `takt worker list` 查看注册名称和上限，通过 [worker CLI](./cli-reference.zh-CN.md#worker) 管理注册。没有直接在 YAML 中编辑注册列表的设置。
+省略 `remote_worker` 时不启动网络监听。即使明确指定内置上限，也不会超过项目的 `concurrency`。PR 合并任务、没有 origin 的任务以及 `exclude_repositories` 所列仓库的任务仅由内置 worker 执行；内置上限为0时无法推进。已在远程 worker 上执行过的任务不能转到内置 worker，因此排除其仓库后重试会一直等待；请删除该任务后重新添加。在 daemon 机器上用 `takt worker list` 查看注册名称和上限，通过 [worker CLI](./cli-reference.zh-CN.md#worker) 管理注册。没有直接在 YAML 中编辑注册列表的设置。
 
 使用 `port: 0` 时，可在 `~/.takt/daemon-logs/*.json` 的启动 info 记录的 `message` 中查看实际监听端口。设置 `TAKT_CONFIG_DIR` 后，保存位置为 `$TAKT_CONFIG_DIR/daemon-logs/*.json`。请将 `Daemon started (12345), worker port: 49152` 中的 PID 与当前 daemon 的 PID 核对。手动启动（`takt daemon --resident`）和自动启动都会写入此记录。使用监听主机和记录的端口组成 worker URL，例如主机 `127.0.0.1` 和端口 `49152` 对应 `http://127.0.0.1:49152`。连接 localhost 以外的地址必须使用 HTTPS。使用反向代理时，worker 应连接代理的公开 HTTPS URL，由代理转发到 daemon 内部的监听主机和端口；公开端口可能与日志记录的内部端口不同。
 

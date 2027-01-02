@@ -247,7 +247,12 @@ export class GlobalConfigManager {
       prSummary: parsed.pr_summary,
       daemon: parsed.daemon === undefined ? undefined : {
         managerGithubAccounts: parsed.daemon.manager_github_accounts,
-        remoteWorker: parsed.daemon.remote_worker,
+        remoteWorker: parsed.daemon.remote_worker === undefined ? undefined : {
+          host: parsed.daemon.remote_worker.host,
+          port: parsed.daemon.remote_worker.port,
+          credentials: parsed.daemon.remote_worker.credentials,
+          excludeRepositories: parsed.daemon.remote_worker.exclude_repositories,
+        },
         builtinWorker: parsed.daemon.builtin_worker === undefined ? undefined : {
           concurrency: parsed.daemon.builtin_worker.concurrency,
         },

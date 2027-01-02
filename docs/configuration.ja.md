@@ -304,6 +304,8 @@ daemon:
       gh: ${WORKER_GH_TOKEN}
       providers:
         openai: ${WORKER_OPENAI_KEY}
+    exclude_repositories:
+      - example-org/*
 ```
 
 | フィールド | 値と動作 |
@@ -314,8 +316,9 @@ daemon:
 | `daemon.remote_worker.credentials.git` | Git トークンの環境変数参照。タスク子環境の Git credential helper で使う |
 | `daemon.remote_worker.credentials.gh` | gh トークンの環境変数参照。タスク子環境の `GH_TOKEN` と `GITHUB_TOKEN` に渡す |
 | `daemon.remote_worker.credentials.providers` | 下表の provider 認証情報の環境変数参照 |
+| `daemon.remote_worker.exclude_repositories` | リモート worker にタスクを割り当てないリポジトリ。1件なら `owner/repository`、owner やグループの配下すべてなら `owner/*` と書く。HTTPS・SSH とも origin の URL のパスで照合し、ホストと大文字・小文字は区別しない。未指定ならどのリポジトリも除外しない |
 
-`remote_worker` を省略するとネットワーク待受は開始しません。組み込み上限を明示しても、プロジェクト側の `concurrency` を超えて実行しません。PRマージ用タスクと origin のないタスクは組み込み限定で、組み込み上限が0だと進みません。登録済み worker の名前と上限は daemon 側の `takt worker list` で確認し、登録・削除は [worker CLI](./cli-reference.ja.md#worker)で行います。登録一覧を YAML に直接書く設定はありません。
+`remote_worker` を省略するとネットワーク待受は開始しません。組み込み上限を明示しても、プロジェクト側の `concurrency` を超えて実行しません。PRマージ用タスク、origin のないタスク、`exclude_repositories` に指定したリポジトリのタスクは組み込み限定で、組み込み上限が0だと進みません。一度リモート worker で実行したタスクは組み込みへ移せないため、リポジトリを除外した後に再試行すると待機したままになります。その場合はタスクを削除して追加し直してください。登録済み worker の名前と上限は daemon 側の `takt worker list` で確認し、登録・削除は [worker CLI](./cli-reference.ja.md#worker)で行います。登録一覧を YAML に直接書く設定はありません。
 
 `port: 0` の実ポートは `~/.takt/daemon-logs/*.json` にある起動infoの `message` で確認できます。`TAKT_CONFIG_DIR` を指定した場合の保存先は `$TAKT_CONFIG_DIR/daemon-logs/*.json` です。`Daemon started (12345), worker port: 49152` のPIDを現在の daemon のPIDと照合してください。手動起動（`takt daemon --resident`）と自動起動の両方で記録されます。待受ホストと記録されたポートから worker の接続URLを作ります。たとえばホストが `127.0.0.1` で実ポートが `49152` なら `http://127.0.0.1:49152` です。localhost以外への接続にはHTTPSが必要です。リバースプロキシを使う場合は公開HTTPS URLを worker に指定し、daemon内部の待受ホストと実ポートへ転送します。公開ポートとログに記録された内部ポートは異なる場合があります。
 

@@ -6,7 +6,7 @@ import { GoalStore } from '../../infra/goals/store.js';
 import { toTaskInfo } from '../../infra/task/mapper.js';
 import { isGoalPaused } from '../../infra/goals/state.js';
 import { resolveManagerConfig } from '../../infra/config/managerConfig.js';
-import { invalidateGlobalConfigCache, resolveConfigValue, resolveWorkflowConfigValues } from '../../infra/config/index.js';
+import { invalidateGlobalConfigCache, loadGlobalConfig, resolveConfigValue, resolveWorkflowConfigValues } from '../../infra/config/index.js';
 import { acquireProjectExecutionLock, getProjectExecutionOwner, ProjectExecutionAlreadyRunningError,
   type ProjectExecutionLock } from '../../infra/task/project-execution-lock.js';
 import { saveManagerEvent } from '../../infra/goals/events.js';
@@ -83,7 +83,8 @@ export class BuiltinProjectRuntime implements WorkerProject {
       (task, executionId) => prepareRemoteExecutionInput(cwd, task, executionId),
       (push, deadlineAt) => this.pushRemoteClaimBase(push, deadlineAt),
       this.ciWait.isWaiting,
-      (task, command) => this.reviews.receive(task, command));
+      (task, command) => this.reviews.receive(task, command),
+      () => loadGlobalConfig().daemon?.remoteWorker?.excludeRepositories ?? []);
   }
 
   private resolveConfig(): { concurrency: number; ignoreExceed: boolean } {

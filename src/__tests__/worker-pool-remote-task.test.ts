@@ -54,7 +54,7 @@ afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
 function fixture(previousGeneration = 0,
   prepareInput = vi.fn((_task: unknown, _executionId: string) => goalRecord().acceptanceCriteriaVersion),
-  withClaimPush = (push: (signal?: AbortSignal) => Promise<void>) => push()) {
+  withClaimPush = (push: (signal?: AbortSignal) => Promise<void>) => push(), excluded?: readonly string[]) {
   let state: TasksFileData = TasksFileSchema.parse({ tasks: [{ name: 'T', content: 'work', goal_id: goalRecord().id,
     status: 'pending', started_at: null, completed_at: null, created_at: '2026-11-13T00:00:00Z',
     ...(previousGeneration === 0 ? {} : { assignment_generation: previousGeneration }) }] });
@@ -65,7 +65,8 @@ function fixture(previousGeneration = 0,
     if (result !== undefined) state = TasksFileSchema.parse(result);
     return structuredClone(state);
   });
-  const lifecycle = new RemoteTaskLifecycle('/project', store, prepareInput, withClaimPush);
+  const lifecycle = new RemoteTaskLifecycle('/project', store, prepareInput, withClaimPush, undefined, undefined,
+    excluded === undefined ? undefined : () => excluded);
   const claim = { kind: 'claim' as const, taskName: 'T', workerId: 'w1', registrationGeneration: randomUUID(), requestId: 'r1', leaseExpiresAt: 60_000 };
   return { lifecycle, claim, store, prepareInput, state: () => state };
 }
@@ -233,6 +234,42 @@ it.each(['https://example.test/repo.git', 'https://fixture:credential@example.te
     expect(f.state().tasks[0]!.remote_assignment!.origin).toBe('https://example.test/repo.git');
     expect(JSON.stringify(reply)).not.toMatch(/fixture|credential/);
   });
+
+it.each([
+  ['https://github.com/example-org/app.git', 'example-org/*'],
+  ['https://fixture:credential@github.com/example-org/app', 'example-org/app'],
+  ['git@github.com:example-org/app.git', 'example-org/*'],
+  ['ssh://git@github.com/example-org/app.git', 'example-org/app'],
+  ['git@github.com:Example-Org/App.git', 'example-org/app'],
+  ['https://github.com/example-org/app', 'EXAMPLE-ORG/*'],
+  ['https://github.com/example-org/.github', 'example-org/*'],
+  ['https://gitlab.com/example-org/team/app.git', 'example-org/*'],
+  ['git@github_work:example-org/app.git', 'example-org/*'],
+  ['ssh://git@github_work/example-org/app.git', 'example-org/app'],
+  ['g:example-org/app.git', 'example-org/*'],
+  ['git@[::1]:example-org/app.git', 'example-org/*'],
+])('keeps %s off remote workers when %s is excluded', async (origin, pattern) => {
+  doubles.git.mockResolvedValue({ output: Buffer.from(`${origin}\n`), code: 0, truncated: false });
+  const f = fixture(0, undefined, undefined, ['example-user/other', pattern]);
+  expect(await f.lifecycle.origin()).toBeUndefined();
+  expect(await f.lifecycle.request(f.claim, () => 1)).toEqual({ kind: 'claim', assignment: null });
+  expect(f.state().tasks[0]!.status).toBe('pending');
+  expect(f.prepareInput).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['https://github.com/example-org-2/app.git', ['example-org/*']],
+  ['git@github.com:example-org/app-2.git', ['example-org/app']],
+  ['/srv/git/example-org/app.git', ['example-org/*']],
+  ['git@github_work:example-org-2/app.git', ['example-org/*']],
+  ['git@github.com:example-org/app.git', []],
+  ['git@github.com:example-org/app.git', undefined],
+])('offers %s to remote workers when the exclusions are %j', async (origin, excluded) => {
+  doubles.git.mockResolvedValue({ output: Buffer.from(`${origin}\n`), code: 0, truncated: false });
+  const f = fixture(0, undefined, undefined, excluded);
+  expect(await f.lifecycle.origin()).toBe(origin);
+  expect(await f.lifecycle.request(f.claim, () => 1)).toMatchObject({ kind: 'claim', assignment: { origin } });
+});
 
 it('rejects an unparseable HTTP origin without exposing its userinfo in the error', async () => {
   doubles.git.mockResolvedValue({ output: Buffer.from('https://fixture:credential@['), code: 0, truncated: false });

@@ -373,6 +373,32 @@ describe('daemon remote worker configuration', () => {
     expect(saved).toHaveProperty('daemon.builtin_worker.concurrency', 0);
   });
 
+  it('preserves repositories excluded from remote workers through a save', async () => {
+    const { loadGlobalConfig, saveGlobalConfig } = await import('../infra/config/global/globalConfig.js');
+    const { readDaemonConfiguration } = await import('../features/daemon/configuration.js');
+    const configPath = join(isolatedGlobalConfigDir, 'config.yaml');
+    writeFileSync(configPath, 'language: en\ndaemon:\n  remote_worker:\n    host: 127.0.0.1\n    port: 43210\n    credentials:\n      git: ${GIT_TOKEN}\n    exclude_repositories:\n      - example-org/*\n      - example-user/app\n');
+    invalidateGlobalConfigCache();
+
+    const loaded = loadGlobalConfig();
+    expect(loaded.daemon?.remoteWorker?.excludeRepositories).toEqual(['example-org/*', 'example-user/app']);
+    saveGlobalConfig(loaded);
+    expect(await readDaemonConfiguration(configPath)).toHaveProperty('daemon.remote_worker', {
+      host: '127.0.0.1', port: 43210, credentials: { git: '${GIT_TOKEN}' },
+      exclude_repositories: ['example-org/*', 'example-user/app'],
+    });
+  });
+
+  it.each(['example-org', '*', '*/app', 'example-org/app*', 'https://github.com/example-org/app', 'example-org/app.git',
+    './example-org/app', '../*', 'example-org/./app', 'example-org/..'])(
+    'rejects %s as a repository excluded from remote workers', async (pattern) => {
+      const { loadGlobalConfig } = await import('../infra/config/global/globalConfig.js');
+      writeFileSync(join(isolatedGlobalConfigDir, 'config.yaml'),
+        `language: en\ndaemon:\n  remote_worker:\n    host: 127.0.0.1\n    port: 43210\n    exclude_repositories:\n      - '${pattern}'\n`);
+      invalidateGlobalConfigCache();
+      expect(() => loadGlobalConfig()).toThrow(/exclude_repositories/);
+    });
+
   it('keeps the remote listener absent when no remote worker configuration was supplied', async () => {
     const { loadGlobalConfig, saveGlobalConfig } = await import('../infra/config/global/globalConfig.js');
     const { readDaemonConfiguration } = await import('../features/daemon/configuration.js');

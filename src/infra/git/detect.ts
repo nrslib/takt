@@ -28,6 +28,8 @@ const SCHEME_PREFIX_REGEX = /^[a-z][a-z0-9+.-]*:\/\//i;
 // scp-like syntax: [user@]host:path, with no slash before the colon. The host
 // needs two characters so that a Windows drive letter is not read as a host.
 const SCP_LIKE_URL_REGEX = /^(?:[^@/\s]+@)?([^@/:\s]{2,}):(.+)$/;
+// scp-like syntax with any host spelling, including one-letter SSH aliases and bracketed IPv6 literals.
+const SCP_LIKE_PATH_REGEX = /^(?:[^@/:\s]+@)?(?:\[[^\]/\s]+\]|[^@/:\s]+):(.+)$/;
 const REPOSITORY_PATH_SEGMENT_REGEX = /^[\w.-]+$/;
 // A hostname as it can appear in a git remote: DNS characters, or a bracketed IPv6 literal. Anything else
 // (`#`, `\`, `^`, ...) is not a host takt may put into an environment variable for gh / glab.
@@ -93,6 +95,26 @@ export function parseRemoteRepositoryUrl(url: string): RemoteRepository | undefi
   const hostname = match[1].toLowerCase();
   if (!HOSTNAME_REGEX.test(hostname)) return undefined;
   return { hostname, webHost: hostname, webScheme: 'https', path };
+}
+
+/**
+ * Repository path of a git remote URL, whatever its host is called.
+ *
+ * Unlike `parseRemoteRepositoryUrl`, this accepts SSH aliases that are not
+ * valid hostnames (`git@github_work:owner/repo`). Use it only to compare paths.
+ */
+export function parseRemoteRepositoryPath(url: string): string | undefined {
+  const trimmed = url.trim();
+  if (!SCHEME_PREFIX_REGEX.test(trimmed)) {
+    const path = SCP_LIKE_PATH_REGEX.exec(trimmed)?.[1];
+    return path === undefined ? undefined : normalizeRepositoryPathForIdentity(path);
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return REMOTE_URL_PROTOCOLS.has(parsed.protocol) ? normalizeRepositoryPathForIdentity(parsed.pathname) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**

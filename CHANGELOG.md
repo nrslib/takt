@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Keep tasks from selected repositories off remote workers with `daemon.remote_worker.exclude_repositories`.
+
 ### Changed
 
 - Choose one Director or Manager goal proposal or a batch of new proposals in the Web dialog. `/make-goal [comment]` now requests one proposal, and `/make-goals [comment]` requests a batch of new proposals. Previously, adding a comment to `/make-goal` requested a batch in Director and was treated as a regular message in Manager.

@@ -6,7 +6,7 @@
  */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { BUILTIN_RESUME_WAITING_REASON, scheduleWorkerPool, workerPoolAvailability } from '../core/worker-pool/scheduler.js';
+import { BUILTIN_RESUME_WAITING_REASON, REMOTE_UNAVAILABLE_WAITING_REASON, scheduleWorkerPool, workerPoolAvailability } from '../core/worker-pool/scheduler.js';
 import { ProjectReplySchema } from '../core/worker-pool/projectProtocol.js';
 import type { PoolProject, PoolTask, PoolWorker } from '../core/worker-pool/types.js';
 import { RemoteAssignmentSchema } from '../core/worker-pool/remoteProtocol.js';
@@ -19,7 +19,7 @@ import { TasksFileSchema, type TaskRecord, type TasksFileData } from '../infra/t
 import { goalRecord } from './helpers/goal-fixtures.js';
 
 const doubles = vi.hoisted(() => ({ git: vi.fn(), sha: vi.fn(), text: vi.fn(), goal: vi.fn(), updateGoal: vi.fn(),
-  config: vi.fn(), owner: vi.fn(), acquire: vi.fn(), terminate: vi.fn(), cleanup: vi.fn() }));
+  config: vi.fn(), owner: vi.fn(), acquire: vi.fn(), terminate: vi.fn(), cleanup: vi.fn(), globalConfig: vi.fn() }));
 vi.mock('../infra/goals/git-command.js', () => ({ runGoalGit: doubles.git, resolveGoalBranchSha: doubles.sha, goalGitText: doubles.text }));
 vi.mock('../infra/goals/store.js', () => ({ GoalStore: class { getSync = doubles.goal; update = doubles.updateGoal; } }));
 vi.mock('../infra/goals/execution-lock.js', () => ({ withGoalExecutionLock: (_cwd: string, action: () => unknown) => action() }));
@@ -30,7 +30,7 @@ vi.mock('../infra/goals/events.js', () => ({ saveManagerEvent: vi.fn() }));
 vi.mock('../infra/config/managerConfig.js', () => ({ resolveManagerConfig: doubles.config }));
 vi.mock('../infra/config/index.js', async (original) => ({
   ...await original<typeof import('../infra/config/index.js')>(),
-  invalidateGlobalConfigCache: vi.fn(), resolveWorkflowConfigValues: () => ({ concurrency: 3, ignoreExceed: false }),
+  invalidateGlobalConfigCache: vi.fn(), loadGlobalConfig: doubles.globalConfig, resolveWorkflowConfigValues: () => ({ concurrency: 3, ignoreExceed: false }),
 }));
 vi.mock('../infra/task/project-execution-lock.js', () => ({ acquireProjectExecutionLock: doubles.acquire,
   getProjectExecutionOwner: doubles.owner, ProjectExecutionAlreadyRunningError: class extends Error {},
@@ -109,6 +109,7 @@ beforeEach(() => {
   doubles.text.mockResolvedValue('b'.repeat(40));
   doubles.goal.mockReturnValue(goalRecord());
   doubles.config.mockReturnValue({ autoRun: true });
+  doubles.globalConfig.mockReturnValue({});
   doubles.terminate.mockResolvedValue(undefined);
   doubles.cleanup.mockResolvedValue(undefined);
   warnings = [];
@@ -167,6 +168,25 @@ it('rejects a remote claim if the task becomes a local resume retry before the l
     requestId: 'r1', leaseExpiresAt: 60_000 }, () => 1)).toEqual({ kind: 'claim', assignment: null });
   expect(state.tasks[0]).toMatchObject({ status: 'pending', source_run_slug: 'old-run', resume_mode: 'retry' });
   expect(state.tasks[0]!.remote_assignment).toBeUndefined();
+});
+
+it('assigns tasks of a repository excluded from remote workers only to the builtin worker', async () => {
+  useTasks([pendingRecord('new'), pendingRecord('remote retry', { remote_assignment: remoteRetryAssignment('remote retry') })]);
+  doubles.git.mockResolvedValue({ output: Buffer.from('git@github.com:example-org/app.git\n'), code: 0, truncated: false });
+  doubles.globalConfig.mockReturnValue({ daemon: { remoteWorker: { host: '127.0.0.1', port: 1, excludeRepositories: ['example-org/*'] } } });
+  const builtin: PoolWorker = { name: 'builtin', kind: 'builtin', concurrency: 1 };
+  const runtime = new BuiltinProjectRuntime('/project', vi.fn(), vi.fn(), true);
+  try {
+    const work = await runtime.inspect();
+    if (!('tasks' in work)) throw new Error('Expected a work snapshot');
+    const tasks: PoolTask[] = work.tasks.map((task) => ({ ...task, projectId: '/project' }));
+    const input = { projects: [project], pendingTasks: tasks, activeAssignments: [] };
+    expect(scheduleWorkerPool({ ...input, workers: [remoteWorker] })).toEqual([]);
+    expect(scheduleWorkerPool({ ...input, workers: [remoteWorker, builtin] }))
+      .toEqual([{ projectId: '/project', taskName: 'new', workerName: 'builtin' }]);
+    const retry = tasks.find((task) => task.taskName === 'remote retry')!;
+    expect(workerPoolAvailability(retry, project, [remoteWorker, builtin], [])).toEqual({ reason: REMOTE_UNAVAILABLE_WAITING_REASON });
+  } finally { await runtime.close(); }
 });
 
 it('explains that a local resume retry waits for the builtin worker when its concurrency is 0', () => {

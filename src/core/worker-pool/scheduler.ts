@@ -3,6 +3,9 @@ import type { PoolAssignment, PoolProject, PoolTask, PoolWorker } from './types.
 /** The waiting reason for a retry that resumes a local run while the builtin worker has no slot. */
 export const BUILTIN_RESUME_WAITING_REASON = 'Waiting for the builtin worker: this retry resumes a run saved on the daemon machine, and the builtin worker concurrency is 0';
 
+/** The waiting reason for a task bound to remote workers whose repository they cannot use. */
+export const REMOTE_UNAVAILABLE_WAITING_REASON = 'No executable worker is available: this task already ran on a remote worker, but its repository has no origin or is excluded from remote workers';
+
 export function workerPoolAvailability(task: PoolTask, project: PoolProject, workers: readonly PoolWorker[],
   assignments: readonly PoolAssignment[]): { worker?: PoolWorker; reason?: string } {
   const eligible = workers.filter((worker) => ((!task.mergeTask && !task.builtinOnly) || worker.kind === 'builtin')
@@ -11,6 +14,7 @@ export function workerPoolAvailability(task: PoolTask, project: PoolProject, wor
     && (worker.kind === 'builtin' || task.origin !== undefined)
     && (worker.concurrency === undefined && worker.kind === 'builtin' || (worker.concurrency ?? 0) > 0));
   if (eligible.length === 0) {
+    if (task.remoteOnly && !task.builtinOnly && task.origin === undefined) return { reason: REMOTE_UNAVAILABLE_WAITING_REASON };
     return task.builtinOnly === true
       ? { reason: BUILTIN_RESUME_WAITING_REASON }
       : { reason: 'No executable worker is available: worker concurrency is 0' };
