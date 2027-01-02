@@ -114,6 +114,7 @@ export async function createV2Transport(
         }
       }
       if (input.sessionID !== undefined) {
+        input.validateSession?.();
         const session = await client.session.get({ sessionID: input.sessionID }, options);
         if (session.location.directory !== input.directory) throw new Error('OpenCode v2 session belongs to a different directory');
         if (session.model !== undefined) {
@@ -159,6 +160,7 @@ export async function createV2Transport(
         const messages: OpenCodeMessage[] = [];
         let cursor: string | undefined;
         do {
+          input.validateSession?.();
           const page = await client.message.list({ sessionID: input.sessionID, limit: 100, ...(cursor === undefined ? { order: 'asc' as const } : { cursor }) }, options);
           messages.push(...page.data.filter((message) => !sessionStateMessageTypes.has(message.type)).map(messageFromV2));
           cursor = page.cursor.next ?? undefined;
@@ -204,8 +206,10 @@ export async function createV2Transport(
         const deniedActions = new Set(Object.keys(tools).filter((tool) => tool !== 'skill')
           .map((tool) => tool === 'write' || tool === 'patch' ? 'edit' : tool)
           .filter((action) => !actions.has(action)));
+        input.validateSession?.();
         const session = await client.session.get({ sessionID: input.sessionID }, options);
         if (session.location.directory !== input.directory) throw new Error('OpenCode v2 session belongs to a different directory');
+        input.validateSession?.();
         await client.session.update({
           sessionID: input.sessionID,
           permissions: [
@@ -227,12 +231,17 @@ export async function createV2Transport(
             }),
           } },
         }, options);
+        input.validateSession?.();
         await client.session.switchAgent({ sessionID: input.sessionID, agent: input.agent }, options);
+        input.validateSession?.();
         await client.session.switchModel({ sessionID: input.sessionID, model: {
           providerID: input.model.providerID, id: input.model.modelID, ...(input.variant === undefined ? {} : { variant: input.variant }),
         } }, options);
         const text = input.parts.map((part) => part.text).join('\n');
-        await client.session.prompt({ sessionID: input.sessionID, text }, options);
+        input.validateSession?.();
+        const sent = client.session.prompt({ sessionID: input.sessionID, text }, options);
+        input.onPromptDispatch?.();
+        await sent;
       },
       async abort(input, options) {
         await client.session.interrupt({ sessionID: input.sessionID }, options);
@@ -240,7 +249,9 @@ export async function createV2Transport(
         return { data: true };
       },
       async summarize(input, options) {
+        input.validateSession?.();
         await client.session.switchModel({ sessionID: input.sessionID, model: { providerID: input.providerID, id: input.modelID } }, options);
+        input.validateSession?.();
         await client.session.compact({ sessionID: input.sessionID }, options);
       },
     },

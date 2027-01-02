@@ -1,3 +1,4 @@
+import { SessionDiscardedBeforeDispatch } from '../shared/types/session-dispatch.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
@@ -996,6 +997,18 @@ describe('callClaudeHeadless', () => {
     stubSpawn({ stderrChunks: ['HTTP 429: Too Many Requests'], closeCode: 1 });
     const result = await callClaudeHeadless('manager', 'private text', { cwd: '/tmp', callerManagedSession: true });
     expect(result.status).toBe('rate_limited'); expect(spawn).toHaveBeenCalledOnce();
+  });
+
+  it('does not retry a Phase 1 handoff after a transient CLI failure', async () => {
+    vi.useFakeTimers();
+    stubSpawn({ stderrChunks: ['HTTP 429: Too Many Requests'], closeCode: 1 });
+    const { call } = new ClaudeHeadlessProvider().setup({ name: 'reviewer' });
+    const pending = call('Continue from the handoff.', { cwd: '/tmp', sessionRetryPolicy: 'single_attempt' });
+
+    await vi.runAllTimersAsync();
+
+    expect(await pending).toMatchObject({ status: 'rate_limited' });
+    expect(spawn).toHaveBeenCalledOnce();
   });
 
   it('失敗resultの429は8回の待機後に error_text source で返す', async () => {
@@ -2227,6 +2240,22 @@ describe('callClaudeHeadless', () => {
     } finally {
       rmSync(configDirectory, { recursive: true, force: true });
     }
+  });
+
+  it('rejects a resume discarded during the skills capability check', async () => {
+    const sessionId = 'claude-old';
+    let discarded = false;
+    const markDispatched = vi.fn();
+    assertClaudeSkillsDisableSupportedMock.mockImplementationOnce(async () => { discarded = true; });
+    await expect(callClaudeHeadless('coder', 'prompt', {
+      cwd: '/repo', sessionId, skillsEnabled: false,
+      sessionDispatchGuard: {
+        validate(id) { if (discarded && id === sessionId) throw new SessionDiscardedBeforeDispatch(id); },
+        markDispatched,
+      },
+    })).rejects.toBeInstanceOf(SessionDiscardedBeforeDispatch);
+    expect(spawn).not.toHaveBeenCalled();
+    expect(markDispatched).not.toHaveBeenCalled();
   });
 
   it('keeps explicitly enabled skills without adding unrelated restrictions', async () => {

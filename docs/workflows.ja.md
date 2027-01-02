@@ -109,7 +109,11 @@ section map は任意です。facet は bare name で直接参照できます（
 
 `policy` と `knowledge` は、`$param` 展開後、さらに `include` / `extends` を展開した後の内容が同じファセットについて、最初の指定だけを残し、出現順を保ちます。参照名やパス、ファイル・インライン定義の違いにかかわらず、展開後の内容が同じなら1回だけ組み込みます。同じ実パスを参照していても、参照元の層によって `include` / `extends` の解決結果が異なる場合は両方を保持します。`instruction` の繰り返しと、ファセット内部の `{{include:...}}` の繰り返しは保持します。
 
-policy ファイルでは、常に残すルール本文とは別に、独立した1行の `{{machine_check:<namespace>/<name>}}` で検査を関連付けられます。directive は check ID を検証し、結果への参照を登録します。検査の `check.yaml` に説明を登録すると、作業エージェントに共通の説明と差分に含まれる言語の説明を渡します。読み取り専用レビューで必須検査の証跡と現在のソースが一致した範囲には `Machine Checked（id: <namespace>/<name>）` を表示します。結果の読み方はレビュープロンプトの `Machine check results` にまとめて表示します。同梱 check の ID は同梱定義で検証します。カスタム check の directive と実行用 binding は global / project 定義も検証します。未知 ID や、文章中に `{{machine_check:custom/check}}` を埋め込むような記述は facet 解決エラーです。`verified_current_source: true` が付いた required PASS の同一構文だけ重複指摘を避け、対象外構文、NOT RUN、NOT_APPLICABLE、UNKNOWN、advisory FAIL/ERROR、exhausted 後の continue で未解消の FAIL は通常レビューします。実際の構造化結果は facet へ埋め込まず、Phase 1 / Phase 2 instruction の `Machine check results` に result/log/summary への参照とともに渡します。テストの fixture など、section map に直接渡したインライン policy 文字列では、directive の例示は文字列のまま保持します。policy 以外の facet にある directive 形式の文字列もそのまま保持します。
+policy ファイルでは、常に残すルール本文とは別に、独立した1行の `{{machine_check:<namespace>/<name>}}` で検査を関連付けられます。ディレクティブは検査 ID を検証し、その結果への参照を登録します。
+
+参照可能な先行試行にガイダンスがある場合、Phase 1 のプロンプトにはその試行で使った検査定義のガイダンスが表示されます。現在のステップに設定した検査のガイダンスは、そのステップで解決した定義に由来し、検査の実行前にも表示されます。`ai-antipattern/redundant-optional-call` などの検査では、ディレクティブだけでも `policy_reference` としてガイダンスが表示されます。読み取り専用レビューで `ai-antipattern/empty-catch` を参照し、その ID の参照可能な先行試行も現在の検査設定もない場合、`current_results` には `NOT_RUN` と空の試行一覧が表示されます。この場合、その検査のガイダンスは表示されません。
+
+読み取り専用レビューで必須検査の証跡と現在のソースが一致した範囲には `Machine Checked（id: <namespace>/<name>）` を表示します。結果の読み方はレビュープロンプトの `Machine check results` にまとめて表示します。同梱 check の ID は同梱定義で検証します。カスタム check の directive と実行用 binding は global / project 定義も検証します。未知 ID や、文章中に `{{machine_check:custom/check}}` を埋め込むような記述は facet 解決エラーです。`verified_current_source: true` が付いた required PASS の同一構文だけ重複指摘を避け、対象外構文、NOT RUN、NOT_APPLICABLE、UNKNOWN、advisory FAIL/ERROR、exhausted 後の continue で未解消の FAIL は通常レビューします。実際の構造化結果は facet へ埋め込まず、Phase 1 / Phase 2 instruction の `Machine check results` に result/log/summary への参照とともに渡します。テストの fixture など、section map に直接渡したインライン policy 文字列では、directive の例示は文字列のまま保持します。policy 以外の facet にある directive 形式の文字列もそのまま保持します。
 
 ### ワークフロー横断ルール（`all_steps.rules`）
 
@@ -218,6 +222,14 @@ Phase 1 では TAKT が担当する完了確認を AI に案内します。ゲ�
 
 新しい決定論的検査には `machine_checks` を使います。通常 agent step、Team Leader step、parallel agent sub-step で指定できます。parallel 親、arpeggio、system、workflow-call step では拒否されます。
 
+TAKT は対応する編集ステップの作業フェーズが終わると、個別設定がなくても `ai-antipattern/empty-catch` を実行します。並列の子ステップも対象です。編集は `edit: true` で宣言するか、`edit` を省略して `required_permission_mode: edit` を指定します。Team Leader ではパートの作業後に親ステップで検査します。親の `edit: true` で対象になるほか、パートの `team_leader.part_edit` と `team_leader.part_permission_mode` でも判定します。パートで省略した値は、それぞれ親の `edit` と `required_permission_mode` を引き継ぎます。
+
+JavaScript（`.js`、`.jsx`、`.mjs`、`.cjs`）と TypeScript（`.ts`、`.tsx`、`.mts`、`.cts`）で、タスク差分が追加・変更した文もコメントもない `catch` を検出します。無関係な変更で行番号だけがずれた既存の空 `catch` は対象外です。対応するファイルに変更がなければ `NOT_APPLICABLE` を記録します。既定は `advisory` なので、検出時は `FAIL` を記録して再試行せずに次へ進みます。
+
+`.takt/runs/<run>/machine-checks/summary.json` で検査 ID を探し、参照先の結果ファイルでパス、行番号、検出理由を確認できます。`edit: false` を指定するか、`edit` を省略して `required_permission_mode: readonly` を指定したレビューでは、参照できる最新の先行入場で既定適用されたこの検査の `PASS` または `FAIL` が `upstream_results` に入ります。同梱検査を `required` で実行した `PASS` は、検査したソースと比較元が両方一致する間、現ソースの検証済み結果になります。同梱ポリシー `empty-catch-review` はこの検査を明示的に参照します。同梱ステップ定義 `simple-coding-review` はこのポリシーを使います。カスタムポリシーから明示的に参照する場合は、独立した行に `{{machine_check:ai-antipattern/empty-catch}}` を書いてください。
+
+同じ ID の明示指定が適用されるステップでは、その指定を優先します。レビューには実行した定義の検査結果と、その定義にガイダンスがあればガイダンスも渡ります。明示指定でカスタム定義を使った場合の `FAIL` は、その検査が返した理由で報告されます。指定方法と候補の評価は以下を参照してください。[設定](configuration.ja.md)・[機械検査候補の評価](testing/machine-check-candidates.md)
+
 ```yaml
 machine_checks:
   - uses: ai-antipattern/redundant-optional-call
@@ -228,7 +240,9 @@ machine_checks:
 
 同梱の `ai-antipattern/redundant-optional-call` は構文に一致する呼び出しを検出し、呼び出しの意味は呼び出し先に依存するため、既定は `advisory` です。上の例では `required` を明示的に選んでいます。既定では再試行や遷移の阻止をせず、検出結果を Phase 2 と reviewer に渡します。
 
-`uses` は、同梱の `builtins/checks/`、global `~/.takt/checks/`、project `.takt/checks/` 配下を再帰的に読んだ定義から同じ形式で ID を解決します。ID は namespace 付きの小文字名です。`<ID>/check.yaml` または単一ファイルの `<ID>.yaml` / `<ID>.yml` と一致する必要があります。未知 ID、path と name の不一致、全 override 適用後の重複、無効な条件、symlink による外部参照、任意の source 間の同名定義は workflow 読み込みエラーになり、global や project が別の定義を黙って上書きすることはありません。step fragment にも `machine_checks` を書け、参照と command 許可は fragment 展開後に検証されます。
+`uses` は、同梱の `builtins/checks/`、グローバルの `~/.takt/checks/`、プロジェクトの `.takt/checks/` 配下を再帰的に読んだ定義から ID を解決します。ID は名前空間付きの小文字名です。`<ID>/check.yaml` または単一ファイルの `<ID>.yaml` / `<ID>.yml` と一致する必要があります。未知の ID、パスと名前の不一致、全 override 適用後の指定の重複、無効な条件、シンボリックリンクによる外部参照はワークフローの読み込みエラーになります。ステップ断片にも `machine_checks` を書けます。参照とコマンドの実行許可は断片の展開後に検証します。
+
+`uses: ai-antipattern/empty-catch` を明示し、プロジェクトまたはグローバルに同名の定義が1件だけある場合はその定義を使います。カスタムコマンドの実行には許可が必要です。同じ ID の明示指定が適用されない編集ステップでは同梱の `advisory` 検査を使います。この例外以外の同名定義は読み込みエラーになります。たとえば、別々のプロジェクトとグローバルの検査ディレクトリに `ai-antipattern/empty-catch` がある場合はエラーです。
 
 project の `.takt` は別の実ディレクトリへの symlink にできます。`checks/` とその配下には実ディレクトリと実ファイルを置いてください。global と project が同じ checks ディレクトリを共有する場合は一度だけ読み込みます。
 
@@ -250,7 +264,7 @@ guidance:
 defaults: {scope: task_diff, enforcement: advisory}
 ```
 
-共通の説明はエージェントの作業開始前に渡し、現在のタスク差分に含まれる言語については説明を追加します。実行先のない言語も説明を登録できます。読み取り専用レビューで必須の組み込み検査の証跡と現在のソースの一致を確認できた場合は、その範囲だけ `Machine Checked` を表示します。共通の注意事項と検査対象外の言語の説明は引き続き渡します。
+Phase 1 のプロンプトにガイダンスを表示するときは、選択された定義の共通ガイダンスに、現在のタスク差分に含まれる言語のガイダンスを加えます。実行先のない言語も説明を登録できます。読み取り専用レビューで必須の組み込み検査の証跡と現在のソースの一致を確認できた場合は、その範囲だけ `Machine Checked` を表示します。共通の注意事項と検査対象外の言語の説明は引き続き渡します。
 
 相対参照の起点は `check.yaml` のディレクトリです。スクリプトと説明はディレクトリ内の実ファイルを指定します。スクリプトは `interpreter` の引数として渡し、作業ディレクトリを実行時の ProjectRoot にします。実行バンドルに同梱するのは指定したスクリプト本体です。発行元のファイルを更新・削除した後も保存した実行バンドルを使えます。対象リポジトリのファイルは作業ディレクトリから参照します。Node の `.js` と拡張子なしのスクリプトは発行元のモジュール形式を引き継ぎます。YAML を `script` に指定すると実行用の資産として扱い、そのファイルを検査定義として読み込みません。指定した interpreter を起動できない場合は ERROR になります。カスタムの外部コマンドには `workflow_machine_checks.custom_scripts: true` が必要です。
 
@@ -260,12 +274,12 @@ defaults: {scope: task_diff, enforcement: advisory}
 
 ### 単一ファイルの検査を定義する
 
-外部 YAML は strict schema です。
+外部 YAML は strict schema です。`executor.type: builtin` を使う場合は `executor.check` に `redundant_optional_call` または `empty_catch` を指定します。ワークフローの `uses: ai-antipattern/empty-catch` は検査 ID の指定です。プロジェクトまたはグローバルに同名定義が1件あればその定義を使い、なければ同梱定義を使います。カスタムコマンドの実行には許可が必要です。この ID の明示指定が適用されない編集ステップでは同梱の `advisory` 検査を使います。
 
 ```yaml
 name: project/existing-script
 executor:
-  type: command               # command、または builtin + check: redundant_optional_call
+  type: command
   command: ./.takt/quality-gates/check.sh
   cwd: .                      # 任意。相対パスは実行時の ProjectRoot を基準に解決
   timeout_ms: 300000           # 任意。1..2147483647（Node.js timer 上限）
@@ -291,7 +305,7 @@ defaults:
 
 required は PASS または NOT_APPLICABLE で継続します。FAIL は finding と正確な result/stdout/stderr path を同じ編集 step へ戻します。`max_attempts` は check ごと・同じ編集入場ごとの FAIL 時の停止しきい値であり、総実行回数の上限ではありません。後続 check の FAIL で同じ step を再実行するときは先行の PASS 済み check も再実行するため、その `attempt` は `max_attempts` を超えることがあります。既定の `on_exhausted: abort` では、`max_attempts` 回目の FAIL 後にレポート生成・rule 判定・loop monitor・AI レビューを行わず ABORT します。最終 `workflow:abort` は専用の `machine_check` kind を使い、check ID・試行回数・成果物参照を含む最終証跡を構造化して保持するため、通常の agent `step_error` と区別できます。同じ kind と sanitize 済み証跡を execution state・terminal payload・`.takt/runs/<run>/meta.json` の `failure` に保持し、再読み込み時にも検証します。`on_exhausted: continue` の場合は、status FAIL、`exhausted: true`、全試行の証跡を保持したまま Phase 2 と後続 reviewer へ進みます。PASS に偽装せず、最初から差し戻さない advisory とも区別します。証跡保存失敗を含む required の ERROR は即 ABORT です。advisory は再試行も transition 阻止もせず、PASS / FAIL / NOT_APPLICABLE / ERROR を区別して記録し、レポート生成へ渡します。advisory binding や advisory の外部定義 default に再試行設定を書いた場合は、黙って無視せず読み込みエラーにします。scope と applicability を中断せずに解決した各試行は、private な `input.json` と、機密情報を秘匿化した private な `stdout.log`、`stderr.log`、`result.json` を `.takt/runs/<run>/machine-checks/steps/<step-slug>-<hash>/<namespace>/<name>/attempts/<NNN>/` に保存します。scope または applicability の解決中に中断した場合は `allocation.json` だけを残し、executor 中断前に保存済みの input は保持します。step 部分はファイル名向けに変換され、12 桁の hash を含みます。TAKT が check ID に秘密値を検出した場合は、成果物ディレクトリとレビュー用プロンプトに同じ安定した別名を使います。正確な保存先は `summary.json` の参照から確認してください。再入場や parallel 実行で上書きしません。再開時、JSON として読み取れてもスキーマに適合しない allocation は診断ログに警告を残して読み飛ばします。そのディレクトリは予約済みのまま扱います。scope・保存失敗は ERROR として記録し、保存できなかった成果物への参照は省略します。既に書かれた result は ERROR へ更新するか、現在の証跡から参照を外します。`result.json` には check ID、status、enforcement、attempt/max_attempts、exhausted、continue 状態、開始・終了時刻、finding、executor、cwd、終了コード/ERROR 詳細、成果物への相対参照を持たせます。保存に成功した試行は `.takt/runs/<run>/machine-checks/summary.json` から全状態・全試行を辿れ、同じ情報を Phase 2 と後続 reviewer instruction で共有します。`summary.json` 自体の保存に失敗した試行は summary から辿れるとは限りませんが、Phase 2 または終端エラーが保持する証跡と、保存済みの `result.json` は失われません。
 
-Phase 1 と Phase 2 の `Machine check results` 節は、step に check が設定されているか、policy が check を参照する場合に表示されます。`current_results` は現在の入場の結果を載せ、結果の欠落は `NOT_RUN` と表します。policy が参照する check ID ごとに、`upstream_results` は同じ run 内で参照できる最新の先行入場を載せます。review step 自体に同じ check が設定されている場合も、先行入場の結果を掲載します。全試行は `attempts`、最終結果は `latest_result` に入り、実行元 step と入場番号を確認できます。実行元と検査範囲がレビュー対象に合う場合に判断材料として使ってください。組み込み検査の最新の required PASS が読んだ対象ファイルのパスと内容が現在のタスクのレビュー範囲と一致する場合、結果グループに `verified_current_source: true` が付きます。command の PASS と内容の照合情報を持たない保存済み PASS は実行時点の証跡として参照できます。`previous_results` は設定または参照された ID のその他の先行試行のうち、記録が新しいものを最大20件表示します。全試行の履歴は `summary.json` に残ります。parallel の各分岐の結果は、並列処理が合流した後に共有できます。同じ run を再開できるよう、保存済み試行の `branch_ancestry` に分岐の由来を記録します。由来が不明な先行証跡は、合流するまで分岐内のプロンプトから除きます。
+Phase 1 と Phase 2 の `Machine check results` 節は、ステップに検査が設定されている場合、ポリシーが検査を参照する場合、読み取り専用ステップに既定検査の結果が渡る場合に表示されます。`current_results` は現在の入場の結果を載せ、結果の欠落は `NOT_RUN` と表します。ポリシーが参照する検査 ID ごとに `upstream_results` は同じ run 内で参照できる最新の先行入場を載せます。レビュー自身に同じ検査が設定されている場合も先行入場の結果が入ります。ポリシー参照もステップでの設定もない ID の場合、読み取り専用ステップに結果が渡るのは、参照できる最新の先行入場で既定適用されて `PASS` または `FAIL` だった検査です。全試行は `attempts`、最終結果は `latest_result` に入り、実行元 step と入場番号を確認できます。実行元と検査範囲がレビュー対象に合う場合に判断材料として使ってください。組み込み検査の最新の required PASS が読んだ対象ファイルのパスと内容が現在のタスクのレビュー範囲と一致する場合、結果グループに `verified_current_source: true` が付きます。タスク差分に依存する検査では差分の比較元も一致する必要があります。command の PASS と内容の照合情報を持たない保存済み PASS は実行時点の証跡として参照できます。`previous_results` は設定または参照された ID のその他の先行試行のうち、記録が新しいものを最大20件表示します。全試行の履歴は `summary.json` に残ります。parallel の各分岐の結果は、並列処理が合流した後に共有できます。同じ run を再開できるよう、保存済み試行の `branch_ancestry` に分岐の由来を記録します。由来が不明な先行証跡は、合流するまで分岐内のプロンプトから除きます。
 
 global / project の command executor には `workflow_machine_checks.custom_scripts: true` も必要です。[設定](configuration.ja.md)を参照してください。legacy の `workflow_command_gates.custom_scripts` とは独立しています。`command` は実行ファイルと quote 可能な引数であり、任意の shell program ではありません。shell 演算子や expansion は解釈しません。裸の実行ファイル名は `PATH` から解決します。相対 `PATH` 要素は command の `cwd` を基準とし、検証済みの実体パスを起動に使い、設定で指定された実行ファイル名やパスをそのまま `argv[0]` へ渡します。Windows では shell を使わないため `.cmd` / `.bat` shim は選択せず、`node.exe` などの直接実行可能な binary に script 引数を渡してください。相対指定の実行ファイルパスと `cwd` は、実行時の ProjectRoot（実際の worktree）を基準に解決します。実行ファイルと `cwd` は ProjectRoot 外も指定できます。許可された command は ProjectRoot によるサンドボックス隔離なしで、TAKT と同じ OS 権限で動きます。実行対象は OS が起動できる通常ファイル、`cwd` は子プロセスが使用できる実在のディレクトリである必要があります。不存在・非実行可能な script は起動前に ERROR とし、起動後に script が意図的に返す 126 / 127 は FAIL のままです。定義は各 source ディレクトリに置き、実行成果物は `.takt/runs/<run>/machine-checks/` に分離します。
 
@@ -1124,6 +1138,10 @@ promotion は並列サブ step ではサポートされません。
 | `output_contracts` | - | レポートファイル設定（name, format） |
 | `quality_gates` | - | agent step 完了 gate。文字列は AI 向け指示、`type: command` は互換性のために残す legacy 機械検査 |
 | `machine_checks` | - | 外部定義の決定論的検査。required/advisory、実行条件、証跡、上限付き再試行を指定 |
+
+Phase 1 では空応答と provider error に対する既存の回復を維持します。`session_continuation_unsupported` で継続を拒否された場合は保存済みセッションを破棄し、新しいセッションで1回再送します。初回を含む最大3回の上限は変わりません。この再送も失敗した場合は completion retry や companion 修正中でも以前の成功応答へ戻さず、エラーで終了します。`session_verification_failed` と `credential_binding_changed` はこの再送の対象外です。通常 step と並列 sub-step に同じ規則を適用し、成功した兄弟の結果は保持します。
+
+新しいセッションへの回復プロンプトには前回の失敗理由、観測したツール名とイベント種別ごとの回数、進捗メモの有無を添えます。ツールイベントは作業完了の証拠ではなく、観測がないことも未実行の証拠にはなりません。メモや前回のツール結果がなくても現在の状態を確認し、完了済みの作業や副作用を繰り返さずに残作業を続けます。再送開始と引き継ぎ失敗はログに記録します。空でない正常応答の処理は変わりません。
 
 `completion_retry` には object を指定して有効にします。省略すると無効です。object には instruction facet `retry_instruction` が必須で、元の reviewer instruction の scope や権限を変えずにレビューの不足を補う方法を記述します。
 

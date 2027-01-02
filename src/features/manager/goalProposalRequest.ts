@@ -1,24 +1,23 @@
 import { getLabel } from '../../shared/i18n/index.js';
-import { MAKE_GOAL_COMMAND } from './conversationCommands.js';
 import type { ConversationCommand } from './conversationPort.js';
+import type { GoalProposalRequest } from '../../shared/types/goal-proposal-request.js';
 
-export function makeGoalRequest(language: 'ja' | 'en', audience: 'director' | 'manager' = 'manager'): Extract<ConversationCommand, { kind: 'message' }> {
-  return { kind: 'message', text: getLabel(audience === 'director' ? 'director.goalProposalRequest' : 'manager.goSummaryRequest', language), display: false, requestProposal: true };
-}
+export { parseGoalProposalRequest } from '../../shared/conversations/goal-proposal-command.js';
 
-export function makeDirectorGoalRequest(language: 'ja' | 'en'): Extract<ConversationCommand, { kind: 'message' }> {
-  return { kind: 'message', text: getLabel('director.requestGoalProposal', language), requestProposal: true };
-}
-
-export function directorGoalRequestKind(text: string, port: 'tui' | 'web' | 'slack'): 'single' | 'batch' | undefined {
-  const trimmed = text.trim();
-  const boundary = trimmed.search(/\s/u);
-  const name = boundary === -1 ? trimmed : trimmed.slice(0, boundary);
-  if (name !== MAKE_GOAL_COMMAND && !(port === 'slack' && `/${name}` === MAKE_GOAL_COMMAND)) return undefined;
-  if (boundary === -1) return 'single';
-  return /^[^\S\r\n]+[^\s]/u.test(trimmed.slice(boundary)) ? 'batch' : undefined;
-}
-
-export function makeDirectorGoalBatchRequest(text: string): Extract<ConversationCommand, { kind: 'message' }> {
-  return { kind: 'message', text, requestProposal: true, requestProposalBatch: true };
+export function makeGoalRequest(language: 'ja' | 'en', audience: 'director' | 'manager' = 'manager',
+  request: GoalProposalRequest = { mode: 'single' }, sourceText?: string): Extract<ConversationCommand, { kind: 'message' }> {
+  const batch = request.mode === 'batch';
+  const key = audience === 'director'
+    ? (batch ? 'director.goalProposalBatchRequest' : 'director.goalProposalRequest')
+    : (batch ? 'manager.goBatchSummaryRequest' : 'manager.goSummaryRequest');
+  const instruction = getLabel(key, language);
+  const directorWithoutComment = audience === 'director' && !batch && request.comment === undefined;
+  return {
+    kind: 'message',
+    text: directorWithoutComment ? instruction : sourceText ?? (request.comment === undefined ? instruction : `${instruction}\n${request.comment}`),
+    ...(audience === 'manager' || directorWithoutComment ? { display: false } : {}),
+    requestProposal: true,
+    ...(batch ? { requestProposalBatch: true } : {}),
+    goalProposalRequest: request,
+  };
 }

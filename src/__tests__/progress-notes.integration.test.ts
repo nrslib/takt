@@ -1,4 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { trace } from '@opentelemetry/api';
+import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
 import { execFileSync } from 'node:child_process';
 import * as childProcess from 'node:child_process';
 import { mkdtempSync, writeFileSync, rmSync, readFileSync, statSync, existsSync, mkdirSync, symlinkSync, chmodSync } from 'node:fs';
@@ -22,12 +24,14 @@ import { isDynamicParallelSubSteps } from '../core/models/types.js';
 import { createDynamicParallelSelectionSnapshot } from '../core/workflow/dynamic-parallel/snapshot.js';
 import { fileURLToPath } from 'node:url';
 import { WorkflowEngine } from '../core/workflow/index.js';
+import { ParallelRunner } from '../core/workflow/engine/ParallelRunner.js';
 import { buildSessionKey } from '../core/workflow/session-key.js';
 import { normalizeWorkflowConfig } from '../infra/config/loaders/workflowParser.js';
 import { LiveInterventionFileStore } from '../infra/workflow/live-intervention-store.js';
 import { collectTaskReviewScope, createTaskReviewScopeResolver, resolveReviewScopeBaseRange } from '../core/workflow/review-scope.js';
 import { loadTemplate } from '../shared/prompts/index.js';
 import { DebugLogger } from '../shared/utils/debug.js';
+import { collectMetricPoints, metricPoint } from './observability-metrics-test-helpers.js';
 
 vi.mock('node:fs', { spy: true });
 vi.mock('node:child_process', { spy: true });
@@ -92,6 +96,297 @@ describe('progress notes across provider attempts', () => {
   function provider(call: Provider['setup'], mcp: boolean = true): void {
     providerMock.mockReturnValue({ supportsStructuredOutput: false, supportsNativeImageInput: false, supportedMcpTransports: new Set(mcp ? ['http'] : []), keepsAllowedToolWithoutEdit: () => true, getRuntimeInstructions: () => null, setup: call } satisfies Provider);
   }
+
+  it.each((['normal', 'parallel'] as const).flatMap((mode) =>
+    (['en', 'ja'] as const).flatMap((language) =>
+      (['empty', 'provider_error', 'resume_refusal'] as const).map((failure) => ({ mode, language, failure })),
+    ),
+  ))('delivers previous-attempt observations without notes for $mode $failure recovery in $language', async ({ mode, language, failure }) => {
+    writeFileSync(join(cwd, '.gitignore'), '.takt/\n');
+    const siblingInstruction = 'Inspect the independent sibling boundary';
+    const review = { name: 'coding-review', edit: true, session: 'continue', instruction: originalInstruction,
+      rules: [{ condition: 'when(true)', next: 'COMPLETE' }] };
+    const workflow = normalizeWorkflowConfig({
+      name: 'previous-attempt-information', initial_step: mode === 'normal' ? 'coding-review' : 'reviewers', max_steps: 1,
+      steps: mode === 'normal' ? [review] : [{ name: 'reviewers', parallel: [review, {
+        name: 'security-review', edit: false, instruction: siblingInstruction,
+        rules: [{ condition: 'when(true)', next: 'COMPLETE' }],
+      }],
+        rules: [{ condition: 'when(true)', next: 'COMPLETE' }] }],
+    }, cwd);
+    const prompts: string[] = [];
+    const systemPrompts: string[] = [];
+    const sessions: Array<string | undefined> = [];
+    const onProviderStream = vi.fn();
+    const failureMessage = failure === 'resume_refusal' ? 'resume refused by provider'
+      : 'kiro-cli compacted the context without returning a response';
+    const actual = await vi.importActual<typeof import('../infra/providers/index.js')>('../infra/providers/index.js');
+    // Kiro's client emits these tool events and no visible text for compaction-only output.
+    // Keep its adapter real; the CLI boundary supplies the deterministic event sequence.
+    providerMock.mockReturnValue(actual.getProvider('kiro'));
+    clientMock.mockImplementation(async (_name: string, prompt: string, callOptions: ProviderCallOptions & { systemPrompt?: string }) => {
+      if (prompt.includes(siblingInstruction)) {
+        callOptions.onStream?.({ type: 'tool_use', data: { id: 'write-1', tool: 'SiblingOnlyTool', input: {} } });
+        return { ...response('done'), content: 'Sibling approved', sessionId: 'sibling-session' };
+      }
+      prompts.push(prompt);
+      systemPrompts.push(callOptions.systemPrompt ?? '');
+      sessions.push(callOptions.sessionId);
+      expect(callOptions.permissionMode).toBe('edit');
+      if (prompts.length > 1) return { ...response('done'), content: 'Recovered result', sessionId: 'fresh-session' };
+      callOptions.onStream?.({ type: 'tool_use', data: { id: 'write-1', tool: 'Write File', input: { content: 'private-input-marker' } } });
+      callOptions.onStream?.({ type: 'tool_result', data: { id: 'write-1', content: 'private-output-marker', isError: false } });
+      callOptions.onStream?.({ type: 'tool_use', data: { id: 'write-2', tool: 'Write File', input: {} } });
+      for (let index = 0; index < 3; index++) {
+        callOptions.onStream?.({ type: 'tool_output', data: { tool: 'Run Command', output: 'private-output-marker' } });
+      }
+      if (failure === 'empty') return { ...response('done'), content: '', sessionId: undefined };
+      callOptions.onStream?.({ type: 'result', data: { result: '', sessionId: callOptions.sessionId ?? '', success: false, error: failureMessage } });
+      return { ...response('error'), content: failureMessage, error: failureMessage,
+        sessionId: callOptions.sessionId,
+        ...(failure === 'resume_refusal' ? { failureCategory: 'session_continuation_unsupported' as const } : {}) };
+    });
+    const sessionKey = JSON.stringify(['coding-review', 'kiro', 'test']);
+    const engine = new WorkflowEngine(workflow, cwd, 'Review', {
+      projectCwd: cwd, provider: 'kiro', model: 'test', language, reportDirName: 'previous-attempt-information',
+      ...(failure === 'resume_refusal' ? { initialSessions: { [sessionKey]: 'persisted-session' } } : {}),
+      onProviderStream,
+    });
+
+    try {
+      const state = await engine.run();
+
+      expect(state.status).toBe('completed');
+      expect(prompts).toHaveLength(2);
+      expect(sessions).toEqual([failure === 'resume_refusal' ? 'persisted-session' : undefined, undefined]);
+      const retryPrompt = prompts[1]!;
+      expect(progressNotesData(retryPrompt)).toBeUndefined();
+      expect(retryPrompt).toMatch(/Write File[\s\S]*?tool_use[^\d\n]*2/);
+      expect(retryPrompt).toMatch(/Write File[\s\S]*?tool_result[^\d\n]*1/);
+      expect(retryPrompt).toMatch(/Run Command[\s\S]*?tool_output[^\d\n]*3/);
+      expect(retryPrompt).not.toContain('SiblingOnlyTool');
+      if (failure === 'empty') expect(retryPrompt).toMatch(/empty|空/i);
+      else expect(retryPrompt).toContain(failureMessage);
+      expect(retryPrompt).toMatch(language === 'ja'
+        ? /進捗メモ[^\n]*(?:なし|ない|空|利用不可|未記録)/
+        : /progress notes[^\n]*(?:absent|unavailable|none|no\b|missing)/i);
+      const guidance = `${systemPrompts[1]}\n${retryPrompt}`;
+      expect(guidance).toMatch(language === 'ja' ? /今の状態|現在の状態/ : /check the current state/i);
+      expect(guidance).toMatch(language === 'ja' ? /完了済みの作業や副作用を繰り返さない/ : /do not repeat work or side effects/i);
+      expect(onProviderStream.mock.calls.filter(([, event]) => event.type === 'tool_use'))
+        .toHaveLength(mode === 'normal' ? 2 : 3);
+      expect(state.personaSessions.get(sessionKey)).toBe('fresh-session');
+      if (mode === 'parallel') expect(state.stepOutputs.get('security-review')?.content).toBe('Sibling approved');
+    } finally { engine.removeAllListeners(); }
+  });
+
+  it.each(['normal', 'parallel'] as const)('keeps tool observations separate between successive fresh attempts in a $mode step', async (mode) => {
+    const review = { name: 'coding-review', edit: false, instruction: originalInstruction,
+      rules: [{ condition: 'when(true)', next: 'COMPLETE' }] };
+    const workflow = normalizeWorkflowConfig({ name: 'attempt-isolation', max_steps: 1,
+      initial_step: mode === 'normal' ? 'coding-review' : 'reviewers',
+      steps: mode === 'normal' ? [review] : [{ name: 'reviewers', parallel: [review],
+        rules: [{ condition: 'when(true)', next: 'COMPLETE' }] }],
+    }, cwd);
+    const prompts: string[] = [];
+    provider(() => ({ call: async (prompt, callOptions) => {
+      prompts.push(prompt);
+      if (prompts.length === 1) {
+        callOptions.onStream?.({ type: 'tool_use', data: { id: 'reused-id', tool: 'FirstAttemptTool', input: {} } });
+        return { ...response('done'), content: '', sessionId: undefined };
+      }
+      if (prompts.length === 2) {
+        callOptions.onStream?.({ type: 'tool_use', data: { id: 'reused-id', tool: 'SecondAttemptTool', input: {} } });
+        callOptions.onStream?.({ type: 'tool_result', data: { id: 'reused-id', content: '', isError: false } });
+        return { ...response('error'), content: '', sessionId: undefined, error: 'second attempt failed' };
+      }
+      return response('done');
+    } }));
+    const engine = new WorkflowEngine(workflow, cwd, 'Review', {
+      projectCwd: cwd, provider: 'codex', model: 'test', reportDirName: 'attempt-isolation',
+    });
+    try {
+      expect((await engine.run()).status).toBe('completed');
+      expect(prompts).toHaveLength(3);
+      expect(prompts[1]).toMatch(/FirstAttemptTool[\s\S]*?tool_use[^\d\n]*1/);
+      expect(prompts[2]).toContain('second attempt failed');
+      expect(prompts[2]).toMatch(/SecondAttemptTool[\s\S]*?tool_use[^\d\n]*1/);
+      expect(prompts[2]).toMatch(/SecondAttemptTool[\s\S]*?tool_result[^\d\n]*1/);
+      expect(prompts[2]).not.toContain('FirstAttemptTool');
+    } finally { engine.removeAllListeners(); }
+  });
+
+  it.each((['normal', 'parallel'] as const).flatMap((mode) => [
+    { mode, failureCategory: 'provider_stream_parse_error', retryFails: false },
+    { mode, failureCategory: 'provider_stream_parse_error', retryFails: true },
+    { mode, failureCategory: 'provider_error', retryFails: false },
+  ] as const))('routes the last $mode attempt after an empty continuation returns $failureCategory (retry fails: $retryFails)', async ({
+    mode, failureCategory, retryFails,
+  }) => {
+    writeFileSync(join(cwd, '.gitignore'), '.takt/\n');
+    const parseError = failureCategory === 'provider_stream_parse_error';
+    const review = { name: 'coding-review', edit: false, session: 'continue', session_key: 'shared-review',
+      instruction: originalInstruction, rules: [{ condition: 'when(true)', next: 'verify' }] };
+    const siblings = ['security-review', 'architecture-review', 'testing-review', 'ai-antipattern-review'].map((name) => ({
+      name, edit: false, instruction: `Inspect the ${name} boundary.`,
+      rules: [{ condition: 'when(true)', next: 'COMPLETE' }],
+    }));
+    const entry = mode === 'normal' ? review : { name: 'reviewers', parallel: [review, ...siblings], rules: review.rules };
+    const verify = { name: 'verify', edit: false, session: 'continue', session_key: 'shared-review',
+      instruction: 'Verify the recovered review result.', rules: [{ condition: 'when(true)', next: 'COMPLETE' }] };
+    const workflow = normalizeWorkflowConfig({ name: 'empty-continuation-recovery', initial_step: entry.name,
+      max_steps: 2, steps: [entry, verify] }, cwd);
+    const key = buildSessionKey(workflow.steps[1]!, { provider: 'codex', model: 'test' });
+    const oldSession = 'empty-thread';
+    const freshSession = 'recovered-thread';
+    const continuedFailure = 'Synthetic stream failure during empty continuation';
+    const freshFailure = 'Synthetic stream parse failure in the final attempt';
+    const recoveredContent = 'Coding review completed.';
+    const prompts: string[] = [];
+    const systemPrompts: string[] = [];
+    const sessions: Array<string | undefined> = [];
+    const verifySessions: Array<string | undefined> = [];
+    const siblingCalls: string[] = [];
+    const savedSessions: Array<string | undefined> = [];
+    provider(({ systemPrompt }) => ({ call: async (prompt, callOptions) => {
+      if (prompt.includes(verify.instruction)) {
+        verifySessions.push(callOptions.sessionId);
+        return { ...response('done'), content: 'Verified', sessionId: callOptions.sessionId };
+      }
+      const sibling = siblings.find(({ instruction }) => prompt.includes(instruction));
+      if (sibling) {
+        siblingCalls.push(sibling.name);
+        return { ...response('done'), content: `Approved by ${sibling.name}.`, sessionId: `thread-${sibling.name}` };
+      }
+      prompts.push(prompt);
+      systemPrompts.push(systemPrompt ?? '');
+      sessions.push(callOptions.sessionId);
+      if (sessions.length === 1) return { ...response('done'), content: '', sessionId: oldSession };
+      if (sessions.length === 2) {
+        for (const id of ['read-1', 'read-2']) {
+          callOptions.onStream?.({ type: 'tool_use', data: { id, tool: 'Read File', input: {} } });
+        }
+        return { ...response('error'), content: '', error: continuedFailure, failureCategory, sessionId: undefined };
+      }
+      if (retryFails || (parseError && callOptions.sessionId === oldSession)) {
+        return { ...response('error'), content: '', error: freshFailure,
+          failureCategory: 'provider_stream_parse_error', sessionId: undefined };
+      }
+      return { ...response('done'), content: recoveredContent, sessionId: parseError ? freshSession : oldSession };
+    } }));
+    const engine = new WorkflowEngine(workflow, cwd, 'Review', {
+      projectCwd: cwd, provider: 'codex', model: 'test', language: 'en', reportDirName: 'empty-continuation-recovery',
+      ...(mode === 'parallel' ? { initialSessions: { [key]: oldSession } } : {}),
+      onSessionUpdate: (sessionKey, id) => { if (sessionKey === key) savedSessions.push(id); },
+    });
+    const completions = vi.fn();
+    engine.on('phase:complete', (step, phase, _name, _content, status, error, id) => {
+      if (step.name === review.name && phase === 1) completions(status, error, id);
+    });
+    try {
+      const state = await engine.run();
+
+      expect(sessions).toEqual([mode === 'parallel' ? oldSession : undefined, oldSession, parseError ? undefined : oldSession]);
+      expect(prompts[2]).toContain(originalInstruction);
+      expect(completions).toHaveBeenCalledTimes(3);
+      const [, continuation, final] = completions.mock.calls;
+      expect(continuation).toEqual(['error', expect.stringContaining(continuedFailure), expect.any(String)]);
+      expect(final?.[2]).not.toBe(continuation?.[2]);
+      if (parseError) {
+        expect(prompts[2]).toContain(continuedFailure);
+        expect(prompts[2]).toMatch(/Read File[\s\S]*?tool_use[^\d\n]*2/);
+        expect(prompts[2]).toMatch(/progress notes[^\n]*(?:absent|unavailable|none|no\b|missing)/i);
+        expect(`${systemPrompts[2]}\n${prompts[2]}`).toMatch(/check the current state/i);
+        if (mode === 'parallel') expect(savedSessions).toContain(undefined);
+      }
+
+      if (mode === 'parallel') {
+        expect(siblingCalls.slice().sort()).toEqual(siblings.map(({ name }) => name).sort());
+        for (const { name } of siblings) {
+          const content = `Approved by ${name}.`;
+          expect(state.stepOutputs.get(name)).toMatchObject({ status: 'done', content });
+          if (!retryFails) expect(state.stepOutputs.get(entry.name)?.content).toContain(content);
+        }
+      }
+      if (retryFails) {
+        expect(final).toEqual(['error', expect.stringContaining(freshFailure), expect.any(String)]);
+        expect(state.status).toBe('aborted');
+        expect(state.stepOutputs.get(review.name)?.error).toContain(freshFailure);
+        expect(state.personaSessions.get(key)).toBeUndefined();
+        expect(verifySessions).toEqual([]);
+      } else {
+        const expectedSession = parseError ? freshSession : oldSession;
+        expect(final).toEqual(['done', undefined, expect.any(String)]);
+        expect(state.status).toBe('completed');
+        expect(state.stepOutputs.get(entry.name)?.content).toContain(recoveredContent);
+        expect(state.personaSessions.get(key)).toBe(expectedSession);
+        expect(verifySessions).toEqual([expectedSession]);
+      }
+    } finally { engine.removeAllListeners(); }
+  });
+
+  it('reports absent tool observations when the failed provider attempt emitted no events', async () => {
+    const workflow = normalizeWorkflowConfig({ name: 'no-tool-observations', initial_step: 'coding-review', max_steps: 1,
+      steps: [{ name: 'coding-review', edit: false, instruction: originalInstruction,
+        rules: [{ condition: 'when(true)', next: 'COMPLETE' }] }],
+    }, cwd);
+    const prompts: string[] = [];
+    provider(() => ({ call: async (prompt) => {
+      prompts.push(prompt);
+      return prompts.length === 1 ? { ...response('error'), content: '', error: 'provider failed before any observed events' } : response('done');
+    } }));
+    const engine = new WorkflowEngine(workflow, cwd, 'Review', {
+      projectCwd: cwd, provider: 'codex', model: 'test', language: 'en', reportDirName: 'no-tool-observations',
+    });
+    try {
+      expect((await engine.run()).status).toBe('completed');
+      expect(prompts).toHaveLength(2);
+      expect(prompts[1]).toContain('provider failed before any observed events');
+      expect(prompts[1]).toMatch(/(?:no|0)[^\n]*tool[^\n]*observ|tool[^\n]*(?:none observed|not observed|no observations)/i);
+      expect(progressNotesData(prompts[1]!)).toBeUndefined();
+    } finally { engine.removeAllListeners(); }
+  });
+
+  it.each(['present', 'create_failure', 'append_failure', 'read_failure', 'source_changed'] as const)(
+    'retains recovery information when progress notes are %s', async (notesState) => {
+      writeFileSync(join(cwd, '.gitignore'), '.takt/\n');
+      const workflow = normalizeWorkflowConfig({ name: 'notes-availability', initial_step: 'coding-review', max_steps: 1,
+        steps: [{ name: 'coding-review', edit: false, instruction: originalInstruction,
+          rules: [{ condition: 'when(true)', next: 'COMPLETE' }] }],
+      }, cwd);
+      const unavailable = new ProgressNotesUnavailableError('notes storage unavailable');
+      const storeSpy = notesState === 'create_failure' ? vi.spyOn(ProgressNotesStore, 'create').mockRejectedValue(unavailable)
+        : notesState === 'append_failure' ? vi.spyOn(ProgressNotesStore.prototype, 'append').mockImplementation(() => { throw unavailable; })
+        : notesState === 'read_failure' ? vi.spyOn(ProgressNotesStore.prototype, 'read').mockImplementation(() => { throw unavailable; })
+        : undefined;
+      const prompts: string[] = [];
+      provider(() => ({ call: async (prompt, callOptions) => {
+        prompts.push(prompt);
+        if (prompts.length > 1) return response('done');
+        leaveNote(callOptions);
+        callOptions.onStream?.({ type: 'tool_use', data: { id: 'read-1', tool: 'Read File', input: {} } });
+        if (notesState === 'source_changed') writeFileSync(join(cwd, 'input.ts'), 'export const changed = true;\n');
+        return { ...response('error'), error: 'provider failed after inspection', content: '' };
+      } }));
+      const engine = new WorkflowEngine(workflow, cwd, 'Review', {
+        projectCwd: cwd, provider: 'codex', model: 'test', reportDirName: 'notes-availability', language: 'en',
+      });
+
+      try {
+        expect((await engine.run()).status).toBe('completed');
+        expect(prompts).toHaveLength(2);
+        expect(prompts[1]).toContain('provider failed after inspection');
+        expect(prompts[1]).toMatch(/Read File[\s\S]*?tool_use[^\d\n]*1/);
+        if (notesState === 'present') {
+          expect(progressNotesData(prompts[1]!)).toContain(progress);
+          expect(prompts[1]).toMatch(/progress notes[^\n]*(?:present|available|yes)/i);
+        } else {
+          expect(progressNotesData(prompts[1]!)).toBeUndefined();
+          expect(prompts[1]).toMatch(/progress notes[^\n]*(?:absent|unavailable|none|no\b|missing)/i);
+        }
+      } finally { engine.removeAllListeners(); storeSpy?.mockRestore(); }
+    },
+  );
 
   it('records ordinary notes without adding tools and reloads latest evidence for compaction and a fresh session', async () => {
     const prompts: string[] = [];
@@ -499,6 +794,423 @@ describe('progress notes across provider attempts', () => {
     expect(result.response.status).toBe('done');
     expect(calls).toBe(2);
     expect((await ProgressNotesStore.create(cwd, context, originalInstruction)).log).toContain(progress);
+  });
+
+  it.each((['normal', 'parallel'] as const).flatMap((mode) =>
+    (['done', 'error'] as const).map((freshStatus) => ({ mode, freshStatus })),
+  ))('propagates resume-refusal recovery through $mode completion retry when fresh status is $freshStatus', async ({ mode, freshStatus }) => {
+    const review = { name: 'coding-review', edit: false, instruction: originalInstruction,
+      completion_retry: { min_retry: 1, max_retry: 1, retry_instruction: 'Inspect the remaining boundary' },
+      rules: [{ condition: 'when(true)', next: 'COMPLETE' }] };
+    const workflow = normalizeWorkflowConfig({ name: 'completion-refusal', max_steps: 1,
+      initial_step: mode === 'normal' ? 'coding-review' : 'reviewers',
+      steps: mode === 'normal' ? [review] : [{ name: 'reviewers', parallel: [review],
+        rules: [{ condition: 'when(true)', next: 'COMPLETE' }] }],
+    }, cwd);
+    const prompts: string[] = [];
+    const sessions: Array<string | undefined> = [];
+    provider(({ name }) => ({ call: async (prompt, callOptions) => {
+      if (name === 'review-completion-judge') return { ...response('done'), structuredOutput: { complete: true, reason: 'covered', missing_paths: [] } };
+      prompts.push(prompt);
+      sessions.push(callOptions.sessionId);
+      if (prompts.length === 1) return { ...response('done'), content: 'Initial review' };
+      if (prompts.length === 2) {
+        callOptions.onStream?.({ type: 'tool_use', data: { id: 'inspect', tool: 'Read File', input: {} } });
+        return { ...response('error'), content: '', error: 'resume refused during completion retry',
+          failureCategory: 'session_continuation_unsupported' };
+      }
+      return { ...response(freshStatus), content: freshStatus === 'done' ? 'Fresh review' : '',
+        error: freshStatus === 'error' ? 'fresh completion retry failed' : undefined, sessionId: undefined };
+    } }));
+    const engine = new WorkflowEngine(workflow, cwd, 'Review', {
+      projectCwd: cwd, provider: 'codex', model: 'test', reportDirName: 'completion-refusal',
+    });
+    try {
+      const state = await engine.run();
+
+      expect(sessions).toEqual([undefined, 'thread', undefined]);
+      expect(prompts[2]).toContain('resume refused during completion retry');
+      expect(prompts[2]).toMatch(/Read File[\s\S]*?tool_use[^\d\n]*1/);
+      expect([...state.personaSessions.values()]).not.toContain('thread');
+      expect(state.status).toBe(freshStatus === 'done' ? 'completed' : 'aborted');
+      expect(state.stepOutputs.get('coding-review')).toMatchObject({
+        status: freshStatus, ...(freshStatus === 'done' ? { content: 'Fresh review' } : { error: 'fresh completion retry failed' }),
+      });
+    } finally { engine.removeAllListeners(); }
+  });
+
+  it.each((['initial', 'completion'] as const).flatMap((entry) =>
+    (['error', 'empty', 'exception', 'success'] as const).map((outcome) => ({ entry, outcome })),
+  ))('settles parallel siblings before ending $entry resume recovery ($outcome)', async ({ entry, outcome }) => {
+    const review = {
+      name: 'coding-review', edit: false, session: 'continue', instruction: originalInstruction,
+      ...(entry === 'completion' ? {
+        completion_retry: { min_retry: 1, max_retry: 1, retry_instruction: 'Inspect the remaining boundary' },
+      } : {}),
+      rules: [{ condition: 'when(true)', next: 'COMPLETE' }],
+    };
+    const sibling = {
+      name: 'security-review', edit: false, instruction: 'Inspect the independent security boundary',
+      rules: review.rules,
+    };
+    const workflow = normalizeWorkflowConfig({
+      name: 'parallel-refusal', initial_step: 'reviewers', max_steps: 4,
+      steps: [{
+        name: 'reviewers', parallel: [review, sibling],
+        rules: [{ condition: 'any("error")', next: 'reviewers' }, { condition: 'when(true)', next: 'COMPLETE' }],
+      }],
+    }, cwd);
+    const sessions: Array<string | undefined> = [];
+    const siblingCalls = vi.fn();
+    const oldSession = 'thread';
+    const denial = 'Provider refused to resume the review';
+    const failure = 'Fresh review failed';
+    const expectedError = outcome === 'empty' ? 'Phase 1 returned empty output'
+      : outcome === 'exception' ? 'Phase 1 fresh retry after session refusal failed' : failure;
+    provider(({ name }) => ({ call: async (prompt, callOptions) => {
+      if (name === 'review-completion-judge') {
+        return { ...response('done'), structuredOutput: { complete: true, reason: 'covered', missing_paths: [] } };
+      }
+      if (prompt.includes(sibling.instruction)) {
+        siblingCalls();
+        return { ...response('done'), content: 'Security review complete', sessionId: 'security-session' };
+      }
+      sessions.push(callOptions.sessionId);
+      if (entry === 'completion' && sessions.length === 1) {
+        return { ...response('done'), content: 'Initial review' };
+      }
+      if (sessions.length === (entry === 'initial' ? 1 : 2)) {
+        return {
+          ...response('error'), content: '', error: denial,
+          failureCategory: 'session_continuation_unsupported', sessionId: undefined,
+        };
+      }
+      if (outcome === 'exception') throw new Error(failure);
+      if (outcome === 'error') return { ...response('error'), content: '', error: failure, sessionId: undefined };
+      if (outcome === 'empty') return { ...response('done'), content: '', sessionId: undefined };
+      return { ...response('done'), content: 'Recovered review', sessionId: 'fresh-review' };
+    } }));
+
+    const parallel = workflow.steps[0]?.parallel;
+    if (!Array.isArray(parallel)) throw new Error('Expected static parallel review steps');
+    const sessionKey = buildSessionKey(parallel[0]!, {
+      provider: 'codex', model: 'test',
+    });
+    const engine = new WorkflowEngine(workflow, cwd, 'Review', {
+      projectCwd: cwd, provider: 'codex', model: 'test', reportDirName: 'parallel-refusal',
+      initialSessions: entry === 'initial' ? { [sessionKey]: oldSession } : undefined,
+    });
+    const writeLog = vi.spyOn(DebugLogger.getInstance(), 'writeLog');
+    try {
+      const state = await engine.run();
+      expect(sessions).toEqual(entry === 'initial' ? [oldSession, undefined] : [undefined, oldSession, undefined]);
+      expect(siblingCalls).toHaveBeenCalledOnce();
+      expect(state.stepOutputs.get('security-review')).toMatchObject({ status: 'done', content: 'Security review complete' });
+      expect(state.stepIterations.get('reviewers')).toBe(1);
+      expect([...state.personaSessions.values()]).not.toContain(oldSession);
+      if (outcome === 'success') {
+        expect(state.status).toBe('completed');
+        expect(state.stepOutputs.get('coding-review')).toMatchObject({ status: 'done', content: 'Recovered review' });
+        expect(state.stepOutputs.get('reviewers')).toMatchObject({ status: 'done', matchedRuleIndex: 1 });
+      } else {
+        expect(state.status).toBe('aborted');
+        expect(state.stepOutputs.get('coding-review')).toMatchObject({ status: 'error', error: expectedError });
+        expect(state.stepOutputs.get('reviewers')).toMatchObject({
+          status: 'error', error: expectedError, content: expect.stringContaining(expectedError),
+        });
+        expect(writeLog).toHaveBeenCalledWith(
+          'WARN', 'phase1-recovery', 'Phase 1 resume recovery failed to transfer the previous attempt',
+          expect.objectContaining({ attempt: 2 }),
+        );
+      }
+    } finally {
+      writeLog.mockRestore();
+      engine.removeAllListeners();
+    }
+  });
+
+  it.each([
+    { parseFails: true, sessionFailure: undefined },
+    { parseFails: false, sessionFailure: 'session_verification_failed' },
+    { parseFails: false, sessionFailure: 'credential_binding_changed' },
+    { parseFails: true, sessionFailure: 'session_verification_failed' },
+    { parseFails: false, sessionFailure: undefined },
+  ] as const)('selects one terminal failure after parallel retries (parse=$parseFails, session=$sessionFailure)', async ({
+    parseFails, sessionFailure,
+  }) => {
+    const parallel = ['recovery', 'session', 'parse', 'sibling'].map((name) => ({
+      name, session: 'continue', instruction: `Review ${name}`, edit: false,
+      rules: [{ condition: 'when(true)', next: 'COMPLETE' }],
+    }));
+    const workflow = normalizeWorkflowConfig({
+      name: 'parallel-terminal-priority', initial_step: 'reviewers', max_steps: 4,
+      steps: [{
+        name: 'reviewers', parallel,
+        rules: [{ condition: 'any("error")', next: 'reviewers' }, { condition: 'when(true)', next: 'COMPLETE' }],
+      }],
+    }, cwd);
+    const children = workflow.steps[0]?.parallel;
+    if (!Array.isArray(children)) throw new Error('Expected static parallel review steps');
+    const recoveryKey = buildSessionKey(children[0]!, { provider: 'codex', model: 'gpt-5' });
+    const sessionKey = buildSessionKey(children[1]!, { provider: 'codex', model: 'gpt-5' });
+    const calls = new Map<string, Array<string | undefined>>();
+    const failureCategory = parseFails ? 'provider_stream_parse_error' : sessionFailure;
+    const selectedStep = parseFails ? 'parse' : sessionFailure === undefined ? 'recovery' : 'session';
+    const recoveryError = 'Fresh review failed';
+    const parseError = 'Provider stream analysis failed';
+    const sessionError = 'Provider rejected session verification';
+    const expectedError = parseFails ? parseError : sessionFailure === undefined ? recoveryError : sessionError;
+    provider(() => ({ call: async (prompt, callOptions) => {
+      const name = parallel.find((step) => prompt.includes(step.instruction))?.name;
+      if (name === undefined) throw new Error('Expected a parallel review instruction');
+      const sessions = calls.get(name) ?? [];
+      sessions.push(callOptions.sessionId);
+      calls.set(name, sessions);
+      if (name === 'recovery') {
+        return {
+          ...response('error'), content: '', sessionId: undefined,
+          error: sessions.length === 1 ? 'Cannot resume work' : recoveryError,
+          failureCategory: sessions.length === 1 ? 'session_continuation_unsupported' : undefined,
+        };
+      }
+      if (name === 'parse' && parseFails) {
+        return { ...response('error'), content: '', error: parseError, failureCategory: 'provider_stream_parse_error', sessionId: undefined };
+      }
+      if (name === 'session' && sessionFailure !== undefined) {
+        return { ...response('error'), content: '', error: sessionError, failureCategory: sessionFailure, sessionId: undefined };
+      }
+      return { ...response('done'), content: `Completed ${name}`, sessionId: undefined };
+    } }));
+    const engine = new WorkflowEngine(workflow, cwd, 'Review', {
+      projectCwd: cwd, provider: 'codex', model: 'gpt-5', reportDirName: 'parallel-terminal-priority',
+      initialSessions: { [recoveryKey]: 'saved-review', [sessionKey]: 'saved-session-review' },
+    });
+    const abort = vi.fn();
+    engine.on('workflow:abort', abort);
+    try {
+      const state = await engine.run();
+      expect(state.status).toBe('aborted');
+      expect(state.stepIterations.get('reviewers')).toBe(1);
+      expect(state.stepOutputs.get('reviewers')).toMatchObject({ status: 'error', error: expectedError });
+      expect(state.stepOutputs.get('reviewers')?.failureCategory).toBe(failureCategory);
+      expect(abort).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ status: 'aborted' }), expectedError, 'step_error',
+        expect.objectContaining({ step: selectedStep, reason: expectedError, error: expectedError }),
+      );
+      expect(abort.mock.calls[0]?.[3]?.failureCategory).toBe(failureCategory);
+      expect(calls.get('recovery')).toEqual(['saved-review', undefined]);
+      expect(calls.get('sibling')).toHaveLength(1);
+      expect(state.stepOutputs.get('sibling')).toMatchObject({ status: 'done', content: 'Completed sibling' });
+      if (sessionFailure !== undefined) expect(calls.get('session')).toEqual(['saved-session-review']);
+    } finally {
+      engine.removeAllListeners();
+    }
+  });
+
+  describe('parallel resume failure observability', () => {
+    const exporter = new InMemorySpanExporter();
+    let traceProvider: BasicTracerProvider;
+
+    beforeAll(() => {
+      traceProvider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
+      expect(trace.setGlobalTracerProvider(traceProvider)).toBe(true);
+    });
+
+    afterAll(async () => {
+      await traceProvider.shutdown();
+      trace.disable();
+    });
+
+    it.each((['initial', 'completion'] as const).flatMap((entry) =>
+      (['error', 'exception'] as const).map((outcome) => ({ entry, outcome })),
+    ))('attributes terminal $entry resume recovery ($outcome) to the child provider', async ({ entry, outcome }) => {
+      exporter.reset();
+      const childProvider = 'claude-sdk';
+      const childModel = 'sonnet';
+      const review = {
+        name: 'coding-review', session: 'continue', instruction: originalInstruction, edit: false,
+        ...(entry === 'completion' ? {
+          completion_retry: { min_retry: 1, max_retry: 1, retry_instruction: 'Inspect the remaining boundary' },
+        } : {}),
+        rules: [{ condition: 'when(true)', next: 'COMPLETE' }],
+      };
+      const workflow = normalizeWorkflowConfig({
+        name: 'parallel-resume-observability', initial_step: 'reviewers', max_steps: 4,
+        steps: [{
+          name: 'reviewers', parallel: [review],
+          rules: [{ condition: 'any("error")', next: 'reviewers' }],
+        }],
+      }, cwd);
+      const children = workflow.steps[0]?.parallel;
+      if (!Array.isArray(children)) throw new Error('Expected static parallel review steps');
+      const sessionKey = buildSessionKey(children[0]!, { provider: childProvider, model: childModel });
+      const attempts: Array<{ provider: string; model?: string; sessionId?: string }> = [];
+      providerMock.mockImplementation((providerName: string): Provider => ({
+        supportsStructuredOutput: false, supportsNativeImageInput: false, supportedMcpTransports: new Set(),
+        keepsAllowedToolWithoutEdit: () => true, getRuntimeInstructions: () => null,
+        setup: ({ name }) => ({ call: async (_prompt, callOptions) => {
+          if (name === 'review-completion-judge') {
+            return { ...response('done'), structuredOutput: { complete: true, reason: 'covered', missing_paths: [] } };
+          }
+          attempts.push({ provider: providerName, model: callOptions.model, sessionId: callOptions.sessionId });
+          if (entry === 'completion' && attempts.length === 1) return response('done');
+          if (attempts.length === (entry === 'initial' ? 1 : 2)) {
+            return {
+              ...response('error'), content: '', error: 'Provider refused to resume',
+              failureCategory: 'session_continuation_unsupported', sessionId: undefined,
+            };
+          }
+          if (outcome === 'exception') throw new Error('Fresh review threw');
+          return { ...response('error'), content: '', error: 'Fresh review failed', sessionId: undefined };
+        } }),
+      }));
+      const engine = new WorkflowEngine(workflow, cwd, 'Review', {
+        projectCwd: cwd, provider: 'codex', model: 'gpt-5', reportDirName: 'parallel-resume-observability',
+        providerRouting: { steps: { 'coding-review': { provider: childProvider, model: childModel } } },
+        initialSessions: entry === 'initial' ? { [sessionKey]: 'thread' } : undefined,
+        observability: { enabled: true, monitor: false, sessionLogExporter: false, usageEventsPhase: false },
+      });
+      const runParallelStep = vi.spyOn(ParallelRunner.prototype, 'runParallelStep');
+      try {
+        const points = await collectMetricPoints(async () => {
+          expect((await engine.run()).status).toBe('aborted');
+        });
+        expect(attempts.map(({ sessionId }) => sessionId))
+          .toEqual(entry === 'initial' ? ['thread', undefined] : [undefined, 'thread', undefined]);
+        expect(attempts.at(-1)).toMatchObject({ provider: childProvider, model: childModel });
+        expect(runParallelStep).toHaveBeenCalledOnce();
+        const result = await runParallelStep.mock.results[0]?.value;
+        expect(result.providerInfo).toMatchObject({ provider: childProvider, model: childModel });
+        const attributes = {
+          'takt.step.name': 'reviewers',
+          'takt.step.status': 'error',
+          'takt.provider.name': childProvider,
+          'takt.model.name': childModel,
+        };
+        const span = exporter.getFinishedSpans().find((span) => span.name === 'step.reviewers');
+        expect(span?.attributes).toMatchObject(attributes);
+        expect(metricPoint(points, 'takt.workflow.step.runs', attributes)?.value).toBe(1);
+        expect(metricPoint(points, 'takt.workflow.step.duration', attributes)?.value).toMatchObject({ count: 1 });
+      } finally {
+        runParallelStep.mockRestore();
+        engine.removeAllListeners();
+      }
+    });
+  });
+
+  it('ends a refused completion retry before another companion review can replace its failure', async () => {
+    writeFileSync(join(cwd, '.gitignore'), '.takt/\n');
+    const workflow = {
+      ...normalizeWorkflowConfig({ name: 'completion-companion-refusal', initial_step: 'coding-review', max_steps: 1,
+        steps: [{ name: 'coding-review', edit: false, instruction: originalInstruction, companion: ['reviewer'],
+          completion_retry: { min_retry: 1, max_retry: 1, retry_instruction: 'Inspect the remaining boundary' },
+          rules: [{ condition: 'when(true)', next: 'COMPLETE' }] }],
+      }, cwd),
+      companions: { reviewer: { name: 'reviewer', description: 'Review coverage', instruction: 'Check coverage', instructionRef: 'reviewer', intervalMs: 60_000 } },
+    };
+    let calls = 0;
+    let companionCalls = 0;
+    let diffReads = 0;
+    provider(({ name }) => ({ call: async () => {
+      if (name === 'review-completion-judge') return { ...response('done'), structuredOutput: { complete: true, reason: 'covered', missing_paths: [] } };
+      if (name === 'reviewer') return { ...response('done'), structuredOutput: {
+        findings: companionCalls++ === 0 ? [] : [{ severity: 'must_fix', file: 'input.ts', line: 1, finding: 'Another follow-up' }], notes: null,
+      } };
+      calls++;
+      if (calls === 1 || calls > 3) return { ...response('done'), content: 'Earlier success' };
+      return { ...response('error'), content: '', error: calls === 2 ? 'resume refused' : 'fresh retry failed',
+        ...(calls === 2 ? { failureCategory: 'session_continuation_unsupported' as const } : {}), sessionId: undefined };
+    } }));
+    const engine = new WorkflowEngine(workflow, cwd, 'Review', {
+      projectCwd: cwd, provider: 'codex', model: 'test', reportDirName: 'completion-companion-refusal',
+      companionEnabled: true, companionReviewMode: 'completion', companionFixPolicy: 'single',
+      companionProviders: { reviewer: { provider: 'codex', model: 'test' } },
+      companionDiffReader: {
+        readBaselineSha: async () => 'baseline',
+        readDiff: async () => ({ status: 'ok', snapshot: { digest: `review-${++diffReads}`, changedLines: 10,
+          content: '+review', changedFiles: ['input.ts'], fileFingerprints: { 'input.ts': `file-${diffReads}` },
+          hunkFingerprints: { 'input.ts:1-1': `hunk-${diffReads}` }, omittedBytes: 0, truncated: false } }),
+      },
+    });
+    try {
+      const state = await engine.run();
+      expect(state.status).toBe('aborted');
+      expect(state.stepOutputs.get('coding-review')).toMatchObject({ status: 'error', error: 'fresh retry failed' });
+      expect(calls).toBe(3);
+      expect(companionCalls).toBe(1);
+      expect([...state.personaSessions.values()]).not.toContain('thread');
+    } finally { engine.removeAllListeners(); }
+  });
+
+  it.each((['single', 'loop'] as const).flatMap((fixPolicy) =>
+    ([
+      { freshStatus: 'done', freshSessionId: 'fresh-thread' },
+      { freshStatus: 'done', freshSessionId: undefined },
+      { freshStatus: 'error', freshSessionId: undefined },
+    ] as const).map((recovery) => ({ fixPolicy, ...recovery })),
+  ))('propagates resume-refusal recovery through companion $fixPolicy (status: $freshStatus, session: $freshSessionId)', async ({ fixPolicy, freshStatus, freshSessionId }) => {
+    writeFileSync(join(cwd, '.gitignore'), '.takt/\n');
+    const verifyInstruction = 'Verify the review result';
+    const workflow = {
+      ...normalizeWorkflowConfig({ name: 'companion-refusal', initial_step: 'coding-review', max_steps: 2,
+        steps: [{ name: 'coding-review', edit: false, session: 'continue', instruction: originalInstruction,
+          session_key: 'shared-review', companion: ['reviewer'], rules: [{ condition: 'when(true)', next: 'verify' }] },
+        { name: 'verify', edit: false, session: 'continue', session_key: 'shared-review', instruction: verifyInstruction,
+          rules: [{ condition: 'when(true)', next: 'COMPLETE' }] }],
+      }, cwd),
+      companions: { reviewer: { name: 'reviewer', description: 'Review coverage', instruction: 'Check review coverage', instructionRef: 'reviewer', intervalMs: 60_000 } },
+    };
+    const prompts: string[] = [];
+    const sessions: Array<string | undefined> = [];
+    const followingSessions: Array<string | undefined> = [];
+    const savedSessions: Array<string | undefined> = [];
+    let companionCalls = 0;
+    provider(({ name }) => ({ call: async (prompt, callOptions) => {
+      if (name === 'reviewer') return { ...response('done'), structuredOutput: {
+        findings: companionCalls++ === 0 ? [{ severity: 'must_fix', file: 'input.ts', line: 1, finding: 'Inspect the retry boundary' }] : [], notes: null,
+      } };
+      if (prompt.includes(verifyInstruction)) {
+        followingSessions.push(callOptions.sessionId);
+        return { ...response('done'), content: 'Verified', sessionId: undefined };
+      }
+      prompts.push(prompt);
+      sessions.push(callOptions.sessionId);
+      if (prompts.length === 1) return { ...response('done'), content: 'Initial review' };
+      if (prompts.length === 2) {
+        callOptions.onStream?.({ type: 'tool_use', data: { id: 'inspect', tool: 'Read File', input: {} } });
+        return { ...response('error'), content: '', error: 'resume refused during companion follow-up',
+          failureCategory: 'session_continuation_unsupported' };
+      }
+      return { ...response(freshStatus), content: freshStatus === 'done' ? 'Fresh follow-up' : '',
+        error: freshStatus === 'error' ? 'fresh companion follow-up failed' : undefined, sessionId: freshSessionId };
+    } }));
+    const engine = new WorkflowEngine(workflow, cwd, 'Review', {
+      projectCwd: cwd, provider: 'codex', model: 'test', reportDirName: 'companion-refusal',
+      onSessionUpdate: (key, id) => { if (JSON.parse(key)[0] === 'shared-review') savedSessions.push(id); },
+      companionEnabled: true, companionReviewMode: 'completion', companionFixPolicy: fixPolicy,
+      companionProviders: { reviewer: { provider: 'codex', model: 'test' } },
+      companionDiffReader: {
+        readBaselineSha: async () => 'baseline',
+        readDiff: async () => ({ status: 'ok', snapshot: { digest: 'review-input', changedLines: 1,
+          content: '+validation review', changedFiles: ['input.ts'], fileFingerprints: { 'input.ts': 'file-1' },
+          hunkFingerprints: { 'input.ts:1-1': 'hunk-1' }, omittedBytes: 0, truncated: false } }),
+      },
+    });
+    try {
+      const state = await engine.run();
+
+      expect(sessions).toEqual([undefined, 'thread', undefined]);
+      expect(prompts[2]).toContain('resume refused during companion follow-up');
+      expect(prompts[2]).toMatch(/Read File[\s\S]*?tool_use[^\d\n]*1/);
+      expect([...state.personaSessions.values()]).not.toContain('thread');
+      expect(savedSessions).toEqual(freshSessionId === undefined ? ['thread', undefined] : ['thread', undefined, freshSessionId]);
+      expect(followingSessions).toEqual(freshStatus === 'done' ? [freshSessionId] : []);
+      expect(state.status).toBe(freshStatus === 'done' ? 'completed' : 'aborted');
+      expect(state.stepOutputs.get('coding-review')).toMatchObject({
+        status: freshStatus, ...(freshStatus === 'done' ? { content: 'Fresh follow-up' } : { error: 'fresh companion follow-up failed' }),
+      });
+      expect(state.stepOutputs.get('coding-review')?.sessionId).toBe(freshSessionId);
+    } finally { engine.removeAllListeners(); }
   });
 
   it.each((['single', 'loop'] as const).flatMap((fixPolicy) =>

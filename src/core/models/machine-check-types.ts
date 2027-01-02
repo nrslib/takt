@@ -5,6 +5,7 @@ export type MachineCheckOnExhausted = 'abort' | 'continue';
 
 export const DEFAULT_MACHINE_CHECK_MAX_ATTEMPTS = 3;
 export const DEFAULT_MACHINE_CHECK_ON_EXHAUSTED: MachineCheckOnExhausted = 'abort';
+export const DEFAULT_EDIT_CHECK = 'ai-antipattern/empty-catch';
 
 export interface MachineCheckReference {
   readonly uses: string;
@@ -18,10 +19,12 @@ export interface StagedQuintReplay {
   readonly trace: { readonly path: string; readonly sha256: string };
 }
 
+export const BUILTIN_MACHINE_CHECK_EXECUTORS = ['redundant_optional_call', 'empty_catch'] as const;
+
 export type MachineCheckExecutor =
   | {
     readonly type: 'builtin';
-    readonly check: 'redundant_optional_call';
+    readonly check: (typeof BUILTIN_MACHINE_CHECK_EXECUTORS)[number];
   }
   | {
     readonly type: 'command';
@@ -76,6 +79,7 @@ export type MachineCheckDefinition = MachineCheckDefinitionBase & (
 );
 
 export interface ResolvedMachineCheck extends MachineCheckReference {
+  readonly appliedByDefault?: true;
   readonly enforcement: MachineCheckEnforcement;
   readonly maxAttempts: number;
   readonly onExhausted: MachineCheckOnExhausted;
@@ -108,6 +112,8 @@ export interface MachineCheckEvidence {
   readonly artifactStepId?: MachineCheckFingerprint;
   readonly entrySequence: number;
   readonly branchAncestry?: readonly MachineCheckBranch[];
+  /** Internal origin of a check added by the default edit policy. */
+  readonly appliedByDefault?: true;
   readonly enforcement: MachineCheckEnforcement;
   readonly onExhausted: MachineCheckOnExhausted;
   readonly status: MachineCheckStatus;
@@ -119,8 +125,15 @@ export interface MachineCheckEvidence {
   readonly startedAt: string;
   readonly completedAt: string;
   readonly findings: readonly MachineCheckFinding[];
+  /** Internal link to the guidance of the definition that produced this attempt. */
+  readonly definitionGuidance?: {
+    readonly fingerprint: MachineCheckFingerprint;
+    readonly content?: MachineCheckGuidance;
+  };
   /** Internal fingerprint of the sources read for a required builtin PASS. */
   readonly sourceFingerprint?: string;
+  /** The fingerprint also binds the comparison tree used by a diff-sensitive builtin. */
+  readonly sourceFingerprintUsesTaskDiff?: true;
   /** File extensions bound to the executor that produced this fingerprint. */
   readonly sourceExtensions?: readonly string[];
   readonly reason?: string;

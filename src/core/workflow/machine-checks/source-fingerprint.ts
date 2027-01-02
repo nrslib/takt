@@ -12,10 +12,16 @@ export const JAVASCRIPT_SOURCE_EXTENSIONS: ReadonlySet<string> = new Set([
 export function fingerprintMachineCheckSources(
   scope: Extract<TaskReviewScope, { kind: 'collected' }>,
   sourceExtensions: ReadonlySet<string>,
-  inspect?: (path: string, contents: Buffer) => void,
+  options?: {
+    readonly comparisonBase?: string | null;
+    readonly inspect?: (path: string, contents: Buffer) => void;
+  },
 ): string | undefined {
   const { repositoryRoot, paths } = scope;
   const hash = createHash('sha256').update(JSON.stringify(repositoryRoot));
+  if (options?.comparisonBase !== undefined) {
+    hash.update(JSON.stringify(['task_diff', options.comparisonBase]));
+  }
   let hasSource = false;
   let deletedPaths: ReadonlySet<string> | undefined;
   for (const changedFile of paths) {
@@ -41,7 +47,7 @@ export function fingerprintMachineCheckSources(
     const contents = readFileSync(canonicalPath);
     hash.update(JSON.stringify([changedFile, contents.length])).update(contents);
     hasSource = true;
-    inspect?.(changedFile, contents);
+    options?.inspect?.(changedFile, contents);
   }
   return hasSource ? hash.digest('hex') : undefined;
 }

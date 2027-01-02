@@ -53,6 +53,7 @@ import {
 import type { NormalAgentWorkflowStep, WorkflowStep } from '../core/models/types.js';
 import { AGENT_FAILURE_CATEGORIES } from '../shared/types/agent-failure.js';
 import type { StreamEvent } from '../shared/types/provider.js';
+import { runWithPiSessionDispatch, wrapPiDispatchFetch } from '../infra/pi/session-dispatch.js';
 
 vi.mock('../agents/runner.js', () => ({
   runAgent: vi.fn(),
@@ -79,7 +80,7 @@ function createContext(
   lastResponse?: string,
   initialSessionId?: string,
   providers: {
-    primaryProvider?: 'claude' | 'codex' | 'opencode' | 'kiro' | 'mock' | 'deepseek-harness';
+    primaryProvider?: 'claude' | 'codex' | 'opencode' | 'kiro' | 'mock' | 'pi' | 'deepseek-harness';
     fallbackProvider?: 'claude' | 'codex' | 'opencode' | 'mock';
     fallbackModel?: string;
   } = {},
@@ -204,6 +205,119 @@ describe('runReportPhase retry with new session', () => {
   afterEach(() => {
     if (existsSync(tmpRoot)) {
       rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['old', 'valid'] as const)('persists a readonly report after the Pi transport selects its session (%s)', async (candidate) => {
+    const reportDir = join(tmpRoot, 'reports');
+    const ctx = createContext(reportDir, 'Authoritative Phase 1 response', candidate, { primaryProvider: 'pi' });
+    const persist = vi.fn();
+    ctx.onReportPersisted = persist;
+    let discarded = false;
+    ctx.isSessionDiscarded = (_key, id) => discarded && id === 'old';
+    const send = vi.fn<typeof fetch>(async () => new Response('Pi report'));
+    const sentSessions: Array<string | undefined> = [];
+    vi.mocked(runAgent).mockImplementation(async (_persona, instruction, options) => {
+      options.onPromptResolved?.({ systemPrompt: '', userInstruction: instruction });
+      const validate = options.validateSessionForDispatch;
+      let content = '';
+      await runWithPiSessionDispatch(validate === undefined ? undefined : {
+        validate,
+        markDispatched: () => options.onDispatch?.(options.permissionMode),
+      }, options.sessionId, async () => {
+        const fetch = wrapPiDispatchFetch(send);
+        await Promise.resolve();
+        discarded = true;
+        const response = await fetch('https://fixture.invalid/messages', {
+          method: 'POST',
+          body: JSON.stringify({
+            sessionId: options.sessionId, permissionMode: options.permissionMode, tools: options.allowedTools, instruction,
+          }),
+        });
+        sentSessions.push(options.sessionId);
+        content = await response.text();
+      });
+      return { persona: 'coder', status: 'done', content, timestamp: new Date(), sessionId: options.sessionId };
+    });
+
+    await runReportPhase(createStep('report.md'), 1, ctx);
+
+    expect(runAgent).toHaveBeenCalledTimes(candidate === 'old' ? 2 : 1);
+    expect(send).toHaveBeenCalledOnce();
+    expect(sentSessions).toEqual([candidate === 'old' ? undefined : 'valid']);
+    const body = JSON.parse(String(send.mock.calls[0]?.[1]?.body));
+    expect(body).toMatchObject({ permissionMode: 'readonly', tools: ['Read', 'Glob', 'Grep'] });
+    expect(body.instruction).toContain('Authoritative Phase 1 response');
+    expect(readFileSync(join(reportDir, 'report.md'), 'utf8')).toBe('Pi report');
+    expect(persist).toHaveBeenCalledExactlyOnceWith('report.md', 'Pi report');
+  });
+
+  it.each(['text', 'structured', 'missing'] as const)('rebuilds a discarded report request with %s Phase 1 input', async (input) => {
+    const reportDir = join(tmpRoot, 'reports');
+    const step = createStep('report.md');
+    const ctx = createContext(reportDir, input === 'text' ? 'Authoritative response' : undefined, 'old', { primaryProvider: 'codex' });
+    if (input === 'structured') ctx.lastStructuredOutput = { result: 'Authoritative response' };
+    ctx.completionRetryDiagnostic = 'Completion diagnostic';
+    ctx.onProviderAttempt = vi.fn();
+    ctx.onReportPersisted = vi.fn();
+    ctx.onPhaseStart = vi.fn();
+    let discarded = false;
+    ctx.isSessionDiscarded = (key, id) => discarded && key === 'coder' && id === 'old';
+    vi.mocked(runAgent).mockImplementationOnce(async (_persona, instruction, options) => {
+      options.onPromptResolved?.({ systemPrompt: '', userInstruction: instruction });
+      discarded = true;
+      options.validateSessionForDispatch?.(options.sessionId);
+      throw new Error('The old session reached the provider');
+    });
+    queueRunAgentResponses([{ persona: 'coder', status: 'done', content: 'Report body', timestamp: new Date() }]);
+
+    if (input === 'missing') {
+      await expect(runReportPhase(step, 1, ctx)).rejects.toThrow('Report phase requires a session to resume');
+      expect(runAgent).toHaveBeenCalledOnce();
+      expect(ctx.onProviderAttempt).not.toHaveBeenCalled();
+      expect(ctx.onPhaseStart).not.toHaveBeenCalled();
+      expect(existsSync(join(reportDir, 'report.md'))).toBe(false);
+      return;
+    }
+    await runReportPhase(step, 1, ctx);
+    const [, instruction, options] = vi.mocked(runAgent).mock.calls[1]!;
+    expect(options).toMatchObject({ permissionMode: 'readonly', allowedTools: ['Read', 'Glob', 'Grep'], executionPhase: 2 });
+    expect(options.sessionId).toBeUndefined();
+    expect(instruction).toContain('Authoritative response');
+    expect(instruction).toContain('Completion diagnostic');
+    expect(readFileSync(join(reportDir, 'report.md'), 'utf8')).toBe('Report body');
+    expect(ctx.getSessionId('coder')).toBeUndefined();
+    expect(ctx.onProviderAttempt).toHaveBeenCalledOnce();
+    expect(ctx.onPhaseStart).toHaveBeenCalledOnce();
+    expect(ctx.onReportPersisted).toHaveBeenCalledOnce();
+  });
+
+  it.each(['standard', 'single-attempt'] as const)('applies %s to the fresh report that was sent', async (retryMode) => {
+    const step = createStep('report.md');
+    const ctx = createContext(join(tmpRoot, 'reports'), 'Phase 1 result', 'old');
+    let discarded = false;
+    ctx.isSessionDiscarded = (_key, id) => discarded && id === 'old';
+    const fallback = vi.spyOn(ctx, 'buildFallbackReportOptions');
+    vi.mocked(runAgent).mockImplementationOnce(async (_persona, instruction, options) => {
+      options.onPromptResolved?.({ systemPrompt: '', userInstruction: instruction });
+      discarded = true;
+      options.validateSessionForDispatch?.(options.sessionId);
+      throw new Error('The old session reached the provider');
+    });
+    queueRunAgentResponses([
+      { persona: 'coder', status: 'error', content: '', error: 'report transport failed', timestamp: new Date() },
+      { persona: 'coder', status: 'done', content: 'Fallback report', timestamp: new Date() },
+    ]);
+    const operation = generateReportPhase(step, 1, ctx, { retryMode });
+    if (retryMode === 'single-attempt') {
+      await expect(operation).rejects.toMatchObject({ failureReason: 'provider_error' });
+      expect(fallback).not.toHaveBeenCalled();
+      expect(runAgent).toHaveBeenCalledTimes(2);
+    } else {
+      await expect(operation).resolves.toMatchObject({ reports: [{ reportContent: 'Fallback report' }] });
+      expect(fallback).toHaveBeenCalledOnce();
+      expect(fallback.mock.calls[0]?.[1].sessionId).toBeUndefined();
+      expect(runAgent).toHaveBeenCalledTimes(3);
     }
   });
 
@@ -1177,39 +1291,107 @@ describe('runReportPhase retry with new session', () => {
     expect(ctx.getSessionId('coder')).toBe('phase1-session');
     expect(readFileSync(join(reportDir, '06-deepseek-retry.md'), 'utf-8')).toContain('DeepSeek retry report');
     expect(vi.mocked(runAgent)).toHaveBeenCalledTimes(2);
+    for (const [, , options] of vi.mocked(runAgent).mock.calls) {
+      expect(options).toMatchObject({
+        executionPhase: 2,
+        resolvedProvider: 'deepseek-harness',
+        permissionMode: 'readonly',
+      });
+      expect(options.sessionId).toBeUndefined();
+    }
   });
 
-  it('keeps the Phase 1 session when a DeepSeek report falls back after retry failure', async () => {
-    const reportDir = join(tmpRoot, '.takt', 'runs', 'sample-run', 'reports');
-    const ctx = createContext(reportDir, 'Phase 1 result', 'phase1-session', {
-      primaryProvider: 'deepseek-harness',
-      fallbackProvider: 'claude',
-    });
-    let primarySession: string | undefined = 'phase1-session';
-    ctx.resolveSessionKey = () => 'primary-key';
-    ctx.getSessionId = (key) => (key === 'primary-key' ? primarySession : undefined);
-    ctx.updatePersonaSession = (key, sessionId) => {
-      if (key === 'primary-key') primarySession = sessionId;
-    };
-    ctx.buildResumeOptions = () => ({
-      cwd: reportDir,
-      executionPhase: 2,
-      resolvedProvider: 'deepseek-harness',
-      permissionMode: 'readonly',
-    });
+  it.each([
+    { state: 'missing', sessionId: undefined, discarded: false },
+    { state: 'discarded', sessionId: 'phase1-session', discarded: true },
+  ])('does not retry an isolated report with a $state Phase 1 session', async ({ sessionId, discarded }) => {
+    const reportDir = join(tmpRoot, 'reports');
+    const fileName = 'deepseek-tool-call.md';
+    const ctx = createContext(reportDir, 'Phase 1 result', sessionId, { primaryProvider: 'deepseek-harness' });
+    ctx.isSessionDiscarded = (key, id) => discarded && key === 'coder' && id === sessionId;
     ctx.buildNewSessionReportOptions = () => ({
       cwd: reportDir,
       executionPhase: 2,
       resolvedProvider: 'deepseek-harness',
       permissionMode: 'readonly',
     });
-    ctx.buildFallbackReportOptions = () => ({
-      cwd: reportDir,
-      executionPhase: 2,
-      resolvedProvider: 'claude',
-      permissionMode: 'readonly',
-      allowedTools: ['Read'],
+    queueRunAgentAttempts([{
+      streamEvents: [{ type: 'tool_use', data: { tool: 'write', input: {}, id: 'tool-write-1' } }],
+      response: {
+        persona: 'coder',
+        status: 'done',
+        content: 'Rejected report',
+        timestamp: new Date(),
+        sessionId: 'report-first',
+      },
+    }]);
+
+    await expect(runReportPhase(createStep(fileName), 1, ctx)).rejects.toMatchObject({ failureReason: 'tool_call' });
+    expect(runAgent).toHaveBeenCalledOnce();
+    expect(vi.mocked(runAgent).mock.calls[0]?.[2].sessionId).toBeUndefined();
+    expect(existsSync(join(reportDir, fileName))).toBe(false);
+  });
+
+  it.each([
+    { failureReason: 'provider_error', result: { status: 'error', error: 'Provider timed out', content: '' } },
+    { failureReason: 'empty_output', result: { status: 'done', content: '  ' } },
+  ] as const)('retries a separated DeepSeek report after $failureReason only with a valid Phase 1 session', async ({ failureReason, result }) => {
+    for (const savedSession of ['valid', 'missing', 'discarded'] as const) {
+      const reportDir = join(tmpRoot, savedSession);
+      const fileName = 'deepseek-retry.md';
+      const phase1Session = savedSession === 'missing' ? undefined : 'phase1-session';
+      const ctx = createContext(reportDir, 'Phase 1 result', phase1Session, { primaryProvider: 'deepseek-harness' });
+      const readonlyOptions = {
+        cwd: reportDir,
+        executionPhase: 2 as const,
+        resolvedProvider: 'deepseek-harness' as const,
+        permissionMode: 'readonly' as const,
+      };
+      ctx.buildResumeOptions = () => readonlyOptions;
+      ctx.buildNewSessionReportOptions = () => readonlyOptions;
+      ctx.isSessionDiscarded = (key, id) => savedSession === 'discarded' && key === 'coder' && id === phase1Session;
+      const updatePersonaSession = vi.spyOn(ctx, 'updatePersonaSession');
+      vi.mocked(runAgent).mockReset();
+      const firstResponse = { persona: 'coder', timestamp: new Date(), ...result };
+      const recovered = '# Report\nRecovered in a new session';
+      const report = runReportPhase.bind(undefined, createStep(fileName), 1, ctx);
+      if (savedSession === 'valid') {
+        queueRunAgentResponses([firstResponse, {
+          persona: 'coder', status: 'done', content: recovered, timestamp: new Date(), sessionId: 'report-retry',
+        }]);
+        await report();
+        expect(runAgent).toHaveBeenCalledTimes(2);
+        expect(readFileSync(join(reportDir, fileName), 'utf8')).toBe(recovered);
+      } else {
+        queueRunAgentResponses([firstResponse]);
+        await expect(report()).rejects.toMatchObject({ failureReason });
+        expect(runAgent).toHaveBeenCalledOnce();
+        expect(existsSync(join(reportDir, fileName))).toBe(false);
+      }
+      for (const [, , options] of vi.mocked(runAgent).mock.calls) {
+        expect(options).toMatchObject(readonlyOptions);
+        expect(options.sessionId).toBeUndefined();
+      }
+      expect(updatePersonaSession).not.toHaveBeenCalled();
+      expect(ctx.getSessionId('coder')).toBe(phase1Session);
+    }
+  });
+
+  it('fails a DeepSeek primary report after two rejected read-only attempts and keeps the Phase 1 session', async () => {
+    const reportDir = join(tmpRoot, '.takt', 'runs', 'sample-run', 'reports');
+    const fileName = '06-deepseek-rejected.md';
+    const ctx = createContext(reportDir, 'Phase 1 result', 'phase1-session', {
+      primaryProvider: 'deepseek-harness',
+      fallbackProvider: 'claude',
     });
+    const readonlyOptions = {
+      cwd: reportDir,
+      executionPhase: 2 as const,
+      resolvedProvider: 'deepseek-harness' as const,
+      permissionMode: 'readonly' as const,
+    };
+    ctx.buildResumeOptions = () => readonlyOptions;
+    ctx.buildNewSessionReportOptions = () => readonlyOptions;
     const updatePersonaSession = vi.spyOn(ctx, 'updatePersonaSession');
     queueRunAgentAttempts([
       {
@@ -1232,22 +1414,19 @@ describe('runReportPhase retry with new session', () => {
           sessionId: 'report-retry',
         },
       },
-      {
-        response: {
-          persona: 'coder',
-          status: 'done',
-          content: '# Report\nFallback report',
-          timestamp: new Date('2026-02-11T00:00:46Z'),
-          sessionId: 'claude-fallback-session',
-        },
-      },
     ]);
 
-    await runReportPhase(createStep('06-deepseek-fallback.md'), 1, ctx);
-
-    expect(primarySession).toBe('phase1-session');
-    expect(updatePersonaSession.mock.calls.some(([key]) => key === 'primary-key')).toBe(false);
-    expect(readFileSync(join(reportDir, '06-deepseek-fallback.md'), 'utf-8')).toContain('Fallback report');
+    const failure = await runReportPhase(createStep(fileName), 1, ctx).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(ReportPhaseGenerationError);
+    expect(failure).toMatchObject({ failureReason: 'tool_call' });
+    expect(runAgent).toHaveBeenCalledTimes(2);
+    for (const [, , options] of vi.mocked(runAgent).mock.calls) {
+      expect(options).toMatchObject(readonlyOptions);
+      expect(options.sessionId).toBeUndefined();
+    }
+    expect(ctx.getSessionId('coder')).toBe('phase1-session');
+    expect(updatePersonaSession).not.toHaveBeenCalled();
+    expect(existsSync(join(reportDir, fileName))).toBe(false);
   });
 
   it('should retry with new session when first attempt status is error', async () => {
@@ -1502,7 +1681,7 @@ describe('runReportPhase retry with new session', () => {
     expect(error).toMatchObject({ failureReason: 'tool_call' });
   });
 
-  it('should resume the next report file with the primary session after a fallback report succeeds', async () => {
+  it.each(['claude-fallback-session', undefined])('should resume the next report file with the primary session after a fallback report returns ID %s', async (fallbackSessionId) => {
     // Given
     const reportDir = join(tmpRoot, '.takt', 'runs', 'sample-run', 'reports');
     const step: WorkflowStep = {
@@ -1551,7 +1730,7 @@ describe('runReportPhase retry with new session', () => {
           status: 'done',
           content: '# Report\nRecovered by Claude fallback',
           timestamp: new Date('2026-02-11T00:01:24Z'),
-          sessionId: 'claude-fallback-session',
+          sessionId: fallbackSessionId,
         },
       },
       {
@@ -1579,7 +1758,7 @@ describe('runReportPhase retry with new session', () => {
       expect(reports).toEqual(expectedReports);
     }
     expect(sessionUpdates).toEqual([
-      { key: '["coder","claude-sdk"]', sessionId: 'claude-fallback-session' },
+      ...(fallbackSessionId === undefined ? [] : [{ key: '["coder","claude-sdk"]', sessionId: fallbackSessionId }]),
       { key: 'coder', sessionId: 'opencode-session-after-second-file' },
     ]);
 

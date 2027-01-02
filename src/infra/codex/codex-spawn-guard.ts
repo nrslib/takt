@@ -48,10 +48,18 @@ type SpawnFn = (
 
 let installed = false;
 const execCaptures = new WeakMap<AbortSignal, (child: ChildProcess) => void>();
+const execChecks = new WeakMap<AbortSignal, { validate: () => void; markDispatched: () => void }>();
 
 /** Associates an SDK attempt's private signal with its exec child. */
 export function captureCodexSdkExec(signal: AbortSignal, capture: (child: ChildProcess) => void): void {
   execCaptures.set(signal, capture);
+}
+
+export function guardCodexSdkExec(
+  signal: AbortSignal,
+  check: { validate: () => void; markDispatched: () => void },
+): void {
+  execChecks.set(signal, check);
 }
 
 function isArgumentList(
@@ -132,6 +140,17 @@ export function installCodexSpawnGuard(): void {
       }
     }
 
+    const signal = spawnOptions?.signal;
+    const sdkSignal = signal !== undefined && args[0] === CODEX_SDK_ARGUMENT_PREFIX[0]
+      && args[1] === CODEX_SDK_ARGUMENT_PREFIX[1]
+      && spawnOptions?.env?.[CODEX_SDK_ORIGINATOR_ENV] !== undefined ? signal : undefined;
+    const capture = sdkSignal === undefined ? undefined : execCaptures.get(sdkSignal);
+    const check = sdkSignal === undefined ? undefined : execChecks.get(sdkSignal);
+    if (sdkSignal !== undefined) {
+      execCaptures.delete(sdkSignal);
+      execChecks.delete(sdkSignal);
+    }
+    check?.validate();
     const child = originalSpawn(command, childArgsOrOptions, childOptions);
     if (!codexSpawn) {
       return child;
@@ -166,13 +185,19 @@ export function installCodexSpawnGuard(): void {
     // Abort emits a process error while pending stdin writes can still fail with EPIPE.
     child.once('close', teardown);
 
-    const signal = spawnOptions?.signal;
-    if (signal !== undefined && args[0] === CODEX_SDK_ARGUMENT_PREFIX[0]
-      && args[1] === CODEX_SDK_ARGUMENT_PREFIX[1]
-      && spawnOptions?.env?.[CODEX_SDK_ORIGINATOR_ENV] !== undefined) {
-      const capture = execCaptures.get(signal);
-      execCaptures.delete(signal);
-      capture?.(child);
+    capture?.(child);
+    try {
+      check?.markDispatched();
+    } catch (error) {
+      // The SDK does not own the child yet when the dispatch callback fails.
+      try {
+        child.kill();
+      } catch (killError) {
+        log.debug('Failed to terminate Codex child after dispatch callback error', {
+          message: killError instanceof Error ? killError.message : String(killError),
+        });
+      }
+      throw error;
     }
     return child;
   };

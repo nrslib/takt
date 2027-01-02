@@ -50,6 +50,17 @@ export interface ResolvedPermissionMode {
   source: ProviderResolutionSource;
 }
 
+/** Step intent for default checks, independent of the provider's permission profile. */
+export function declaredStepEdit(
+  edit: boolean | undefined,
+  requiredPermissionMode: PermissionMode | undefined,
+): boolean | undefined {
+  if (edit !== undefined) return edit;
+  if (requiredPermissionMode === 'edit') return true;
+  if (requiredPermissionMode === 'readonly') return false;
+  return undefined;
+}
+
 export function resolveStepPermissionMode(input: ResolvePermissionModeInput): PermissionMode {
   return resolveStepPermissionModeWithSource(input).value;
 }

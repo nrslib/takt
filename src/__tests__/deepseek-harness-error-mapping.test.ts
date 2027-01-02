@@ -24,6 +24,7 @@ const runtimeBehavior = vi.hoisted(() => ({
   finalResponse: 'ok',
   startCount: 0,
   runCount: 0,
+  runRequests: [] as Array<{ prompt: string; sessionId: string | undefined }>,
   closeCount: 0,
   instanceCount: 0,
   uniqueSessions: false,
@@ -106,13 +107,24 @@ const DeepSeekHarness = class {
     }
   }
 
+  session(sessionId?: string) {
+    return {
+      id: sessionId ?? this.id,
+      run: async (prompt: string) => ({
+        finishReason: 'completed' as const,
+        events: [{ type: 'permission/preset', data: { preset: prompt.replace('/permission ', '') } }],
+      }),
+    };
+  }
+
   /** Simulate SDK events or a controlled rejection, allowing tests to gate execution and inspect failure mapping. */
   async run(
-    _prompt: string,
-    options?: { onNotification?: (notification: unknown) => void },
+    prompt: string,
+    options?: { sessionId?: string; onNotification?: (notification: unknown) => void },
   ): Promise<{ sessionId: string; finalResponse: string; finishReason: 'completed' }> {
     runtimeBehavior.runCount += 1;
-    await runtimeBehavior.runGate?.(_prompt);
+    runtimeBehavior.runRequests.push({ prompt, sessionId: options?.sessionId });
+    await runtimeBehavior.runGate?.(prompt);
     if (runtimeBehavior.runError !== undefined) {
       await this.writeNpmPluginFailureMarker();
       throw runtimeBehavior.runError;
@@ -190,12 +202,20 @@ import {
   DeepSeekRuntimeCreationBlockedError,
   deepSeekCleanupBlockedMessage,
   getDeepSeekRuntimePaths,
+  markDeepSeekSessionUsed,
   withDeepSeekRuntimeCreation,
 } from '../infra/deepseek-harness/runtime-state.js';
 import * as runtimeStateModule from '../infra/deepseek-harness/runtime-state.js';
+import { requestMoreParts } from '../agents/decompose-task-usecase.js';
+import { WorkflowEngine } from '../core/workflow/index.js';
+import { Phase1ResumeRecoveryError } from '../core/workflow/phase1-recovery-result.js';
 import { runPhase1WithEmptyRecovery } from '../core/workflow/engine/phase1-empty-recovery.js';
+import { normalizeWorkflowConfig } from '../infra/config/loaders/workflowParser.js';
+import { DeepSeekHarnessProvider } from '../infra/providers/deepseek-harness.js';
+import { withPhase1RecoveryInformation } from '../shared/prompts/progress-notes.js';
 import { AGENT_FAILURE_CATEGORIES } from '../shared/types/agent-failure.js';
 import type { StreamEvent } from '../shared/types/provider.js';
+import { DebugLogger } from '../shared/utils/debug.js';
 import { withExecutionEnvironment } from '../shared/utils/execution-env.js';
 
 const environmentKeys = ['TAKT_CONFIG_DIR', 'DSH_HOME', 'DEEPSEEK_API_KEY', 'DEEPSEEK_BASE_URL', 'TMPDIR'] as const;
@@ -301,6 +321,7 @@ describe('DeepSeek Harness SDK error mapping', () => {
     runtimeBehavior.finalResponse = 'ok';
     runtimeBehavior.startCount = 0;
     runtimeBehavior.runCount = 0;
+    runtimeBehavior.runRequests.length = 0;
     runtimeBehavior.closeCount = 0;
     runtimeBehavior.instanceCount = 0;
     runtimeBehavior.uniqueSessions = false;
@@ -557,6 +578,258 @@ describe('DeepSeek Harness SDK error mapping', () => {
     expect(response.sessionId).toBe(sessionId);
     expect(response.content).not.toContain(sessionId);
     expect(runtimeBehavior.runCount).toBe(2);
+  });
+
+  it.each([
+    { changed: false, retryFails: false, cleanupFails: false, permissionMode: undefined },
+    { changed: true, retryFails: false, cleanupFails: false, permissionMode: undefined },
+    { changed: false, retryFails: true, cleanupFails: false, permissionMode: undefined },
+    { changed: true, retryFails: false, cleanupFails: false, permissionMode: 'readonly' as const },
+    { changed: false, retryFails: true, cleanupFails: true, permissionMode: undefined },
+    { changed: true, retryFails: false, cleanupFails: true, permissionMode: undefined },
+  ])('handles the same SDK duplicate ID in Phase 1 (changed=$changed, retryFails=$retryFails, cleanupFails=$cleanupFails, permission=$permissionMode)', async ({
+    changed,
+    retryFails,
+    cleanupFails,
+    permissionMode,
+  }) => {
+    runtimeBehavior.uniqueSessions = true;
+    const provider = new DeepSeekHarnessProvider();
+    const savedAgent = provider.setup({ name: 'worker', systemPrompt: 'Original system prompt.' });
+    const turnOptions = { cwd: temporaryRoot, executionPhase: 1 as const };
+    const saved = await savedAgent.call('Create the original session.', turnOptions);
+    expect(saved.status).toBe('done');
+    const savedId = saved.sessionId!;
+    const agent = changed
+      ? provider.setup({ name: 'worker', systemPrompt: 'Updated system prompt.' })
+      : savedAgent;
+    const generatedId = permissionMode === undefined ? undefined : 'cache-session-2';
+    const duplicateError = new JsonRpcResponseError(-32603, `session "${generatedId ?? savedId}" already exists`);
+    const retryError = retryFails ? new JsonRpcResponseError(-32000, 'fresh retry failed') : undefined;
+    runtimeBehavior.runGate = async () => {
+      runtimeBehavior.runError = runtimeBehavior.runCount === 2 ? duplicateError : retryError;
+      runtimeStateBehavior.failPatchDisposal = cleanupFails && runtimeBehavior.runCount === 2;
+    };
+    const discardedAfter = vi.fn(() => runtimeBehavior.runRequests.length - 1);
+    const writeLog = vi.spyOn(DebugLogger.getInstance(), 'writeLog');
+    try {
+      const result = await runPhase1WithEmptyRecovery({
+        instruction: 'Continue the task.',
+        initialSessionId: savedId,
+        discardSession: discardedAfter,
+        execute: (attempt, observe) => agent.call(
+          withPhase1RecoveryInformation(attempt.instruction, attempt.recoveryContext, false, 'en'),
+          { ...turnOptions, permissionMode, sessionId: attempt.sessionId, onStream: observe },
+        ),
+      });
+      const requests = runtimeBehavior.runRequests.slice(1);
+      if (changed) {
+        expect(discardedAfter).not.toHaveBeenCalled();
+        expect(requests.map(({ sessionId }) => sessionId)).toEqual([generatedId]);
+        expect(result.response).toMatchObject({ status: 'error', sessionId: savedId });
+        if (cleanupFails) {
+          expect(result.response.failureCategory).toBe(AGENT_FAILURE_CATEGORIES.PROVIDER_ERROR);
+          expect(result.response.error).toContain('The provider SDK/runtime failed.');
+          runtimeStateBehavior.failPatchDisposal = false;
+        }
+        expect(await savedAgent.call('Continue the original session.', { ...turnOptions, sessionId: savedId }))
+          .toMatchObject({ status: 'done', sessionId: savedId });
+        return;
+      }
+      expect(requests.map(({ sessionId }) => sessionId)).toEqual([savedId, undefined]);
+      expect(discardedAfter).toHaveBeenCalledExactlyOnceWith(savedId);
+      expect(discardedAfter).toHaveReturnedWith(1);
+      expect(requests[1]!.prompt).toContain(cleanupFails
+        ? 'The provider SDK/runtime failed.'
+        : 'Failure reason: DeepSeek Harness cannot continue');
+      expect(requests[1]!.prompt).toMatch(/Progress notes: absent/);
+      expect(requests[1]!.prompt).toMatch(/No tool events observed/);
+      expect(requests[1]!.prompt).toMatch(/Check the current state/);
+      if (retryFails) {
+        expect(result.response.status).toBe('error');
+        expect(result.recovery?.resumeRecoveryFailed).toBe(true);
+        expect(writeLog).toHaveBeenCalledWith('WARN', 'phase1-recovery', expect.any(String),
+          expect.objectContaining({ attempt: 2, failureReason: AGENT_FAILURE_CATEGORIES.PROVIDER_ERROR }));
+      } else {
+        expect(result.response).toMatchObject({ status: 'done', sessionId: 'cache-session-2', content: 'ok' });
+      }
+    } finally {
+      writeLog.mockRestore();
+    }
+  });
+
+  it.each([
+    { parallel: false, retryFails: false },
+    { parallel: false, retryFails: true },
+    { parallel: true, retryFails: false },
+    { parallel: true, retryFails: true },
+  ])('handles post-exit cleanup failure in workflow Phase 1 (parallel=$parallel, retryFails=$retryFails)', async ({
+    parallel, retryFails,
+  }) => {
+    runtimeBehavior.uniqueSessions = true;
+    const review = {
+      name: 'review', session: 'continue' as const, edit: true, instruction: 'Review the changed code.',
+      rules: [{ condition: 'when(true)', next: 'COMPLETE' }],
+    };
+    const siblingInstruction = 'Check the independent boundary.';
+    const reviewers = {
+      name: 'reviewers', parallel: [review, { ...review, name: 'sibling', instruction: siblingInstruction }],
+      rules: review.rules,
+    };
+    const workflow = normalizeWorkflowConfig({
+      name: 'deepseek-resume', max_steps: 1, initial_step: parallel ? reviewers.name : review.name,
+      steps: parallel ? [reviewers] : [review],
+    }, temporaryRoot);
+    const options = {
+      provider: 'deepseek-harness' as const, projectCwd: temporaryRoot, language: 'en' as const,
+      reportDirName: 'deepseek-resume',
+    };
+    const seed = await new WorkflowEngine(workflow, temporaryRoot, 'Review', options).run();
+    expect(seed.status).toBe('completed');
+    const savedId = seed.stepOutputs.get('review')?.sessionId;
+    const savedKey = [...seed.personaSessions].find(([, id]) => id === savedId)?.[0];
+    expect(savedId).toBeDefined();
+    expect(savedKey).toBeDefined();
+    runtimeBehavior.runRequests.length = 0;
+
+    const onSessionUpdate = vi.fn();
+    const engine = new WorkflowEngine(workflow, temporaryRoot, 'Review', {
+      ...options, initialSessions: Object.fromEntries(seed.personaSessions), onSessionUpdate,
+    });
+    const sessionBeforeFreshSend = vi.fn();
+    runtimeBehavior.runGate = async (prompt) => {
+      if (prompt.includes(siblingInstruction)) return;
+      if (runtimeBehavior.runRequests.at(-1)?.sessionId === savedId) {
+        runtimeStateBehavior.failPatchDisposal = true;
+        throw new JsonRpcResponseError(-32603, `session "${savedId}" already exists`);
+      }
+      runtimeStateBehavior.failPatchDisposal = false;
+      sessionBeforeFreshSend(engine.getState().personaSessions.get(savedKey!), onSessionUpdate.mock.calls.slice());
+      if (retryFails) throw new JsonRpcResponseError(-32000, 'fresh retry failed');
+    };
+    const writeLog = vi.spyOn(DebugLogger.getInstance(), 'writeLog');
+    try {
+      const state = await engine.run();
+      const requests = runtimeBehavior.runRequests.filter(({ prompt }) => !prompt.includes(siblingInstruction));
+      expect(requests).toHaveLength(2);
+      expect(requests[0]?.sessionId).toBe(savedId);
+      expect(requests[1]?.sessionId).not.toBe(savedId);
+      expect(requests[1]?.prompt).toContain('The provider SDK/runtime failed.');
+      expect(sessionBeforeFreshSend).toHaveBeenCalledExactlyOnceWith(
+        undefined, expect.arrayContaining([[savedKey, undefined]]),
+      );
+      if (retryFails) {
+        expect(state.status).toBe('aborted');
+        expect(state.stepOutputs.get('review')).toMatchObject({ status: 'error' });
+        expect(state.personaSessions.has(savedKey!)).toBe(false);
+        expect(writeLog).toHaveBeenCalledWith('WARN', 'phase1-recovery',
+          'Phase 1 resume recovery failed to transfer the previous attempt', expect.objectContaining({ attempt: 2 }));
+      } else {
+        expect(state.status).toBe('completed');
+        const recovered = state.stepOutputs.get('review');
+        expect(recovered).toMatchObject({ status: 'done', content: 'ok', sessionId: expect.any(String) });
+        expect(recovered?.sessionId).not.toBe(savedId);
+        expect(state.personaSessions.get(savedKey!)).toBe(recovered?.sessionId);
+      }
+      if (parallel) {
+        expect(state.stepOutputs.get('reviewers')?.status).toBe(retryFails ? 'error' : 'done');
+        expect(state.stepOutputs.get('sibling')).toMatchObject({ status: 'done', content: 'ok' });
+      }
+    } finally {
+      writeLog.mockRestore();
+    }
+  });
+
+  it.each([false, true])('recovers leader feedback after resume refusal and cleanup failure (retryFails=%s)', async (retryFails) => {
+    runtimeBehavior.uniqueSessions = true;
+    runtimeBehavior.finalResponse = JSON.stringify({ done: true, reasoning: 'Review finished', cancelPartIds: [], parts: [] });
+    const options = {
+      cwd: temporaryRoot, provider: 'deepseek-harness' as const, language: 'en' as const, cancellablePartIds: [],
+    };
+    const instruction = 'Review the current change.';
+    const saved = await requestMoreParts(instruction, [], [], options);
+    expect(saved.sessionId).toBe('cache-session-1');
+    const duplicateError = new JsonRpcResponseError(-32603, `session "${saved.sessionId}" already exists`);
+    const retryError = retryFails ? new JsonRpcResponseError(-32000, 'fresh retry failed') : undefined;
+    runtimeBehavior.runGate = async () => {
+      runtimeBehavior.runError = runtimeBehavior.runCount === 2 ? duplicateError : retryError;
+      runtimeStateBehavior.failPatchDisposal = runtimeBehavior.runCount === 2;
+    };
+    const discardRefusedSession = vi.fn(() => runtimeBehavior.runRequests.length);
+    const onAgentResponse = vi.fn();
+    const writeLog = vi.spyOn(DebugLogger.getInstance(), 'writeLog');
+    try {
+      const feedback = requestMoreParts(instruction, [], [], {
+        ...options, sessionId: saved.sessionId, discardRefusedSession, onAgentResponse,
+      });
+      if (retryFails) {
+        await expect(feedback).rejects.toBeInstanceOf(Phase1ResumeRecoveryError);
+        expect(writeLog).toHaveBeenCalledWith('WARN', 'phase1-recovery',
+          'Phase 1 resume recovery failed to transfer the previous attempt', expect.objectContaining({ attempt: 2 }));
+      } else {
+        await expect(feedback).resolves.toMatchObject({ done: true, sessionId: 'cache-session-2' });
+      }
+      expect(onAgentResponse).toHaveBeenNthCalledWith(1, expect.objectContaining({
+        status: 'error', failureCategory: AGENT_FAILURE_CATEGORIES.PROVIDER_ERROR,
+        error: expect.stringContaining('The provider SDK/runtime failed.'),
+      }));
+      expect(discardRefusedSession).toHaveBeenCalledExactlyOnceWith(saved.sessionId);
+      expect(discardRefusedSession).toHaveReturnedWith(2);
+      expect(runtimeBehavior.runRequests.map(({ sessionId }) => sessionId)).toEqual([undefined, saved.sessionId, undefined]);
+      expect(runtimeBehavior.runRequests[2]!.prompt).toContain('The provider SDK/runtime failed.');
+      expect(runtimeBehavior.runRequests[2]!.prompt).toContain('Check the current state');
+    } finally {
+      writeLog.mockRestore();
+    }
+  });
+
+  it.each([
+    { hasSavedSession: false, cleanupFails: false },
+    { hasSavedSession: true, cleanupFails: false },
+    { hasSavedSession: true, cleanupFails: true },
+  ])('ends Phase 1 after a fresh response reuses a session ID (saved=$hasSavedSession, cleanupFails=$cleanupFails)', async ({
+    hasSavedSession,
+    cleanupFails,
+  }) => {
+    const sessionId = 'error-mapping-session';
+    const turnOptions = { cwd: temporaryRoot, executionPhase: 1 as const };
+    const provider = new DeepSeekHarnessProvider();
+    const savedAgent = provider.setup({ name: 'worker', systemPrompt: 'Original system prompt.' });
+    if (hasSavedSession) {
+      runtimeBehavior.notifications = [{
+        method: 'session.event',
+        params: { sessionId, event: { type: 'turn/end', data: { reason: { kind: 'completed' } } } },
+      }];
+      expect(await savedAgent.call('Create the original session.', turnOptions))
+        .toMatchObject({ status: 'done', sessionId });
+    } else {
+      expect(await markDeepSeekSessionUsed(sessionId)).toBe(true);
+    }
+    runtimeStateBehavior.failPatchDisposal = cleanupFails;
+    const agent = provider.setup({ name: 'worker', systemPrompt: 'Updated system prompt.' });
+    const discardSession = vi.fn();
+    const previousRequestCount = runtimeBehavior.runRequests.length;
+    const result = await runPhase1WithEmptyRecovery({
+      instruction: 'Run in a fresh session.',
+      initialSessionId: hasSavedSession ? sessionId : undefined,
+      execute: (attempt, observe) => agent.call(attempt.instruction, {
+        ...turnOptions, sessionId: attempt.sessionId, onStream: observe,
+      }),
+      discardSession,
+    });
+
+    expect(runtimeBehavior.runRequests.slice(previousRequestCount).map((request) => request.sessionId))
+      .toEqual([undefined]);
+    expect(discardSession).not.toHaveBeenCalled();
+    expect(result.response.status).toBe('error');
+    expect(result.response.sessionId).toBe(hasSavedSession ? sessionId : undefined);
+    if (cleanupFails) {
+      expect(result.response.content).toContain('The provider SDK/runtime failed.');
+      expect(result.response.failureCategory).toBe(AGENT_FAILURE_CATEGORIES.PROVIDER_ERROR);
+    } else if (hasSavedSession) {
+      expect(await savedAgent.call('Continue the original session.', { ...turnOptions, sessionId }))
+        .toMatchObject({ status: 'done', sessionId });
+    }
   });
 
   it('does not classify a different SDK JSON-RPC error as duplicate session', async () => {

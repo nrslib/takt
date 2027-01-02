@@ -41,6 +41,7 @@ function toPiOptions(options: ProviderCallOptions, systemPrompt?: string): PiCal
     stopOnCompaction: options.stopOnCompaction,
     retainCompactedSession: options.retainCompactedSession,
     sessionId: options.sessionId,
+    sessionDispatchGuard: options.sessionDispatchGuard,
     model: options.model,
     systemPrompt,
     permissionMode: options.permissionMode,
@@ -55,6 +56,7 @@ function toPiOptions(options: ProviderCallOptions, systemPrompt?: string): PiCal
 }
 
 export class PiProvider implements Provider {
+  readonly validatesSessionAtDispatch = true;
   readonly supportsStructuredOutput = false;
   readonly supportsNativeImageInput = true;
   readonly supportedMcpTransports: ReadonlySet<'stdio' | 'sse' | 'http'> = new Set();

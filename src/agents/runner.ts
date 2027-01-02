@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { mcpExecutionCredentials } from '../infra/config/runtime-provider/mcp-credentials.js';
 import { withProviderCredentialRedaction } from '../infra/provider-credential-redaction.js';
 import { redactExecutionSecrets, withExecutionSecrets } from '../shared/utils/execution-secrets.js';
+import { SessionDiscardedBeforeDispatch } from '../shared/types/session-dispatch.js';
 import {
   loadCustomAgents,
   loadAgentPrompt,
@@ -33,6 +34,7 @@ import { USAGE_MISSING_REASONS } from '../core/logging/contracts.js';
 import { resolveAgentProviderModel } from '../core/workflow/provider-resolution.js';
 import { composeRecoveryInstruction } from '../core/workflow/progress-notes.js';
 import { progressNotesDirectory } from '../core/workflow/progress-notes.js';
+import { withPhase1RecoveryInformation } from '../shared/prompts/progress-notes.js';
 import { mergeGlobalPermissionProfiles, resolveStepPermissionMode } from '../core/workflow/permission-profile-resolution.js';
 import { createLogger, getErrorMessage } from '../shared/utils/index.js';
 import type { RunAgentOptions } from './types.js';
@@ -48,6 +50,7 @@ import { type ResolvedMcpServers } from '../infra/config/runtime-provider/mcp-as
 import { redactMcpServerForLog, buildMcpServerSetIdentity } from '../infra/config/runtime-provider/mcp-schema.js';
 import { startProgressNotes } from '../infra/progress-notes/session.js';
 import type { StreamEvent } from '../shared/types/provider.js';
+import type { Phase1RecoveryContext } from '../shared/types/phase1-recovery.js';
 import { classifyAbortSignalReason, formatAgentFailure } from '../shared/types/agent-failure.js';
 import {
   promoteContextWindow,
@@ -265,14 +268,27 @@ export class AgentRunner {
     options: RunAgentOptions,
     preparedMcp: PreparedProviderMcp | undefined,
   ): ProviderCallOptions {
+    const validate = options.validateSessionForDispatch;
+    let dispatched = false;
     return {
       cwd: options.cwd,
+      ...(validate === undefined ? {} : {
+        sessionDispatchGuard: {
+          validate,
+          markDispatched: () => {
+            if (dispatched) return;
+            dispatched = true;
+            options.onDispatch?.(resolution.permissionMode);
+          },
+        },
+      }),
       ...(options.projectCwd === undefined ? {} : { projectCwd: options.projectCwd }),
       ...(resolution.provider !== 'opencode' || options.openCodeExternalDirectories === undefined
         ? {}
         : { openCodeExternalDirectories: options.openCodeExternalDirectories }),
       abortSignal: options.abortSignal,
       sessionId: options.sessionId,
+      ...(options.sessionRetryPolicy === undefined ? {} : { sessionRetryPolicy: options.sessionRetryPolicy }),
       internalAgentIsolation: options.internalAgentIsolation,
       executionPhase: options.executionPhase,
       ...(options.workflowMeta?.context === undefined ? {} : {
@@ -313,6 +329,9 @@ export class AgentRunner {
     systemPrompt: string,
   ): Promise<AgentResponse> {
     const recorder = runOptions.progressNotesRecorder;
+    if (runOptions.validateSessionForDispatch === undefined) {
+      runOptions.onDispatch?.(options.permissionMode);
+    }
     const setting = providerName === 'codex'
       ? options.providerOptions?.codex?.contextWindow
       : providerName === 'opencode'
@@ -400,6 +419,10 @@ export class AgentRunner {
           options.onStream?.(event);
         },
       };
+      if (!provider.validatesSessionAtDispatch) {
+        observedOptions.sessionDispatchGuard?.validate(observedOptions.sessionId);
+        observedOptions.sessionDispatchGuard?.markDispatched();
+      }
       const response = await withProviderCredentialRedaction(credentials, observedOptions,
         (resolved) => agent.call(task, resolved));
       recorder?.finish(response);
@@ -409,6 +432,7 @@ export class AgentRunner {
     }
 
     let recovering = false;
+    let previousCompactedTurn: { response: AgentResponse; resultEvent: StreamEvent | undefined } | undefined;
     let recoveriesWithoutProgress = 0;
     let currentOptions = selectedOptions;
     const usages: (ProviderUsageSnapshot | undefined)[] = [];
@@ -459,6 +483,10 @@ export class AgentRunner {
           },
         };
         const instruction = recovering ? recorder.recoveryInstruction() : task;
+        if (!provider.validatesSessionAtDispatch) {
+          callOptions.sessionDispatchGuard?.validate(callOptions.sessionId);
+          callOptions.sessionDispatchGuard?.markDispatched();
+        }
         const invoke = recovering ? recoverFromCompaction : agent.call;
         const response = await withProviderCredentialRedaction(credentials, callOptions,
           (resolved) => invoke.call(agent, instruction, resolved));
@@ -551,9 +579,28 @@ export class AgentRunner {
           });
           return withCompactionUsage({ ...response, status: 'error', content: error, error, failureCategory: 'provider_error' }, usages);
         }
+        previousCompactedTurn = { response, resultEvent };
         currentOptions = { ...currentOptions, sessionId: responseSessionId };
         recovering = true;
       }
+    } catch (error) {
+      if (!(error instanceof SessionDiscardedBeforeDispatch) || previousCompactedTurn === undefined) throw error;
+      const { response, resultEvent } = previousCompactedTurn;
+      const failure = 'Provider compaction recovery could not be sent because the session was discarded.';
+      if (resultEvent?.type === 'result') {
+        currentOptions.onStream?.({
+          ...resultEvent,
+          data: { ...resultEvent.data, success: false, error: failure, failureCategory: 'provider_error' },
+        });
+      }
+      const failedResponse: AgentResponse = {
+        ...response,
+        status: 'error',
+        error: failure,
+        failureCategory: 'provider_error',
+      };
+      if (failedResponse.sessionId === error.sessionId) delete failedResponse.sessionId;
+      return withCompactionUsage(failedResponse, usages);
     } finally {
       releaseCompactedSession?.();
     }
@@ -659,7 +706,6 @@ export class AgentRunner {
         systemPrompt,
       });
 
-      options.onDispatch?.(resolution.permissionMode);
       return await AgentRunner.callAgent(agent, task, callOptions, options, resolution.provider, provider, systemPrompt);
     } finally {
       await AgentRunner.disposePreparedMcp(preparedMcp);
@@ -720,7 +766,6 @@ export class AgentRunner {
           userInstruction: task,
         });
         const agent = setupAgent({ name: options.internalAgentName ?? 'takt-internal', systemPrompt });
-        options.onDispatch?.(resolution.permissionMode);
         return await AgentRunner.callAgent(agent, task, callOptions, options, resolution.provider, provider, systemPrompt);
       }
 
@@ -739,7 +784,6 @@ export class AgentRunner {
           userInstruction: task,
         });
         const agent = setupAgent({ name: personaName, systemPrompt });
-        options.onDispatch?.(resolution.permissionMode);
         return await AgentRunner.callAgent(agent, task, callOptions, options, resolution.provider, provider, systemPrompt);
       }
 
@@ -763,7 +807,6 @@ export class AgentRunner {
           userInstruction: task,
         });
         const agent = setupAgent({ name: personaName, systemPrompt });
-        options.onDispatch?.(resolution.permissionMode);
         return await AgentRunner.callAgent(agent, task, callOptions, options, resolution.provider, provider, systemPrompt);
       }
 
@@ -776,7 +819,6 @@ export class AgentRunner {
         userInstruction: task,
       });
       const agent = setupAgent({ name: personaName, systemPrompt });
-      options.onDispatch?.(resolution.permissionMode);
       return await AgentRunner.callAgent(agent, task, callOptions, options, resolution.provider, provider, systemPrompt);
     } finally {
       await AgentRunner.disposePreparedMcp(preparedMcp);
@@ -874,11 +916,17 @@ export async function runAgent(
   personaSpec: string | undefined,
   task: string,
   options: RunAgentOptions,
+  phase1Recovery?: Phase1RecoveryContext,
 ): Promise<AgentResponse> {
   // Provider dispatch is an attempt boundary even when the provider emits no stream events.
   options.onActivity?.();
   if (options.executionPhase !== 1 || options.progressNotes === undefined) {
-    return defaultRunner.run(personaSpec, task, options);
+    return defaultRunner.run(personaSpec, withPhase1RecoveryInformation(
+      task,
+      options.executionPhase === 1 ? phase1Recovery : undefined,
+      false,
+      options.language ?? 'en',
+    ), options);
   }
   const originalInstruction = options.progressNotesInstruction ?? task;
   const recoveryInstruction = options.progressNotesRecoveryInstruction
@@ -889,12 +937,12 @@ export async function runAgent(
   // The same language as the system prompt's progress notes guidance (buildWrappedSystemPrompt).
   const notes = await startProgressNotes(options.cwd, options.progressNotes, originalInstruction, options.language ?? 'en');
   try {
-    return await defaultRunner.run(personaSpec, notes.instruction(requestInstruction), {
+    return await defaultRunner.run(personaSpec, notes.instruction(requestInstruction, phase1Recovery), {
       ...options,
       progressNotesRecorder: {
         observe: notes.observe,
         finish: notes.finish,
-        recoveryInstruction: () => notes.instruction(recoveryInstruction),
+        recoveryInstruction: () => notes.instruction(recoveryInstruction, phase1Recovery),
       },
     });
   } finally {

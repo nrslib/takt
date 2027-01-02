@@ -6,6 +6,7 @@ import {
   getSession,
   runTaskAction,
   sendChatMessage,
+  sendDirectorCommand,
   startTask,
 } from '../../web-ui/public/api.js';
 
@@ -52,6 +53,18 @@ describe('Web UI public API response handling', () => {
     });
 
     await expect(getSession()).rejects.toThrow('Request failed: 502');
+  });
+
+  it('retains the Director error code separately from the response message', async () => {
+    await initializeSession();
+    const code = 'unsupported_goal_proposal_request';
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 409, json: async () => ({ error: 'Update the daemon', code }) })
+      .mockResolvedValueOnce({ ok: false, status: 409, json: async () => ({ error: code }) });
+    const command = { kind: 'create-proposal', mode: 'single' } as const;
+    await expect(sendDirectorCommand(command)).rejects.toMatchObject({ status: 409, message: 'Update the daemon', code });
+    const textOnly = await sendDirectorCommand(command).catch((error: unknown) => error);
+    expect(textOnly).toMatchObject({ status: 409, message: code });
+    expect(textOnly).not.toHaveProperty('code');
   });
 
   it('rejects a successful response without a JSON body', async () => {

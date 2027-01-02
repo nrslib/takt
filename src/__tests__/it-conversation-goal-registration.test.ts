@@ -7,7 +7,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { getGlobalConfigDir } from '../infra/config/paths.js';
 import { registerReservedGoal } from '../infra/goals/service.js';
-import { readManagerEvents, saveManagerEvent } from '../infra/goals/events.js';
+import { readManagerEvents, saveManagerEvent, type SavedManagerEvent } from '../infra/goals/events.js';
 import { goalRecord, goalInput } from './helpers/goal-fixtures.js';
 import { GoalStore } from '../infra/goals/store.js';
 import { conversationId } from '../infra/conversations/identity.js';
@@ -45,7 +45,10 @@ import { TaskStore } from '../infra/task/store.js';
 import { publishGoalRevisions } from '../features/director/goalRevision.js';
 import { DaemonPersistedFiles } from '../infra/daemon/persistedFiles.js';
 import { FileDaemonWatchSource } from '../features/daemon/watchSource.js';
+import { receiveInboxChange } from '../features/daemon/inbox.js';
 import { GitHubProvider } from '../infra/github/GitHubProvider.js';
+import { publishGoalTaskCompletion } from '../features/manager/notifications.js';
+import { getLabel } from '../shared/i18n/index.js';
 import { FileAsyncLock } from '../infra/daemon/lock.js';
 import { installDaemonErrorLog } from '../infra/daemon/diagnostics.js';
 import * as privateSyncFiles from '../shared/utils/private-file.js';
@@ -80,7 +83,7 @@ function observeManagerRegistration(managerId: string) {
 
 const managerRegistrationDiagnostic = 'Daemon storage file-locks attempt=1 outcome=saved lockWaitMs=4000 writeMs=2000';
 
-it.each(['success', 'uncertain', 'preflight'] as const)('recovers the approved Manager Issue after %s and restart', async (scenario) => {
+async function setupManagerIssueRegistration() {
   repository = realpathSync(repository);
   const directory = getGlobalConfigDir();
   const config = 'provider: mock\nlanguage: en\nmanager:\n  auto_run: false\n';
@@ -89,6 +92,11 @@ it.each(['success', 'uncertain', 'preflight'] as const)('recovers the approved M
   writeFileSync(join(repository, '.takt', 'config.yaml'), config);
   git('remote', 'add', 'origin', 'https://github.com/owner/registration.git');
   await registerProject({ globalConfigDirectory: directory, projectDirectory: repository, command: 'manager', managerUsed: true });
+  return directory;
+}
+
+it.each(['success', 'uncertain', 'preflight'] as const)('recovers the approved Manager Issue after %s and restart', async (scenario) => {
+  const directory = await setupManagerIssueRegistration();
   const record = conversationRecord(repository);
   const pending = record.proposals[0]!;
   pending.summary = { ...pending.summary, startBranch: 'main', integrationBranch: 'main' };
@@ -153,6 +161,345 @@ it.each(['success', 'uncertain', 'preflight'] as const)('recovers the approved M
     await send({ kind: 'message', text: 'Continue the conversation' });
     expect(execute).toHaveBeenCalledOnce();
   } finally { diagnostics.close(); await daemon.close(); }
+});
+
+async function managerProposalFixture(makeRuntime: (directory: string) => ConversationRuntime = () => recoveryRuntime().runtime) {
+  const directory = await setupManagerIssueRegistration();
+  const record = conversationRecord(repository);
+  const original = record.proposals[0]!;
+  const first = { ...original, summary: { ...original.summary, objective: 'First goal', startBranch: 'main', integrationBranch: 'main' } };
+  const second = { ...first, proposalId: randomUUID(), revision: first.revision + 1, summary: { ...first.summary, objective: 'Second goal' } };
+  await new ConversationStateStore(directory).create({ ...record, revision: second.revision, proposals: [first, second] });
+
+  const targetUrl = 'https://github.com/owner/registration';
+  const trackingIssue = { number: 42, url: `${targetUrl}/issues/42` };
+  const createIssue = vi.fn().mockResolvedValue(trackingIssue);
+  vi.spyOn(GitHubProvider.prototype, 'prepareTrackingIssue').mockResolvedValue({ create: createIssue });
+  const daemon = await conversationDaemon(directory, makeRuntime(directory));
+  try {
+    const results: Extract<PortOutput, { kind: 'result' }>[] = [];
+    const delivery: ConversationDelivery = { async deliver(_id, output) {
+      if (output.kind === 'result') results.push(output);
+      return { kind: 'delivered' };
+    } };
+    const selected = await createTuiConversationPort(directory, delivery).resolve(record.assignment);
+    const opened = await daemon.input.open(selected, delivery);
+    opened.read.cancel();
+    const submit = (command: ConversationCommand) => daemon.input.submit({
+      attachmentId: opened.attachmentId, requestId: randomUUID(), speaker: selected.speaker, command,
+    });
+    const run = async (command: ConversationCommand) => {
+      const admission = await submit(command);
+      if (admission.kind !== 'accepted') throw new Error(`Expected operation to be accepted: ${admission.code}`);
+      await daemon.settled();
+      return results.find((output) => output.operationId === admission.operationId)?.result;
+    };
+    const state = async () => (await daemon.store.read(record.id))!.state;
+    const reference = ({ proposalId, revision }: typeof first) => ({ conversationId: record.id, proposalId, revision });
+    const marker = ({ proposalId, revision }: typeof first) => `takt-goal-registration:${proposalId}@${revision}`;
+    const firstRef = reference(first);
+    const secondRef = reference(second);
+    const firstMarker = marker(first);
+    const secondMarker = marker(second);
+
+    expect(await state()).toMatchObject({ proposals: [first, second], approvals: [] });
+    return { directory, daemon, submit, run, state, first, second, firstRef, secondRef, firstMarker, secondMarker,
+      createIssue, targetUrl, trackingIssue };
+  } catch (error) {
+    await daemon.close();
+    throw error;
+  }
+}
+
+async function reserveFirstManagerProposal(f: Awaited<ReturnType<typeof managerProposalFixture>>) {
+  f.createIssue.mockRejectedValueOnce(new Error('Response lost'));
+  expect(await f.run({ kind: 'approve_summary', ...f.firstRef, createIssue: true })).toMatchObject({
+    kind: 'error', code: 'registration_recovery', message: expect.stringContaining(f.firstMarker),
+  });
+  const { proposals, approvals } = await f.state();
+  expect(proposals).toEqual([f.first, f.second]);
+  expect(approvals).toMatchObject([{ state: 'reserved', proposalId: f.first.proposalId, revision: f.first.revision,
+    goalId: expect.any(String), registrationIssue: { state: 'started', targetUrl: f.targetUrl, marker: f.firstMarker } }]);
+  const reservation = approvals[0]!;
+  if (reservation.state !== 'reserved') throw new Error('Expected an unresolved first registration');
+  return reservation;
+}
+
+async function managerProposalRecoveryFixture() {
+  const fixture = await managerProposalFixture();
+  try {
+    return { ...fixture, firstReservation: await reserveFirstManagerProposal(fixture) };
+  } catch (error) {
+    await fixture.daemon.close();
+    throw error;
+  }
+}
+
+function managerGoalEventProvider() {
+  const providerCall = vi.fn<ProviderAgent['call']>(async (prompt, options) => {
+    const payload = prompt.split('\n').map((line) => line.trim()).find((line) => line.startsWith('{"event":'));
+    if (payload === undefined) throw new Error('Expected a Manager event prompt');
+    const { event } = JSON.parse(payload) as { event: AcceptedEvent['event'] };
+    let tool: Parameters<Client['callTool']>[0];
+    let message: string;
+    switch (event.kind) {
+      case 'goal_registered':
+        tool = { name: 'takt_enqueue_goal_task', arguments: {
+          cwd: event.repositoryDirectory, goalId: event.goalId, purpose: 'Implement the second goal',
+          task: 'Implement and verify the second goal.', workflow: 'simple',
+        } };
+        message = 'Goal work enqueued';
+        break;
+      case 'task_completed':
+      case 'task_failed':
+        expect(event.result.success).toBe(event.kind === 'task_completed');
+        message = event.kind === 'task_completed'
+          ? `Review completed work: ${event.task.taskName}`
+          : `Investigate ${event.task.taskName}: ${event.result.failureReason}`;
+        tool = { name: 'takt_record_goal_work_log', arguments: {
+          cwd: event.task.repositoryDirectory, goalId: event.task.goalId, summary: message,
+        } };
+        break;
+      default: throw new Error(`Unexpected Manager event: ${event.kind}`);
+    }
+    const server = options.mcpServers?.[TAKT_MANAGER_MCP_SERVER_NAME];
+    if (server?.type !== 'http') throw new Error('Expected the runtime HTTP MCP configuration');
+    const client = new Client({ name: 'manager-registration-event', version: '1' });
+    const transport = new StreamableHTTPClientTransport(new URL(server.url), { requestInit: { headers: server.headers } });
+    try {
+      await client.connect(transport);
+      const result = await client.callTool(tool);
+      if (result.isError) throw new Error(firstTextContent(result.content));
+      await transport.terminateSession();
+      return { persona: 'manager', status: 'done', timestamp: new Date(),
+        content: JSON.stringify({ message, summary: null }) };
+    } finally {
+      try { await client.close(); } finally { await transport.close(); }
+    }
+  });
+  vi.spyOn(MockProvider.prototype, 'setup').mockReturnValue({ call: providerCall });
+  return providerCall;
+}
+
+async function restoreSecondRegistrationReservation(f: Awaited<ReturnType<typeof managerProposalFixture>>) {
+  // The goal and inbox file can survive an interruption before the approval result is applied.
+  const state = await f.state();
+  const approvals = state.approvals.map((approval) => approval.state === 'registered' && approval.proposalId === f.second.proposalId
+    ? { ...approval, state: 'reserved' as const } : approval);
+  expect(await f.daemon.store.save({ conversationId: f.secondRef.conversationId, operationId: randomUUID(), generation: 1 }, {
+    operationId: randomUUID(), expectedVersion: state.version, proposal: { revision: state.revision, proposals: [f.first, f.second] },
+    approvals,
+  }, new AbortController().signal)).toMatchObject({ kind: 'state_saved' });
+}
+
+async function receiveSavedManagerEvent(f: Awaited<ReturnType<typeof managerProposalFixture>>, saved: SavedManagerEvent) {
+  const conversationId = f.secondRef.conversationId;
+  const files = new DaemonPersistedFiles(f.directory);
+  const directory = await files.inboxDirectory(repository);
+  const previousTurns = await f.daemon.events.readTurns(conversationId);
+  await receiveInboxChange({ target: { targetId: repository, generation: 'inbox', kind: 'inbox', directory, conversationId },
+    path: saved.filePath, generation: saved.event.createdAt, value: saved.event, removed: false },
+  files, f.daemon.conversations, f.daemon.dispatcher);
+  await f.daemon.settled();
+  expect(readManagerEvents(repository)).toEqual([]);
+  const turns = await f.daemon.events.readTurns(conversationId);
+  expect(turns).toHaveLength(previousTurns.length + 1);
+  return turns.at(-1)?.outcome;
+}
+
+it.each(['none', 'other goal', 'same goal'] as const)('handles a saved Manager registration event (reservation: %s)', async (reservation) => {
+  const providerCall = managerGoalEventProvider();
+  const f = await managerProposalFixture(createConversationRuntime);
+  try {
+    const firstReservation = reservation === 'none' ? undefined : await reserveFirstManagerProposal(f);
+    const registered = await f.run({ kind: 'approve_summary', ...f.secondRef, createIssue: false });
+    if (registered?.kind !== 'goal_registered') throw new Error('Expected the second proposal to be registered');
+    const { id: goalId } = registered.goal;
+    expect(new GoalStore(repository).find(goalId)).toMatchObject({ objective: f.second.summary.objective });
+    const savedEvents = readManagerEvents(repository);
+    expect(savedEvents).toHaveLength(1);
+    const saved = savedEvents[0]!;
+    expect(saved.event).toMatchObject({ kind: 'registered', goalId });
+
+    if (reservation === 'same goal') await restoreSecondRegistrationReservation(f);
+    const beforeEvent = await f.state();
+    const runner = new TaskRunner(repository);
+    expect(runner.listPendingTaskItems()).toEqual([]);
+    const outcome = await receiveSavedManagerEvent(f, saved);
+    expect(await f.state()).toMatchObject({ proposals: beforeEvent.proposals, approvals: beforeEvent.approvals });
+    if (firstReservation !== undefined) {
+      expect(beforeEvent.proposals).toContainEqual(f.first);
+      expect(beforeEvent.approvals).toContainEqual(firstReservation);
+    }
+    expect(f.createIssue).toHaveBeenCalledTimes(firstReservation === undefined ? 0 : 1);
+    const tasks = runner.listPendingTaskItems();
+    if (reservation === 'same goal') {
+      expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'error', code: 'registration_recovery' } });
+      expect(providerCall).not.toHaveBeenCalled();
+      expect(tasks).toEqual([]);
+    } else {
+      const queuedWork = tasks.map((task) => ({ goalId: task.goalId, purpose: task.data?.goal_purpose }));
+      expect({ outcome, queuedWork, providerCalls: providerCall.mock.calls.length }).toMatchObject({
+        outcome: { kind: 'completed', result: { kind: 'reply', message: 'Goal work enqueued' } },
+        queuedWork: [{ goalId, purpose: 'Implement the second goal' }],
+        providerCalls: 1,
+      });
+    }
+  } finally { await f.daemon.close(); }
+});
+
+it.each([
+  ['success', 'none'], ['success', 'other goal'], ['success', 'same goal'],
+  ['failure', 'none'], ['failure', 'other goal'], ['failure', 'same goal'],
+] as const)('handles a saved Manager task %s (reservation: %s)', async (status, reservation) => {
+  const providerCall = managerGoalEventProvider();
+  const f = await managerProposalFixture(createConversationRuntime);
+  try {
+    if (reservation !== 'none') await reserveFirstManagerProposal(f);
+    const registered = await f.run({ kind: 'approve_summary', ...f.secondRef, createIssue: false });
+    if (registered?.kind !== 'goal_registered') throw new Error('Expected the second proposal to be registered');
+    const { id: goalId } = registered.goal;
+    const registration = readManagerEvents(repository)[0]!;
+    expect(registration.event).toMatchObject({ kind: 'registered', goalId });
+    expect(await receiveSavedManagerEvent(f, registration)).toMatchObject({
+      kind: 'completed', result: { kind: 'reply', message: 'Goal work enqueued' },
+    });
+    const runner = new TaskRunner(repository);
+    const [task] = runner.claimNextTasks(1);
+    expect(task?.data?.goal_id).toBe(goalId);
+    if (task === undefined) throw new Error('Expected the Manager to have enqueued a task');
+    const completion = status === 'success'
+      ? { success: true, interrupted: false, workflowResult: 'completed' as const }
+      : { success: false, interrupted: false, workflowResult: 'error' as const, failureReason: 'Verification failed' };
+    const completedAt = new Date().toISOString();
+    const taskResult = { task, completion, success: completion.success, response: completion.failureReason ?? 'Verified',
+      executionLog: [], startedAt: completedAt, completedAt };
+    if (completion.success) runner.completeTask(taskResult);
+    else runner.failTask(taskResult);
+    expect(runner.listTaskStateItems()).toContainEqual(expect.objectContaining({
+      goalId, name: task.name, status: completion.success ? 'completed' : 'failed', completion,
+    }));
+    const runSlug = 'second-goal-run';
+    await publishGoalTaskCompletion(repository, runner, task, goalId, runSlug, completion);
+    const saved = readManagerEvents(repository)[0]!;
+    expect(saved.event).toMatchObject({ kind: 'completion', goalId, taskName: task.name, runSlug, result: completion });
+    if (reservation === 'same goal') await restoreSecondRegistrationReservation(f);
+
+    const before = await f.state();
+    const goalStore = new GoalStore(repository);
+    const { workLog } = await goalStore.get(goalId);
+    providerCall.mockClear();
+    const outcome = await receiveSavedManagerEvent(f, saved);
+    expect(await f.state()).toMatchObject({ proposals: before.proposals, approvals: before.approvals });
+    expect(f.createIssue).toHaveBeenCalledTimes(reservation === 'none' ? 0 : 1);
+    const savedWork = (await goalStore.get(goalId)).workLog;
+    if (reservation === 'same goal') {
+      expect(outcome).toEqual({ kind: 'completed', result: { kind: 'error', code: 'registration_recovery',
+        message: getLabel('manager.conversation.registration_recovery', 'en') } });
+      expect(providerCall).not.toHaveBeenCalled();
+      expect(savedWork).toEqual(workLog);
+    } else {
+      const message = status === 'success' ? `Review completed work: ${task.name}` : `Investigate ${task.name}: Verification failed`;
+      expect({ outcome, addedWork: savedWork.slice(workLog.length), providerCalls: providerCall.mock.calls.length }).toMatchObject({
+        outcome: { kind: 'completed', result: { kind: 'reply', message } },
+        addedWork: [{ summary: message }],
+        providerCalls: 1,
+      });
+    }
+  } finally { await f.daemon.close(); }
+});
+
+it('registers a second Manager proposal while the first Issue awaits recovery', async () => {
+  const f = await managerProposalRecoveryFixture();
+  try {
+    const approveSecond = { kind: 'approve_summary', ...f.secondRef, createIssue: true } as const;
+    expect(await f.submit({ ...approveSecond, revision: f.first.revision })).toMatchObject({
+      kind: 'error', code: 'stale_summary',
+    });
+    expect(await f.state()).toMatchObject({ proposals: [f.first, f.second], approvals: [f.firstReservation] });
+
+    const result = await f.run(approveSecond);
+    expect(result).toMatchObject({ kind: 'goal_registered', goal: { objective: f.second.summary.objective, trackingIssue: f.trackingIssue } });
+    const { goals, errors } = await new GoalStore(repository).list();
+    expect(errors).toEqual([]);
+    expect(goals).toEqual([expect.objectContaining({ objective: f.second.summary.objective, trackingIssue: f.trackingIssue })]);
+    const goalId = goals[0]!.id;
+    expect(goalId).not.toBe(f.firstReservation.goalId);
+    expect(result).toMatchObject({ goal: { id: goalId } });
+    const { proposals, approvals } = await f.state();
+    expect(proposals).toEqual([f.first]);
+    expect(approvals).toContainEqual(f.firstReservation);
+    expect(approvals).toContainEqual(expect.objectContaining({
+      state: 'registered', proposalId: f.second.proposalId, revision: f.second.revision, goalId,
+    }));
+    expect(f.createIssue.mock.calls).toEqual([
+      [expect.objectContaining({ title: f.first.summary.objective, body: expect.stringContaining(f.firstMarker) })],
+      [expect.objectContaining({ title: f.second.summary.objective, body: expect.stringContaining(f.secondMarker) })],
+    ]);
+  } finally { await f.daemon.close(); }
+});
+
+it('dismisses a second Manager proposal while the first Issue awaits recovery', async () => {
+  const f = await managerProposalRecoveryFixture();
+  try {
+    expect(await f.run({ kind: 'dismiss_summary', ...f.secondRef })).toMatchObject({ kind: 'notice' });
+    const { proposals, approvals } = await f.state();
+    expect(proposals).toEqual([f.first]);
+    expect(approvals).toContainEqual(f.firstReservation);
+    expect(approvals).toContainEqual(expect.objectContaining({
+      state: 'dismissed', proposalId: f.second.proposalId, revision: f.second.revision,
+    }));
+    expect(await new GoalStore(repository).list()).toEqual({ goals: [], errors: [] });
+    expect(f.createIssue).toHaveBeenCalledOnce();
+  } finally { await f.daemon.close(); }
+});
+
+it('protects a recovering Manager proposal when an earlier reservation is still present', async () => {
+  const f = await managerProposalRecoveryFixture();
+  try {
+    f.createIssue.mockRejectedValueOnce(new Error('Second response lost'));
+    const approveSecond = { kind: 'approve_summary', ...f.secondRef, createIssue: true } as const;
+    const secondRecoveryError = { kind: 'error', code: 'registration_recovery', message: expect.stringContaining(f.secondMarker) };
+    expect(await f.run(approveSecond)).toMatchObject(secondRecoveryError);
+    const { approvals } = await f.state();
+    expect(approvals).toMatchObject([f.firstReservation, {
+      state: 'reserved', proposalId: f.second.proposalId, revision: f.second.revision, goalId: expect.any(String),
+      registrationIssue: { state: 'started', targetUrl: f.targetUrl, marker: f.secondMarker },
+    }]);
+    const secondReservation = approvals[1]!;
+    if (secondReservation.state !== 'reserved') throw new Error('Expected an unresolved second registration');
+
+    expect(await f.run({ kind: 'dismiss_summary', ...f.firstRef })).toMatchObject({
+      kind: 'error', code: 'registration_recovery', message: expect.stringContaining(f.firstMarker),
+    });
+    expect(await f.run({ kind: 'dismiss_summary', ...f.secondRef })).toMatchObject(secondRecoveryError);
+    expect(await f.run(approveSecond)).toMatchObject(secondRecoveryError);
+    expect(await f.state()).toMatchObject({ proposals: [f.first, f.second], approvals });
+    expect(await new GoalStore(repository).list()).toEqual({ goals: [], errors: [] });
+
+    const goalId = secondReservation.goalId;
+    expect(goalId).not.toBe(f.firstReservation.goalId);
+    expect(await f.run({ ...approveSecond, createIssue: false })).toMatchObject({
+      kind: 'goal_registered', goal: { id: goalId, objective: f.second.summary.objective },
+      skippedTrackingIssue: { targetUrl: f.targetUrl, marker: f.secondMarker },
+    });
+    expect(await f.run({ ...approveSecond, createIssue: false })).toMatchObject({ kind: 'goal_registered', goal: { id: goalId } });
+    expect(await f.run({ kind: 'message', text: 'Continue the conversation' })).toMatchObject({
+      kind: 'error', code: 'registration_recovery', message: expect.stringContaining(f.firstMarker),
+    });
+    const recovered = await f.state();
+    expect(recovered.proposals).toEqual([f.first]);
+    expect(recovered.approvals).toContainEqual(f.firstReservation);
+    expect(recovered.approvals).toContainEqual(expect.objectContaining({
+      state: 'registered', proposalId: f.second.proposalId, revision: f.second.revision, goalId,
+      registrationIssue: { state: 'skipped', targetUrl: f.targetUrl, marker: f.secondMarker },
+    }));
+    const { goals, errors } = await new GoalStore(repository).list();
+    expect(errors).toEqual([]);
+    expect(goals.map((goal) => goal.id)).toEqual([goalId]);
+    expect(f.createIssue).toHaveBeenCalledTimes(2);
+    expect(readManagerEvents(repository).filter(({ event }) => event.kind === 'registered').map(({ event }) => event.goalId)).toEqual([goalId]);
+  } finally { await f.daemon.close(); }
 });
 
 it.each([false, true, 'unapproved'] as const)('recovers only an approved legacy manager reservation across daemon restart (existing=%s)', async (existing) => {

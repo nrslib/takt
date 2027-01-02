@@ -6,6 +6,7 @@ import { withProviderCredentialRedaction } from '../provider-credential-redactio
 import { USAGE_MISSING_REASONS } from '../../core/logging/contracts.js';
 import type { AgentResponse } from '../../core/models/index.js';
 import { AGENT_FAILURE_CATEGORIES } from '../../shared/types/agent-failure.js';
+import { SessionDiscardedBeforeDispatch } from '../../shared/types/session-dispatch.js';
 import { PROVIDER_NATIVE_STRUCTURED_OUTPUT_TOOL_NAME } from '../../shared/types/provider.js';
 import { getErrorMessage } from '../../shared/utils/index.js';
 import { keepsAllowedToolWithoutEdit as keepsClaudeAllowedToolWithoutEdit } from './allowed-tool-edit-policy.js';
@@ -42,6 +43,7 @@ function createCaughtProviderErrorResponse(
   options: ProviderCallOptions,
   error: unknown,
 ): AgentResponse {
+  if (error instanceof SessionDiscardedBeforeDispatch) throw error;
   return createProviderErrorResponse(
     agentName,
     options,
@@ -59,6 +61,7 @@ function toTerminalOptions(options: ProviderCallOptions): ClaudeTerminalCallOpti
     cwd: options.cwd,
     abortSignal: options.abortSignal,
     sessionId: options.sessionId,
+    sessionDispatchGuard: options.sessionDispatchGuard,
     internalAgentIsolation: options.internalAgentIsolation,
     ...(options.allowReadonlyFileRead ? { allowReadonlyFileRead: true } : {}),
     ...(options.readonlyFileReadPaths === undefined
@@ -90,6 +93,7 @@ function toTerminalOptions(options: ProviderCallOptions): ClaudeTerminalCallOpti
 }
 
 export class ClaudeTerminalProvider implements Provider {
+  readonly validatesSessionAtDispatch = true;
   readonly nativeStructuredOutputToolName = PROVIDER_NATIVE_STRUCTURED_OUTPUT_TOOL_NAME;
   readonly supportsStructuredOutput = true;
   readonly supportsIsolatedStructuredExecution = true;

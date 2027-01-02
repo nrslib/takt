@@ -10,9 +10,13 @@ import { stringify } from 'yaml';
 import { callAIWithRetry } from '../features/interactive/aiCaller.js';
 import { createAssistantConversationPlan } from '../features/interactive/conversationPlan.js';
 import { OpenCodeProvider } from '../infra/providers/opencode.js';
+import { runAgent } from '../agents/runner.js';
+import { phase1SessionRetryPolicy, runPhase1WithEmptyRecovery } from '../core/workflow/engine/phase1-empty-recovery.js';
+import { compactSessionBeforePhase1 } from '../core/workflow/engine/session-compaction.js';
 import { acquireOpenCodeClient, resetSharedServerPool } from '../infra/opencode/server-pool.js';
 import { createV2Transport } from '../infra/opencode/v2-transport.js';
 import type { OpenCodeRuntime } from '../infra/opencode/runtime.js';
+import { SessionDiscardedBeforeDispatch } from '../shared/types/session-dispatch.js';
 import { DebugLogger } from '../shared/utils/debug.js';
 import { loadRuntimeProviderFileAt } from '../infra/config/runtime-provider/loader.js';
 import { resolveMcpAssignment } from '../infra/config/runtime-provider/mcp-assignment.js';
@@ -380,6 +384,189 @@ describe('assistant MCP servers through the default OpenCode v2 transport', () =
     expect(api.session.remove).toHaveBeenCalledExactlyOnceWith({ sessionID: sessionId }, { signal: expect.any(AbortSignal) });
     expect(api.session.prompt).not.toHaveBeenCalled();
     expect(onInitializationError).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { compact: false, discard: true },
+    { compact: false, discard: false },
+    { compact: true, discard: true },
+    { compact: true, discard: false },
+  ])('rechecks an OpenCode v2 session at dispatch (compact=$compact, discard=$discard)', async ({ compact, discard }) => {
+    const directory = mkdtempSync(join(process.env.TAKT_CONFIG_DIR!, 'opencode-v2-dispatch-'));
+    projectCwd = directory;
+    const preparing = deferred();
+    const prepared = deferred();
+    let discarded = false;
+    let promptSent = deferred();
+    let promptedSession: string;
+    api.session.switchModel.mockImplementationOnce(async () => {
+      preparing.resolve();
+      await prepared.promise;
+    });
+    api.session.compact.mockResolvedValue(undefined);
+    api.message.list.mockResolvedValue({
+      data: [{ type: 'compaction', id: 'summary', status: 'completed', time: { created: 1 } }],
+      cursor: { next: null },
+    }).mockResolvedValueOnce({ data: [], cursor: { next: null } });
+    api.session.prompt.mockImplementation(async ({ sessionID }: { sessionID: string }) => {
+      promptedSession = sessionID;
+      promptSent.resolve();
+    });
+    api.event.subscribe.mockImplementation(({ signal }: { signal: AbortSignal }) => {
+      promptSent = deferred();
+      const ready = promptSent;
+      const stopped = deferred();
+      signal.addEventListener('abort', () => stopped.resolve(), { once: true });
+      return (async function* () {
+        yield { type: 'server.connected' };
+        await Promise.race([ready.promise, stopped.promise]);
+        if (signal.aborted) return;
+        yield { type: 'session.text.ended', data: {
+          sessionID: promptedSession, assistantMessageID: 'reply', ordinal: 0, text: 'repaired',
+        } };
+        yield { type: 'session.execution.succeeded', data: { sessionID: promptedSession } };
+      })();
+    });
+    const onDispatch = vi.fn();
+    const validateSessionForDispatch = (id: string | undefined) => {
+      if (discarded && id === 'old') throw new SessionDiscardedBeforeDispatch(id);
+    };
+    const resultPromise = (async () => {
+      if (compact) {
+        await compactSessionBeforePhase1({
+          name: 'review', personaDisplayName: 'review', session: 'compact', instruction: 'Repair the consumer.',
+        }, {
+          cwd: directory, resolvedProvider: 'opencode', resolvedModel: 'opencode/big-pickle',
+          sessionId: 'old', validateSessionForDispatch,
+        });
+      }
+      return runPhase1WithEmptyRecovery({
+        instruction: 'Original review. Repair the consumer.',
+        initialSessionId: 'old',
+        resolveSessionId: (id) => discarded && id === 'old' ? undefined : id,
+        discardSession: () => {},
+        execute: (attempt, observe) => runAgent(undefined, attempt.instruction, {
+          cwd: directory, provider: 'opencode', model: 'opencode/big-pickle', executionPhase: 1,
+          allowedTools: [],
+          sessionId: attempt.sessionId, validateSessionForDispatch: attempt.validateSessionForDispatch,
+          onDispatch, onStream: observe,
+        }, attempt.recoveryContext),
+      });
+    })();
+    await Promise.race([
+      preparing.promise,
+      resultPromise.then((result) => {
+        throw new Error(`OpenCode finished before model preparation: ${result.response.error ?? result.response.status}`);
+      }),
+    ]);
+    discarded = discard;
+    prepared.resolve();
+    const result = await resultPromise;
+
+    const expectedSession = discard ? 'v2-assistant-session' : 'old';
+    expect(result.response).toMatchObject({ status: 'done', content: 'repaired', sessionId: expectedSession });
+    expect(result.finalAttempt.sequence).toBe(discard && !compact ? 2 : 1);
+    expect(api.session.prompt).toHaveBeenCalledOnce();
+    expect(api.session.compact.mock.calls).toEqual(compact && !discard
+      ? [[{ sessionID: 'old' }, { signal: expect.any(AbortSignal) }]]
+      : []);
+    expect(api.session.prompt.mock.calls[0]![0]).toEqual({
+      sessionID: expectedSession,
+      text: expect.stringContaining('Original review. Repair the consumer.'),
+    });
+    expect(api.session.prompt.mock.calls[0]![0].text.includes('The previous session was discarded.')).toBe(discard);
+    expect(api.session.interrupt).not.toHaveBeenCalled();
+    expect(onDispatch).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { source: 'stream', discard: true },
+    { source: 'stream', discard: false },
+    { source: 'prompt', discard: true },
+    { source: 'prompt', discard: false },
+  ] as const)('keeps the sent 429 when the next OpenCode attempt is discarded ($source, discard=$discard)', async ({ source, discard }) => {
+    const directory = mkdtempSync(join(process.env.TAKT_CONFIG_DIR!, 'opencode-v2-rate-limit-'));
+    projectCwd = directory;
+    const diagnostic = 'HTTP 429: synthetic OpenCode rate limit; resets 18:30 UTC';
+    const rejected = { name: 'RateLimitError', data: { statusCode: 429, message: diagnostic } };
+    const order: string[] = [];
+    let discarded = false;
+    let firstPrompt = deferred<string>();
+    api.message.list.mockResolvedValue({ data: [], cursor: { next: null } });
+    api.session.interrupt.mockImplementation(async () => { order.push('interrupt'); });
+    api.session.wait.mockImplementation(async () => { order.push('idle'); });
+    api.session.prompt.mockImplementation(async ({ sessionID }: { sessionID: string }) => {
+      order.push(`send:${sessionID}`);
+      firstPrompt.resolve(sessionID);
+      if (source === 'prompt' && api.session.prompt.mock.calls.length === 1) {
+        order.push('429');
+        throw Object.assign(new Error(diagnostic), rejected.data);
+      }
+    });
+    api.event.subscribe.mockImplementation(({ signal }: { signal: AbortSignal }) => {
+      firstPrompt = deferred<string>();
+      const sent = firstPrompt;
+      const stopped = deferred();
+      signal.addEventListener('abort', () => stopped.resolve(), { once: true });
+      return (async function* () {
+        yield { type: 'server.connected' };
+        const sessionID = await Promise.race([sent.promise, stopped.promise]);
+        if (signal.aborted || sessionID === undefined) return;
+        if (api.session.prompt.mock.calls.length === 1) {
+          if (source === 'prompt') {
+            await stopped.promise;
+            return;
+          }
+          order.push('429');
+          yield { type: 'session.execution.failed', data: { sessionID, error: rejected } };
+          return;
+        }
+        yield { type: 'session.text.ended', data: {
+          sessionID, assistantMessageID: 'reply', ordinal: 0, text: 'retry succeeded',
+        } };
+        yield { type: 'session.execution.succeeded', data: { sessionID } };
+      })();
+    });
+    const onStream = vi.fn();
+    const started = vi.fn();
+    const result = await runPhase1WithEmptyRecovery({
+      instruction: 'Review the shared session.',
+      initialSessionId: 'old',
+      resolveSessionId: (id) => discarded && id === 'old' ? undefined : id,
+      discardSession: () => {},
+      execute: (attempt, observe) => {
+        started(attempt.sequence);
+        let providerAttempt = 0;
+        return runAgent(undefined, attempt.instruction, {
+          cwd: directory, provider: 'opencode', model: 'opencode/big-pickle', executionPhase: 1,
+          allowedTools: [], sessionId: attempt.sessionId, validateSessionForDispatch: attempt.validateSessionForDispatch,
+          sessionRetryPolicy: phase1SessionRetryPolicy(attempt),
+          onActivity: (event) => {
+            if (event?.kind !== 'attempt_started' || ++providerAttempt !== 2) return;
+            order.push('retry');
+            discarded = discard;
+            if (discarded) order.push('discard:old');
+          },
+          onStream: (event) => { observe(event); onStream(event); },
+        }, attempt.recoveryContext);
+      },
+    });
+
+    expect(order.slice(0, 5)).toEqual(['send:old', '429', 'interrupt', 'idle', 'retry']);
+    expect(result.response).toMatchObject(discard ? {
+      status: 'rate_limited', errorKind: 'rate_limit', error: diagnostic,
+      rateLimitInfo: { provider: 'opencode', source: 'sdk_error', detectedAt: expect.any(Date), resetAtRaw: '18:30 UTC' },
+    } : { status: 'done', content: 'retry succeeded', sessionId: 'old', retryCount: 1 });
+    expect(started.mock.calls).toEqual([[1]]);
+    expect(api.session.prompt.mock.calls.map(([request]) => request.sessionID))
+      .toEqual(discard ? ['old'] : ['old', 'old']);
+    expect(onStream.mock.calls.filter(([event]) => event.type === 'result')).toEqual([[
+      expect.objectContaining({ data: {
+        sessionId: 'old', success: !discard,
+        result: discard ? diagnostic : 'retry succeeded',
+        error: discard ? diagnostic : undefined,
+      } }),
+    ]]);
   });
 
   it.each([

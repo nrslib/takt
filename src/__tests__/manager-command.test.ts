@@ -29,9 +29,11 @@ beforeEach(() => {
 
 describe('director CLI entrypoint', () => {
   it.each([
-    { lang: 'ja', description: /director の会話 TUI/u, costs: /provider.*費用/iu },
-    { lang: 'en', description: /director conversation TUI/iu, costs: /provider.*cost/iu },
-  ])('describes the director TUI and provider costs in director --help for $lang at 80 columns without starting AI', async ({ lang, description, costs }) => {
+    { lang: 'ja', description: /director の会話 TUI/u, costs: /provider.*費用/iu,
+      single: /\/make-goal\b(?!s)[^/]{0,100}1\s*件/u, batch: /\/make-goals\b[^/]{0,100}(?:まとめて|一括)/u },
+    { lang: 'en', description: /director conversation TUI/iu, costs: /provider.*cost/iu,
+      single: /\/make-goal\b(?!s)[^/]{0,100}\b(?:one|single)\b/iu, batch: /\/make-goals\b[^/]{0,100}\b(?:batch|multiple)\b/iu },
+  ])('describes the director TUI, proposal commands and provider costs in director --help for $lang without starting AI', async ({ lang, description, costs, single, batch }) => {
     doubles.resolveConfigValue.mockReturnValue(lang);
     const { program } = await import('../app/cli/program.js');
     await import('../app/cli/commands.js');
@@ -56,6 +58,8 @@ describe('director CLI entrypoint', () => {
     expect(doubles.assistant).not.toHaveBeenCalled();
     expect(daemon.run).not.toHaveBeenCalled();
     expect(doubles.initialize).not.toHaveBeenCalled();
+    expect(text).toMatch(single);
+    expect(text).toMatch(batch);
   });
 
   it('starts the director TUI through common initialization with CLI provider and model overrides', async () => {

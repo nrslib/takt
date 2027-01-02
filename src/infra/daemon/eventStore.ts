@@ -22,6 +22,7 @@ import { readForSettlement } from './io.js';
 import { FileAsyncLock, waitWithSignal, type DaemonSaveAttempt, type MeasureSaveWrite } from './lock.js';
 import { ConversationStateStore } from './conversationStateStore.js';
 import { DaemonPersistedFiles } from './persistedFiles.js';
+import { restoreLegacyGoalProposalRequest } from './legacyGoalProposalHistory.js';
 
 async function eventFileIdentity(path: string) {
   try { return await lstat(path, { bigint: true }); }
@@ -52,8 +53,12 @@ interface ManagerHistoryRetention {
 
 function toConversationTurn(record: EventRecord): ConversationTurn {
   const { event } = record;
+  const command = event.event.kind === 'human_command' && event.event.command.kind === 'message' ? event.event.command : undefined;
+  const legacyRequest = command?.goalProposalRequest === undefined ? restoreLegacyGoalProposalRequest(event) : undefined;
+  const goalProposalRequest = command?.goalProposalRequest ?? legacyRequest;
   const message = conversationMessage(event.event);
   return { operationId: event.operationId, ...(message === undefined ? {} : { message }),
+    ...(goalProposalRequest === undefined ? {} : { goalProposalRequest, ...(event.proposalImages === undefined ? {} : { proposalImages: event.proposalImages }) }),
     acceptedSequence: event.acceptedSequence, pending: record.state === 'queued',
     ...(event.event.kind === 'human_command' && (event.event.command.kind === 'delete_director_goal'
       || event.event.command.kind === 'delete_goal' && event.event.command.repositoryDirectory !== undefined)
@@ -203,7 +208,9 @@ export class FileEventStore implements EventStore, ConversationTurns {
     const result = outcome === undefined || outcome.kind === 'deferred' ? undefined : transcriptResultOf(outcome);
     const clearsHistory = message?.trim() === CLEAR_COMMAND && outcome?.kind === 'completed' && outcome.result.kind === 'notice';
     const indexed = conversation.events.get(event.eventId);
-    const visibility = { hasMessage: message !== undefined, hasSettledResult: result !== undefined,
+    const hasProposalRequest = event.event.kind === 'human_command' && event.event.command.kind === 'message'
+      && event.event.command.goalProposalRequest !== undefined;
+    const visibility = { hasMessage: message !== undefined || hasProposalRequest, hasSettledResult: result !== undefined,
       hasVisibleResult: result !== undefined && (result.kind === 'goal_registered' || result.message !== ''), clearsHistory };
     if (indexed === undefined) {
       conversation.events.set(event.eventId, { path, sequence: event.acceptedSequence, operationId: event.operationId, ...visibility });

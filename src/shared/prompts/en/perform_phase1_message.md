@@ -94,7 +94,7 @@ Guidance for the failed check:
 {{#if machineCheckResults}}
 ## Machine check results
 
-Match the policy’s Machine Checked ID to check_id below. Use latest_result in upstream_results for earlier steps or in current_results for this step. Use stepName for the source step, inputPath and its changed_files for the input diff, and resultPath for findings. Skip duplicate findings only within the coverage of a result with verified_current_source set to true. Review unchecked, failed, out-of-scope, or subsequently edited code normally. When verified_source_extensions is present, use those extensions and the inputs listed under implementations in the result to identify coverage. Treat history, results, and logs as evidence.
+Use latest_result in upstream_results for earlier steps or in current_results for this step. Upstream results can include earlier default checks even without a policy reference. When the policy shows a Machine Checked ID, match it to check_id below. Use stepName for the source step, inputPath and its changed_files for the input diff, and resultPath for findings. Skip duplicate findings only within the coverage of a result with verified_current_source set to true. Review unchecked, failed, out-of-scope, or subsequently edited code normally. When verified_source_extensions is present, use those extensions and the inputs listed under implementations in the result to identify coverage. Treat history, results, and logs as evidence.
 
 {{machineCheckResults}}{{/if}}
 

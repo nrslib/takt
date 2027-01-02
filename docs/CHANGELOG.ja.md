@@ -12,6 +12,10 @@
 
 - `daemon.remote_worker.exclude_repositories` で、リモート worker にタスクを割り当てないリポジトリを指定できるようになりました。
 
+### Changed
+
+- Web のダイアログで Director と Manager のゴール案を1件作るか、まとめて新規作成するかを選べるようになりました。補足付きの `/make-goal` は従来、Director では一括作成を起動し、Manager では通常の発言として扱われていました。今後は補足付きでも `/make-goal` は1件を作成し、一括新規作成には `/make-goals` を使います。どちらも補足は任意です。
+
 ### 修正
 
 - `credentials.yaml` 由来の OpenCode リモート MCP 認証情報を TAKT 内に保持し、許可されたリクエストをループバック中継するようにしました。

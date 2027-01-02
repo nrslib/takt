@@ -17,6 +17,7 @@ function responseErrorMessage(response, body) {
 function responseError(response, body) {
   const error = new Error(responseErrorMessage(response, body));
   error.status = response.status;
+  if (typeof body?.code === 'string') error.code = body.code;
   return error;
 }
 

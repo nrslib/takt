@@ -256,7 +256,7 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
               {proposal !== undefined && <button type="button" aria-haspopup="dialog" disabled={!proposal.canOpen} onClick={(event) => {
                 event.currentTarget.focus();
                 proposal.onOpen();
-              }}>ゴール案を作成</button>}
+              }}>{t('director.proposal.open')}</button>}
               <button type="submit" className="primary" id="send" disabled={!composer.canSend}>送信</button>
             </div>
           </div>

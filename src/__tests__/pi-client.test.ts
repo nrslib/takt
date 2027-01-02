@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { AgentSessionEvent, CreateAgentSessionOptions, DefaultPackageManager, ResolvedPaths } from '@earendil-works/pi-coding-agent';
 import { DebugLogger } from '../shared/utils/debug.js';
 import type { StreamEvent } from '../shared/types/provider.js';
+import { SessionDiscardedBeforeDispatch } from '../shared/types/session-dispatch.js';
 import { runAgent } from '../agents/runner.js';
 
 type MockResolvedPaths = {
@@ -120,6 +121,7 @@ const mocks = vi.hoisted(() => {
     getModels: vi.fn(() => [{ provider: 'test', id: 'model' }]),
     registerProvider: vi.fn(),
     registerNativeProvider: vi.fn(),
+    streamSimple: vi.fn(),
     completeSimple: vi.fn(),
   };
 
@@ -160,7 +162,7 @@ const mocks = vi.hoisted(() => {
       session.sessionId = `sdk-session-${++sessionSequence}`;
       return { session, extensionsResult: extensionResult() };
     }),
-    modelRuntimeCreate: vi.fn(async () => modelRuntime),
+    modelRuntimeCreate: vi.fn(async () => ({ ...modelRuntime })),
     extensionRuntimeInvalidate: vi.fn(),
     resourceLoader: vi.fn(function (options: unknown) {
       loaderOptions = options;
@@ -289,6 +291,7 @@ vi.mock('@earendil-works/pi-coding-agent', () => ({
 }));
 
 vi.mock('@earendil-works/pi-ai', () => ({
+  PI_AI_VERSION: '1.10.0',
   InMemoryCredentialStore: class {
     async modify(_providerId: string, action: (current: undefined) => Promise<unknown>) {
       return action(undefined);
@@ -3785,6 +3788,47 @@ export default function registerLifecycleTool(pi) {
     expect(response.failureCategory).toBe('external_abort');
     expect(mocks.resourceLoader).not.toHaveBeenCalled();
     expect(mocks.createAgentSession).not.toHaveBeenCalled();
+  });
+
+  it('reports an unsent Mistral resume after discard during SDK preparation', async () => {
+    const options = sessionOptions('mistral-dispatch');
+    const first = await callPi('worker', 'first turn', options);
+    const model = {
+      provider: 'mistral', id: 'codestral-latest', name: 'Codestral', api: 'mistral-conversations',
+      baseUrl: 'https://fixture.invalid', input: ['text'], reasoning: false,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 8192, maxTokens: 1024,
+    } as const;
+    mocks.modelRuntime.getModel.mockReturnValueOnce(model);
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    const markDispatched = vi.fn();
+    let discarded = false;
+    const runtime = mocks.createAgentSession.mock.lastCall?.[0]?.modelRuntime;
+    expect(runtime).toBeDefined();
+    mocks.modelRuntime.streamSimple.mockImplementationOnce(
+      (_model, _context, sdkOptions: { fetch: typeof globalThis.fetch }) => ({
+        result: async () => {
+          discarded = true;
+          await sdkOptions.fetch('https://fixture.invalid/v1/chat/completions');
+        },
+      }),
+    );
+    mocks.session.prompt.mockImplementationOnce(async () => {
+      if (!runtime) throw new Error('Missing Pi runtime');
+      await runtime.streamSimple({ ...model, input: [...model.input] }, { messages: [] }, { fetch }).result();
+    });
+
+    await expect(callPi('worker', 'resume turn', {
+      ...options, model: 'mistral/codestral-latest', sessionId: first.sessionId,
+      sessionDispatchGuard: {
+        validate: (id) => {
+          if (discarded && id === first.sessionId) throw new SessionDiscardedBeforeDispatch(id!);
+        },
+        markDispatched,
+      },
+    })).rejects.toBeInstanceOf(SessionDiscardedBeforeDispatch);
+
+    expect(fetch).not.toHaveBeenCalled();
+    expect(markDispatched).not.toHaveBeenCalled();
   });
 
   it('classifies an SDK-reported aborted turn as an external abort', async () => {
