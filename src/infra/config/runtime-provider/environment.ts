@@ -47,7 +47,8 @@ import {
   resolveRuntimeProfileResourceContext,
   type RuntimeProviderResolutionContext,
 } from './resolution-context.js';
-import { validateRuntimeProviderSection, flattenProfiles, type FlatProfile, type RuntimeProviderAssignmentOrigins } from './policy.js';
+import { validateRuntimeProviderSection, validateInternalAgentAssignment, validatePoolFallback, flattenProfiles, requireRouterProfile, requireRoutingTier,
+  validateRoutingTierConsistency, type FlatProfile, type RuntimeProviderAssignmentOrigins } from './policy.js';
 import { hasActiveProviderContent, type McpSection } from './schema.js';
 import { hasActiveMcpAssignments } from './mode.js';
 import type {
@@ -310,10 +311,9 @@ function resolveLadderStages(
 /**
  * The profile that becomes the initial routing assignment for an assignment slot: a fixed
  * `profile`, or (issue #1208) a `ladder`'s first stage. Returns undefined for a `pool`
- * assignment (routed through auto_routing, not the fixed routing map) or an empty slot, so the
- * three consumers (defaults / targets / internal_agents) resolve the initial stage identically.
+ * assignment (routed through auto_routing, not the fixed routing map) or an empty slot.
  */
-function initialAssignmentProfile(
+export function initialAssignmentProfile(
   assignment: RuntimeProviderAssignment | undefined,
 ): string | undefined {
   return assignment?.profile ?? assignment?.ladder?.[0];
@@ -366,28 +366,9 @@ function buildInternalAgents(
   if (map === undefined) {
     return undefined;
   }
-  const seats: Record<string, keyof InternalAgentEnvironment> = {
-    selector: 'selector',
-    assistant: 'assistant',
-    'loop-judge': 'loopJudge',
-    'manager-final-review': 'managerFinalReview',
-    'review-completion-judge': 'completionRetryJudge',
-  };
   const result: InternalAgentEnvironment = {};
   for (const [key, assignment] of Object.entries(map)) {
-    const seat = Object.hasOwn(seats, key) ? seats[key] : undefined;
-    if (seat === undefined) {
-      throw new Error(
-        `runtime.yaml \`provider.targets.internal_agents\` supports only ${Object.keys(seats)
-          .map((name) => `\`${name}\``)
-          .join(', ')}, got "${key}"`,
-      );
-    }
-    if (assignment.pool !== undefined) {
-      throw new Error(
-        `runtime.yaml \`provider.targets.internal_agents.${key}\` cannot use a \`pool\`; internal agents require a fixed \`profile\``,
-      );
-    }
+    const seat = validateInternalAgentAssignment(key, assignment);
     // A `ladder` honors its first stage like every other target (issue #1208); only `pool` is
     // rejected for internal agents.
     const initialProfile = initialAssignmentProfile(assignment);
@@ -406,7 +387,6 @@ function buildInternalAgents(
 }
 
 const AUTO_ROUTING_STRATEGIES: readonly AutoRoutingStrategy[] = ['cost', 'balanced', 'performance'];
-const ROUTING_TIERS: readonly RoutingTier[] = ['low', 'medium', 'high'];
 
 /**
  * Map a runtime.yaml `provider.auto_routing` section (which references profiles) into the
@@ -422,10 +402,8 @@ function buildAutoRoutingConfig(
   if (autoRouting === undefined) {
     return undefined;
   }
-  if (autoRouting.router_profile === undefined) {
-    throw new Error('runtime.yaml `provider.auto_routing` requires a `router_profile`');
-  }
-  const router = resolveProfileEntry(autoRouting.router_profile, flatProfiles, resolutionContext);
+  const routerProfile = requireRouterProfile(autoRouting.router_profile);
+  const router = resolveProfileEntry(routerProfile, flatProfiles, resolutionContext);
   const strategy = resolveStrategy(autoRouting.strategy);
 
   const candidates = new Map<string, AutoRoutingCandidate>();
@@ -437,15 +415,7 @@ function buildAutoRoutingConfig(
       registerCandidate(candidates, candidate.profile, tier, flatProfiles, resolutionContext);
       candidateNames.push(candidate.profile);
     }
-    const fallback = pool.fallback_profile;
-    if (fallback === undefined) {
-      throw new Error(`runtime.yaml \`provider.auto_routing.pools.${poolName}\` requires a \`fallback_profile\``);
-    }
-    if (!candidateNames.includes(fallback)) {
-      throw new Error(
-        `runtime.yaml \`provider.auto_routing.pools.${poolName}.fallback_profile\` "${fallback}" must be one of the pool candidates`,
-      );
-    }
+    const fallback = validatePoolFallback(poolName, pool.candidates, pool.fallback_profile);
     candidatePools[poolName] = { candidates: candidateNames, fallback };
   }
 
@@ -474,11 +444,7 @@ function registerCandidate(
 ): void {
   const existing = candidates.get(profileName);
   if (existing !== undefined) {
-    if (existing.routingTier !== tier) {
-      throw new Error(
-        `runtime.yaml auto_routing profile "${profileName}" is used with conflicting tiers "${existing.routingTier}" and "${tier}"`,
-      );
-    }
+    validateRoutingTierConsistency(profileName, existing.routingTier, tier);
     return;
   }
   const entry = resolveProfileEntry(profileName, flatProfiles, resolutionContext);
@@ -545,24 +511,6 @@ function resolveStrategy(raw: string | undefined): AutoRoutingStrategy {
   );
 }
 
-function requireRoutingTier(
-  tier: string | undefined,
-  poolName: string,
-  profileName: string,
-): RoutingTier {
-  if (tier === undefined) {
-    throw new Error(
-      `runtime.yaml \`provider.auto_routing.pools.${poolName}\` candidate "${profileName}" requires a \`tier\``,
-    );
-  }
-  if (!(ROUTING_TIERS as readonly string[]).includes(tier)) {
-    throw new Error(
-      `runtime.yaml \`provider.auto_routing.pools.${poolName}\` candidate "${profileName}" tier "${tier}" must be one of: ${ROUTING_TIERS.join(', ')}`,
-    );
-  }
-  return tier as RoutingTier;
-}
-
 /**
  * Resolve a profile reference into provider/model/options. Presence of provider on
  * referenced profiles was asserted by `validateRuntimeProviderSection`; a flat profile
@@ -613,18 +561,7 @@ function resolveProfileProviderOptions(
   if (profile === undefined || profile.provider === undefined) {
     return undefined;
   }
-  const capabilityContext = profile.capabilitiesOriginProfile !== undefined
-    && resolutionContext !== undefined
-    && 'profileOrigins' in resolutionContext
-    ? resolveRuntimeProfileResourceContext(profile.capabilitiesOriginProfile, resolutionContext)
-    : resolutionContext;
-  const capabilityOptions = profile.capabilities === undefined
-    ? undefined
-    : resolveCapabilitySets(
-        profile.capabilities,
-        capabilityContext?.workflowDir ?? capabilityContext?.projectDir ?? '',
-        capabilityContext,
-      );
+  const capabilityOptions = resolveRuntimeProfileCapabilities(profile, resolutionContext);
   const contextWindowOptions: StepProviderOptions | undefined = profile.contextWindow === undefined
     ? undefined
     : profile.provider === 'codex'
@@ -632,20 +569,37 @@ function resolveProfileProviderOptions(
       : profile.provider === 'opencode'
         ? { opencode: { contextWindow: profile.contextWindow } }
         : undefined;
-  if (profile.options === undefined) {
-    return mergeProviderOptions(capabilityOptions, contextWindowOptions);
-  }
+  const profileOrigins = resolutionContext !== undefined && 'profileOrigins' in resolutionContext
+    ? resolutionContext.profileOrigins : undefined;
+  const profileOptions = normalizeRuntimeProfileOptions(profileName, profile, profileOrigins);
+  return mergeProviderOptions(capabilityOptions, profileOptions, contextWindowOptions);
+}
+
+/** Resolve capability sets relative to the profile that declared them, including after inheritance. */
+export function resolveRuntimeProfileCapabilities(
+  profile: FlatProfile, resolutionContext: FacetResolutionContext | RuntimeProviderResolutionContext | undefined,
+): StepProviderOptions | undefined {
+  if (profile.capabilities === undefined) return undefined;
+  const context = profile.capabilitiesOriginProfile !== undefined
+    && resolutionContext !== undefined
+    && 'profileOrigins' in resolutionContext
+    ? resolveRuntimeProfileResourceContext(profile.capabilitiesOriginProfile, resolutionContext)
+    : resolutionContext;
+  return resolveCapabilitySets(profile.capabilities, context?.workflowDir ?? context?.projectDir ?? '', context);
+}
+
+/** Validate and normalize explicit options without loading profile capabilities. */
+export function normalizeRuntimeProfileOptions(
+  profileName: string, profile: FlatProfile, profileOrigins?: RuntimeProviderResolutionContext['profileOrigins'],
+): StepProviderOptions | undefined {
+  if (profile.options === undefined) return undefined;
   const rawKey = PROVIDER_OPTIONS_RAW_KEY[profile.provider as ProviderType];
   if (rawKey === undefined) {
     throw new Error(
       `runtime.yaml profile \`options\` are not supported for provider "${profile.provider}"`,
     );
   }
-  const runtimeResolutionContext = resolutionContext !== undefined
-    && 'profileOrigins' in resolutionContext
-    ? resolutionContext
-    : undefined;
-  const isTrustedGlobalProfile = runtimeResolutionContext?.profileOrigins?.get(profileName) === 'global';
+  const isTrustedGlobalProfile = profileOrigins?.get(profileName) === 'global';
   const normalizationOptions: NormalizeProviderOptionsOptions = !isTrustedGlobalProfile
     ? {
         baseUrlTrust: 'loopback-only',
@@ -655,7 +609,5 @@ function resolveProfileProviderOptions(
         allowDeepSeekHarnessReasoningEffort: profile.provider === 'deepseek-harness',
       };
   const validatedProfileOptions = StepProviderOptionsObjectSchema.parse({ [rawKey]: profile.options });
-  const profileOptions = normalizeProviderOptions(validatedProfileOptions, normalizationOptions);
-  const mergedOptions = mergeProviderOptions(capabilityOptions, profileOptions, contextWindowOptions);
-  return mergedOptions;
+  return normalizeProviderOptions(validatedProfileOptions, normalizationOptions);
 }

@@ -1,8 +1,10 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { replaceSettingsYamlScalar, type SettingsField, type SettingsValue } from '../../../../src/core/models/settings-yaml.js';
+import { t } from '../../../public/i18n.js';
 import { TooltipHint } from '../../shared/tooltip-hint.js';
 import { SettingHelp } from './setting-help.js';
 import { SettingValueDialog } from './setting-value-dialog.js';
+import { settingsErrorMessage, SettingsInputError } from './settings-language.js';
 import {
   fieldId, inspectYamlFields, readYamlSetting, writeYamlSetting, yamlSetting,
   type YamlEntry, type YamlField,
@@ -14,8 +16,8 @@ export function YamlFieldEditor({ source, original, activeId, disabled, raw, cat
   activeId: string | undefined;
   disabled: boolean;
   raw: boolean;
-  catalog: { fields: readonly SettingsField[] } | { error: string } | undefined;
-  concurrency: { value: number } | { error: string } | undefined;
+  catalog: { fields: readonly SettingsField[] } | { error: unknown } | undefined;
+  concurrency: { value: number } | { error: unknown } | undefined;
   revision: string;
   onBeginEdit: () => void;
   onSelect: (id: string) => void;
@@ -28,7 +30,7 @@ export function YamlFieldEditor({ source, original, activeId, disabled, raw, cat
   const available = catalogFields.filter((field) => document?.roots.has(field.name) === false);
   const locked = disabled || raw;
   const [editing, setEditing] = useState<{ name: string; current?: string; revision: string }>();
-  const [error, setError] = useState<string>();
+  const [error, setError] = useState<{ cause: unknown }>();
   const changedLines = new Set<number>();
   for (const field of document?.fields.values() ?? []) {
     if (Object.is(field.value, before?.fields.get(field.id)?.value)) continue;
@@ -79,14 +81,14 @@ export function YamlFieldEditor({ source, original, activeId, disabled, raw, cat
     try {
       if (action === 'edit') beginEdit(name, readYamlSetting(source, name));
       else apply(name, undefined);
-    } catch (cause) { setError(cause instanceof Error ? cause.message : '設定項目を編集できませんでした。'); }
+    } catch (cause) { setError({ cause }); }
   }
 
   return <div className="settings-yaml-split">
-    <section className="settings-yaml-pane" aria-label="設定項目">
-      <h2>設定項目</h2>
+    <section className="settings-yaml-pane" aria-label={t('settings.fields')}>
+      <h2>{t('settings.fields')}</h2>
       <div className="settings-yaml-fields">
-        {document === undefined ? <p>YAML の構文を直接編集で確認してください。</p> : <>
+        {document === undefined ? <p>{t('settings.checkYamlInRawEditor')}</p> : <>
           <div className="settings-yaml-field-list">
             {document.entries.map((entry) => {
               const field = metadata.get(entry.label);
@@ -94,14 +96,14 @@ export function YamlFieldEditor({ source, original, activeId, disabled, raw, cat
                 <YamlEntryEditor entry={entry} field={field} disabled={locked} onSelect={onSelect}
                   onChange={update} onEditRaw={() => editOrRemove(entry.label, 'edit')} />
                 <div className="settings-field-controls">
-                  {field !== undefined && <TooltipHint label={`${field.name} の説明`} hoverText={field.description}>
+                  {field !== undefined && <TooltipHint label={t('settings.fieldHelp', { name: field.name })} hoverText={field.description}>
                     {field.description}
                   </TooltipHint>}
                   <details className="settings-yaml-field-actions">
-                    <summary aria-label={`${entry.label} の操作`}>…</summary>
+                    <summary aria-label={t('settings.fieldActions', { name: entry.label })}>…</summary>
                     <div className="scope">
-                      {entry.kind !== 'raw' && <button type="button" disabled={locked} onClick={() => editOrRemove(entry.label, 'edit')}>YAML を編集</button>}
-                      <button type="button" disabled={locked} onClick={() => editOrRemove(entry.label, 'remove')}>設定から削除</button>
+                      {entry.kind !== 'raw' && <button type="button" disabled={locked} onClick={() => editOrRemove(entry.label, 'edit')}>{t('settings.editFieldYaml')}</button>}
+                      <button type="button" disabled={locked} onClick={() => editOrRemove(entry.label, 'remove')}>{t('settings.removeField')}</button>
                     </div>
                   </details>
                 </div>
@@ -110,22 +112,22 @@ export function YamlFieldEditor({ source, original, activeId, disabled, raw, cat
           </div>
           {showConcurrency && ('value' in concurrency
             ? <div className="scope settings-yaml-inherited">
-                <span>並列実行数の適用値 {concurrency.value}</span>
-                <button type="button" disabled={locked} onClick={() => apply('concurrency', yamlSetting('concurrency', concurrency.value))}>並列実行数を追加</button>
+                <span>{t('settings.effectiveConcurrency', { value: concurrency.value })}</span>
+                <button type="button" disabled={locked} onClick={() => apply('concurrency', yamlSetting('concurrency', concurrency.value))}>{t('settings.addConcurrency')}</button>
               </div>
-            : <p className="settings-feedback" data-error="" role="alert">{concurrency.error}</p>)}
+            : <p className="settings-feedback" data-error="" role="alert">{settingsErrorMessage(concurrency.error, 'settings.loadConcurrencyFailed', false)}</p>)}
           {available.length > 0 && <AvailableSettings fields={available} disabled={locked}
             onAdd={beginEdit} />}
         </>}
-        {catalog !== undefined && 'error' in catalog && <p className="settings-feedback" data-error="" role="alert">{catalog.error}</p>}
-        {error !== undefined && <p className="settings-feedback" data-error="" role="alert">{error}</p>}
+        {catalog !== undefined && 'error' in catalog && <p className="settings-feedback" data-error="" role="alert">{settingsErrorMessage(catalog.error, 'settings.loadFieldsFailed', false)}</p>}
+        {error !== undefined && <p className="settings-feedback" data-error="" role="alert">{settingsErrorMessage(error.cause, 'settings.editFieldFailed')}</p>}
       </div>
     </section>
     <section className="settings-yaml-pane" aria-label="YAML">
       <h2>YAML</h2>
-      {raw ? <textarea ref={rawEditor} className="settings-yaml-raw" aria-label="設定 YAML" spellCheck={false}
+      {raw ? <textarea ref={rawEditor} className="settings-yaml-raw" aria-label={t('settings.yamlEditor')} spellCheck={false}
         value={source} disabled={disabled} onChange={(event) => onChange(event.target.value)} />
-        : <pre ref={view} className="settings-yaml-preview" tabIndex={0} aria-label="YAML プレビュー">
+        : <pre ref={view} className="settings-yaml-preview" tabIndex={0} aria-label={t('settings.yamlPreview')}>
             {source.split(/\r?\n/u).map((line, index) => {
               const number = index + 1;
               return <span key={index} className="settings-yaml-line"
@@ -139,7 +141,7 @@ export function YamlFieldEditor({ source, original, activeId, disabled, raw, cat
     </section>
     {editing !== undefined && <SettingValueDialog name={editing.name} field={metadata.get(editing.name)} current={editing.current}
       onCancel={() => setEditing(undefined)} onApply={(content) => {
-        if (editing.revision !== revision) throw new Error('YAML が更新されました。いったん閉じて編集を開き直してください。');
+        if (editing.revision !== revision) throw new SettingsInputError('settings.fieldChanged');
         apply(editing.name, content);
       }} />}
   </div>;
@@ -158,8 +160,8 @@ function AvailableSettings({ fields, disabled, onAdd }: {
   const add = (field: SettingsField) => <li key={field.name}>
     <div className="scope settings-available-heading">
       <code>{field.name}</code>
-      {field.required && <span className="small">必須</span>}
-      <button type="button" aria-label={`${field.name} を追加`} disabled={disabled} onClick={() => onAdd(field.name)}>追加</button>
+      {field.required && <span className="small">{t('settings.requiredField')}</span>}
+      <button type="button" aria-label={t('settings.addField', { name: field.name })} disabled={disabled} onClick={() => onAdd(field.name)}>{t('settings.addFieldAction')}</button>
     </div>
     <SettingHelp field={field} />
   </li>;
@@ -167,10 +169,10 @@ function AvailableSettings({ fields, disabled, onAdd }: {
   return <div className="settings-yaml-available">
     {required.length > 0 && <ul>{required.map(add)}</ul>}
     {fields.length > required.length && <details>
-      <summary>未設定の項目を追加</summary>
-      <input type="search" aria-label="未設定の項目を検索" placeholder="項目を検索" value={query}
+      <summary>{t('settings.addUnsetFields')}</summary>
+      <input type="search" aria-label={t('settings.searchUnsetFields')} placeholder={t('settings.searchFieldsPlaceholder')} value={query}
         onChange={(event) => setQuery(event.target.value)} />
-      {optional.length > 0 ? <ul>{optional.map(add)}</ul> : <p className="small">一致する設定項目はありません。</p>}
+      {optional.length > 0 ? <ul>{optional.map(add)}</ul> : <p className="small">{t('settings.noMatchingFields')}</p>}
     </details>}
   </div>;
 }
@@ -196,20 +198,21 @@ interface YamlEntryEditorProps {
 }
 
 function YamlEntryEditor({ entry, field, ...controls }: YamlEntryEditorProps) {
+  const label = entry.itemNumber === undefined ? entry.label : t('settings.sequenceItem', { number: entry.itemNumber });
   if (entry.kind === 'group') {
     return <details>
-      <summary onFocus={() => controls.onSelect(entry.id)} onClick={() => controls.onSelect(entry.id)}>{entry.label}</summary>
+      <summary onFocus={() => controls.onSelect(entry.id)} onClick={() => controls.onSelect(entry.id)}>{label}</summary>
       <div className="settings-yaml-field-list">{entry.children.map((child) => <YamlEntryEditor key={child.id} entry={child} {...controls} />)}</div>
     </details>;
   }
   if (entry.kind === 'raw') {
     return <button type="button" className="settings-yaml-raw-field" disabled={controls.disabled}
-      onClick={controls.onEditRaw}>{entry.label}<span>YAML で編集</span></button>;
+      onClick={controls.onEditRaw}>{label}<span>{t('settings.editRawField')}</span></button>;
   }
-  return <YamlFieldInput entry={entry} field={field} {...controls} />;
+  return <YamlFieldInput entry={entry} field={field} label={label} {...controls} />;
 }
 
-function YamlFieldInput({ entry, field, disabled, onSelect, onChange }: Omit<YamlEntryEditorProps, 'entry' | 'onEditRaw'> & { entry: YamlField }) {
+function YamlFieldInput({ entry, field, label, disabled, onSelect, onChange }: Omit<YamlEntryEditorProps, 'entry' | 'onEditRaw'> & { entry: YamlField; label: string }) {
   const id = useId();
   const { value } = entry;
   const shared = { id, disabled, onFocus: () => onSelect(entry.id) };
@@ -217,7 +220,7 @@ function YamlFieldInput({ entry, field, disabled, onSelect, onChange }: Omit<Yam
   const selected = options?.findIndex((candidate) => Object.is(candidate, value));
 
   return <div className="settings-yaml-field">
-    <label htmlFor={id}>{entry.label}</label>
+    <label htmlFor={id}>{label}</label>
     {options !== undefined ? <select {...shared} value={selected} onChange={(event) => {
       const choice = options[Number(event.target.value)];
       if (choice !== undefined) onChange(entry, choice);

@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import { parseDocument } from 'yaml';
+import { diagnosticLoggingSuppressed } from '../../shared/utils/diagnostic-context.js';
 import { readPrivateFile } from '../daemon/privateFile.js';
 
 export const CREDENTIALS_FILENAME = 'credentials.yaml';
@@ -86,7 +87,7 @@ export function createAsyncCredentialFileResolver(globalDir: string, projectDir:
 }
 
 export function warnLegacyCredentials(path: string, keys: readonly string[]): void {
-  if (keys.length === 0) return;
+  if (keys.length === 0 || diagnosticLoggingSuppressed()) return;
   process.emitWarning(
     `${JSON.stringify(path)} contains credentials in ${keys.map((key) => JSON.stringify(key)).join(', ')}. Move them to ${CREDENTIALS_FILENAME} or environment variables. These settings will be an error in the next release.`,
     { code: 'TAKT_LEGACY_CREDENTIALS' },

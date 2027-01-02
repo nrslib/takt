@@ -1,7 +1,8 @@
-import { mkdir, mkdtemp, readFile, stat, symlink, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { readDashboardSettingsYaml, saveDashboardSettingsYaml } from '../features/web-ui/dashboard-settings.js';
 import {
   readProjectRegistry,
   registerProject,
@@ -9,6 +10,40 @@ import {
 } from '../infra/config/global/projectRegistry.js';
 
 describe('Web UI project registry', () => {
+  it.each([
+    { config: 'provider: mock\n', runtime: 'version: 1\nprovider: {defaults: {profile: base}, profiles: {base: {provider: mock}}}\n',
+      key: 'settings.mixedProviderConfig' },
+    { config: '', runtime: 'version: 999\n', key: 'settings.invalidRuntimeReferences' },
+    { config: 'concurrency: invalid\n', runtime: '', key: 'settings.invalidRuntimeReferences' },
+  ])('checks $key only when global settings can affect the registered project ($config $runtime)', async ({ config, runtime, key }) => {
+    const root = await mkdtemp(join(tmpdir(), 'takt-project-settings-'));
+    try {
+      const project = join(root, 'registered-project');
+      const projectConfig = join(project, '.takt');
+      await mkdir(projectConfig, { recursive: true });
+      await writeFile(join(projectConfig, 'config.yaml'), config);
+      await writeFile(join(projectConfig, 'runtime.yaml'), runtime);
+      await registerProject({ globalConfigDirectory: root, projectDirectory: project, command: 'ui' });
+      const target = { scope: 'global', directory: root, file: 'config.yaml' } as const;
+      const globalConfig = join(root, target.file);
+      await writeFile(globalConfig, 'concurrency: 2\n');
+      const snapshot = await readDashboardSettingsYaml(root, target);
+      const independent = 'concurrency: 3\n';
+      const saved = await saveDashboardSettingsYaml(root, target, { ...snapshot, content: independent });
+      await expect(readFile(globalConfig, 'utf8')).resolves.toBe(independent);
+      const logging = independent + 'logging: {level: warn}\n';
+      const logged = await saveDashboardSettingsYaml(root, target, { ...saved, content: logging });
+      await expect(readFile(globalConfig, 'utf8')).resolves.toBe(logging);
+      const manager = logging + 'manager: {refresh_interval_ms: 2500}\n';
+      const refreshed = await saveDashboardSettingsYaml(root, target, { ...logged, content: manager });
+      await expect(saveDashboardSettingsYaml(root, target, { ...refreshed, content: manager + 'provider: mock\n' }))
+        .rejects.toMatchObject({ status: 422, detail: { key, variables: { project: 'registered-project' } } });
+      await expect(readFile(globalConfig, 'utf8')).resolves.toBe(manager);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('stores one atomic registration file per canonical project path', async () => {
     const globalConfigDirectory = await mkdtemp(join(tmpdir(), 'takt-project-registry-'));
     const projectDirectory = await mkdtemp(join(tmpdir(), 'takt-project-'));

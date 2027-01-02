@@ -1,6 +1,7 @@
 import { redactExecutionSecrets, getExecutionSecrets } from './execution-secrets.js';
+import { REDACTED_VALUE } from './redaction-markers.js';
 
-export const REDACTED_VALUE = '[REDACTED]';
+export { REDACTED_VALUE };
 
 const SENSITIVE_KEY_CHAR_PATTERN = String.raw`[A-Za-z0-9_.-]`;
 const SENSITIVE_KEY_WORD_PATTERN = String.raw`api[_-]?key|token|password|secret|credentials?|access[_-]?key|access[_-]?token|refresh[_-]?token|private[_-]?key`;
@@ -251,7 +252,11 @@ export function addSensitiveValue(values: Set<string>, rawValue: string, key?: s
 }
 
 export function sanitizeTextWithValues(text: string, sensitiveValues: ReadonlySet<string>): string {
-  return sanitizeSensitiveText(maskSensitiveRanges(text, knownValueRanges(text, sensitiveValues)));
+  return sanitizeSensitiveText(maskKnownSensitiveValues(text, sensitiveValues));
+}
+
+export function maskKnownSensitiveValues(text: string, sensitiveValues: ReadonlySet<string>): string {
+  return maskSensitiveRanges(text, knownValueRanges(text, sensitiveValues));
 }
 
 function addMatches(
@@ -279,11 +284,15 @@ function addCredentialComponents(values: Set<string>, rawValue: string): void {
   if (authorizationValue?.[1]) {
     values.add(authorizationValue[1]);
   }
-  const separator = value.indexOf(':');
-  if (separator >= 0 && separator + 1 < value.length) {
-    values.add(value.slice(separator + 1));
-  }
+  const password = userPasswordComponent(rawValue);
+  if (password !== undefined) values.add(password);
   addCookieValues(values, value);
+}
+
+export function userPasswordComponent(rawValue: string): string | undefined {
+  const value = stripMatchingQuotes(rawValue.trim());
+  const separator = value.indexOf(':');
+  return separator >= 0 && separator + 1 < value.length ? value.slice(separator + 1) : undefined;
 }
 
 function addCookieValues(values: Set<string>, value: string): void {
@@ -292,11 +301,13 @@ function addCookieValues(values: Set<string>, value: string): void {
     const cookieValue = separator >= 0 ? cookie.slice(separator + 1).trim() : '';
     if (cookieValue.length > 0) {
       values.add(cookieValue);
+      const unquoted = stripMatchingQuotes(cookieValue);
+      if (unquoted !== cookieValue && unquoted.trim().length > 0) values.add(unquoted);
     }
   }
 }
 
-function stripMatchingQuotes(value: string): string {
+export function stripMatchingQuotes(value: string): string {
   if (value.length >= 4 && value.startsWith('\\"') && value.endsWith('\\"')) {
     return value.slice(2, -2);
   }
@@ -356,7 +367,7 @@ export function sensitiveTextRanges(text: string, values: ReadonlySet<string>): 
   return ranges;
 }
 
-function knownValueRanges(text: string, values: ReadonlySet<string>): SensitiveRange[] {
+export function knownValueRanges(text: string, values: ReadonlySet<string>): SensitiveRange[] {
   const ranges = substringSensitiveRanges(text, [...values].filter((value) => value.length >= 4));
   for (const value of values) {
     if (value.length === 0 || value.length >= 4) continue;
@@ -390,11 +401,11 @@ function mergedRanges(ranges: readonly SensitiveRange[]): SensitiveRange[] {
   return merged;
 }
 
-export function maskSensitiveRanges(text: string, ranges: readonly SensitiveRange[]): string {
+export function maskSensitiveRanges(text: string, ranges: readonly SensitiveRange[], replacement = REDACTED_VALUE): string {
   const parts: string[] = [];
   let copied = 0;
   for (const range of mergedRanges(ranges)) {
-    parts.push(text.slice(copied, range.start), REDACTED_VALUE);
+    parts.push(text.slice(copied, range.start), replacement);
     copied = range.end;
   }
   parts.push(text.slice(copied));

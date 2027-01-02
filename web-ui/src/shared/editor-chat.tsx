@@ -18,7 +18,10 @@ export function EditorChatTranscript({ messages, pending, open }: {
   </div>;
 }
 
-export function EditorChatActivity({ startedAt }: { startedAt: number }) {
+export function EditorChatActivity({ startedAt, labels }: {
+  startedAt: number;
+  labels?: { waiting: string; elapsed: (seconds: number) => string };
+}) {
   const [seconds, setSeconds] = useState(0);
   useEffect(() => {
     const timer = window.setInterval(() => setSeconds(Math.floor((performance.now() - startedAt) / 1000)), 1000);
@@ -26,7 +29,7 @@ export function EditorChatActivity({ startedAt }: { startedAt: number }) {
   }, [startedAt]);
   return <span className="response-indicator small">
     <span className="response-indicator-dots" aria-hidden="true"><span /><span /><span /></span>
-    <span role="status">AIの応答を待っています</span>
-    <span className="workflow-chat-elapsed" aria-hidden="true">{seconds}秒</span>
+    <span role="status">{labels?.waiting ?? 'AIの応答を待っています'}</span>
+    <span className="workflow-chat-elapsed" aria-hidden="true">{labels?.elapsed(seconds) ?? `${seconds}秒`}</span>
   </span>;
 }

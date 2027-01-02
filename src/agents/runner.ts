@@ -283,6 +283,7 @@ export class AgentRunner {
         },
       }),
       ...(options.projectCwd === undefined ? {} : { projectCwd: options.projectCwd }),
+      ...(options.credentialProjectCwd === undefined ? {} : { credentialProjectCwd: options.credentialProjectCwd }),
       ...(resolution.provider !== 'opencode' || options.openCodeExternalDirectories === undefined
         ? {}
         : { openCodeExternalDirectories: options.openCodeExternalDirectories }),

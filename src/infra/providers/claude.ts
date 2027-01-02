@@ -49,7 +49,7 @@ function toClaudeOptions(options: ProviderCallOptions): ClaudeCallOptions {
     onPermissionRequest: options.onPermissionRequest,
     onAskUserQuestion: options.onAskUserQuestion,
     bypassPermissions: options.bypassPermissions,
-    anthropicApiKey: options.anthropicApiKey ?? resolveAnthropicApiKey(options.projectCwd ?? options.cwd),
+    anthropicApiKey: options.anthropicApiKey ?? resolveAnthropicApiKey(options.credentialProjectCwd ?? options.projectCwd ?? options.cwd),
     baseUrl: options.providerOptions?.claude?.baseUrl,
     outputSchema: options.outputSchema,
     imageAttachments: options.imageAttachments,

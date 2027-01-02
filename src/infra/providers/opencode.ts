@@ -120,7 +120,7 @@ function toOpenCodeOptions(options: ProviderCallOptions): OpenCodeCallOptions {
     onAskUserQuestion: options.onAskUserQuestion,
     onPermissionRequest: options.onPermissionRequest,
     onSkillPermissionRequest: options.onSkillPermissionRequest,
-    opencodeApiKey: options.opencodeApiKey ?? resolveOpencodeApiKey(options.projectCwd ?? options.cwd),
+    opencodeApiKey: options.opencodeApiKey ?? resolveOpencodeApiKey(options.credentialProjectCwd ?? options.projectCwd ?? options.cwd),
     childProcessEnv: options.childProcessEnv,
     outputSchema: options.outputSchema,
     language: options.language,

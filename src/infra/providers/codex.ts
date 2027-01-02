@@ -55,7 +55,7 @@ function toCodexOptions(options: ProviderCallOptions): CodexCallOptions {
     networkAccess: providerCodexOptions?.networkAccess,
     onStream: options.onStream,
     onActivity: options.onActivity,
-    openaiApiKey: options.openaiApiKey ?? resolveOpenaiApiKey(options.projectCwd ?? options.cwd),
+    openaiApiKey: options.openaiApiKey ?? resolveOpenaiApiKey(options.credentialProjectCwd ?? options.projectCwd ?? options.cwd),
     baseUrl: providerCodexOptions?.baseUrl,
     skills: options.internalAgentIsolation === 'strict-readonly'
       ? { repo: false, user: false }

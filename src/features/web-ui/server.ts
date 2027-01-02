@@ -10,8 +10,8 @@ import type { SettingsYamlTarget } from '../../infra/config/settingsYaml.js';
 import { DashboardSettingsError, SETTINGS_YAML_REQUEST_BYTE_LIMIT, readDashboardSettings, readDashboardSettingsYaml,
   restartDashboardDaemon, saveDashboardSettings, saveDashboardSettingsYaml } from './dashboard-settings.js';
 import { DirectorDashboard, DirectorDashboardError } from './director-dashboard.js';
-import { consultDashboardSettings, SETTINGS_CHAT_REQUEST_BYTES } from './settings-edit-chat.js';
-import { settingsFields } from './settings-fields.js';
+import { createSettingsChatConsultant, SettingsChatHistoryProtectionError, SETTINGS_CHAT_REQUEST_BYTES } from './settings-edit-chat.js';
+import { settingsFieldCatalog } from './settings-fields.js';
 import { getProjectWorkflowsDir } from '../../infra/config/paths.js';
 import { proposeWorkflowEdit, WORKFLOW_CHAT_REQUEST_BYTES } from './workflow-edit-chat.js';
 import { WorkflowEditorError, WORKFLOW_EDITOR_REQUEST_BYTES, listEditableWorkflows, openEditableWorkflow,
@@ -80,6 +80,7 @@ class HttpError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    readonly detail?: DashboardSettingsError['detail'] | { readonly reprotectHistory: true },
   ) {
     super(message);
   }
@@ -796,6 +797,7 @@ export async function createWebUiServer(options: {
 }): Promise<Server> {
   const assets = await loadAssets();
   const sessionToken = randomBytes(24).toString('base64url');
+  const settingsConsultations = createSettingsChatConsultant(options.globalConfigDirectory);
   const chat = options.chat ?? createWebChatService();
   const pickNativeDirectory = options.pickNativeDirectory ?? pickNativeDirectoryOnHost;
   const actionInFlight = new Map<string, Promise<unknown>>();
@@ -879,10 +881,16 @@ export async function createWebUiServer(options: {
       }
       if (url.pathname.startsWith('/api/settings/')) {
         requireSessionToken(request, sessionToken);
+        let reprotectHistory: true | undefined;
         try {
           const directory = options.globalConfigDirectory;
           const settingsChat = method === 'POST' && url.pathname === '/api/settings/chat';
-          if (method === 'GET' && url.pathname === '/api/settings/projects') {
+          const settingsConsultation = url.pathname === '/api/settings/chat/consultations';
+          const startConsultation = method === 'POST' && settingsConsultation;
+          if (method === 'DELETE' && settingsConsultation) {
+            settingsConsultations.release(await readJsonBody(request, 512));
+            sendJson(response, 200, { released: true });
+          } else if (method === 'GET' && url.pathname === '/api/settings/projects') {
             const { projects } = await readProjectRegistry(directory);
             sendJson(response, 200, { projects: projects.filter(({ available }) => available)
               .map(({ id, displayName }) => ({ id, name: displayName })) });
@@ -891,7 +899,7 @@ export async function createWebUiServer(options: {
             const result = method === 'GET' ? await readDashboardSettings(directory, project.canonicalDirectory)
               : await saveDashboardSettings(directory, project.canonicalDirectory, await readJsonBody(request, 512));
             sendJson(response, 200, result);
-          } else if (settingsChat || (method === 'GET' && url.pathname === '/api/settings/fields') ||
+          } else if (startConsultation || settingsChat || (method === 'GET' && url.pathname === '/api/settings/fields') ||
             ((method === 'GET' || method === 'POST') && url.pathname === '/api/settings/yaml')) {
             const scope = url.searchParams.get('scope');
             const file = url.searchParams.get('file');
@@ -899,7 +907,15 @@ export async function createWebUiServer(options: {
             if (file !== 'config.yaml' && file !== 'runtime.yaml') throw new HttpError(400, '編集する YAML を選択してください。');
             const target: SettingsYamlTarget = { scope, file, directory: scope === 'global'
               ? directory : (await resolveProject(directory, projectIdFromQuery(url))).canonicalDirectory };
-            if (settingsChat) {
+            if (startConsultation) {
+              await readJsonBody(request, 512);
+              if (response.destroyed) return;
+              const conversationId = settingsConsultations.start(target);
+              response.once('close', () => {
+                if (!response.writableFinished) settingsConsultations.release({ conversationId });
+              });
+              sendJson(response, 200, { conversationId });
+            } else if (settingsChat) {
               const body = await readJsonBody(request, SETTINGS_CHAT_REQUEST_BYTES);
               if (response.destroyed) return;
               const controller = new AbortController();
@@ -907,16 +923,17 @@ export async function createWebUiServer(options: {
               const timeout = AbortSignal.timeout(180_000);
               response.once('close', stop);
               try {
-                const reply = await consultDashboardSettings(directory, target, body, AbortSignal.any([controller.signal, timeout]));
+                const reply = await settingsConsultations.consult(target, body, AbortSignal.any([controller.signal, timeout]));
                 if (!response.destroyed) sendJson(response, 200, reply);
               } catch (error) {
                 if (controller.signal.aborted) return;
-                if (timeout.aborted) throw new HttpError(504, 'AI の応答が時間内に届きませんでした。');
-                throw error;
+                if (error instanceof SettingsChatHistoryProtectionError) reprotectHistory = true;
+                if (timeout.aborted) throw new HttpError(504, 'AI の応答が時間内に届きませんでした。', { key: 'settings.chatTimeout' });
+                throw error instanceof SettingsChatHistoryProtectionError ? error.cause : error;
               } finally { response.removeListener('close', stop); }
             } else {
-              const result = url.pathname === '/api/settings/fields' ? settingsFields(target.file, target.scope)
-                : method === 'GET' ? await readDashboardSettingsYaml(target)
+              const result = url.pathname === '/api/settings/fields' ? settingsFieldCatalog(target.file, target.scope)
+                : method === 'GET' ? await readDashboardSettingsYaml(directory, target)
                 : await saveDashboardSettingsYaml(directory, target, await readJsonBody(request, SETTINGS_YAML_REQUEST_BYTE_LIMIT));
               sendJson(response, 200, result);
             }
@@ -927,8 +944,15 @@ export async function createWebUiServer(options: {
             sendJson(response, 404, { error: 'Not found' });
           }
         } catch (error) {
-          if (error instanceof DashboardSettingsError) throw new HttpError(error.status, error.message);
-          throw error;
+          let failure = error;
+          if (reprotectHistory && !(failure instanceof DashboardSettingsError || failure instanceof HttpError)) {
+            failure = new HttpError(500, 'AI の応答を取得できませんでした。', { key: 'settings.chatFailed' });
+          }
+          if (failure instanceof DashboardSettingsError || (reprotectHistory && failure instanceof HttpError)) {
+            const detail = reprotectHistory ? { ...failure.detail, reprotectHistory } : failure.detail;
+            throw new HttpError(failure.status, failure.message, detail);
+          }
+          throw failure;
         }
         return;
       }
@@ -1358,10 +1382,13 @@ export async function createWebUiServer(options: {
         return;
       }
       const httpError = asHttpError(error);
-      sendJson(response, httpError.status, { error: httpError.message });
+      sendJson(response, httpError.status, { error: httpError.message, detail: httpError.detail });
     }
   });
-  server.once('close', () => director.close());
+  server.once('close', () => {
+    settingsConsultations.clear();
+    director.close();
+  });
   return server;
 }
 

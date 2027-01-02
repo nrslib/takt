@@ -4,7 +4,9 @@ import {
   continueTaskAction,
   getDirectorOperation,
   getSession,
+  requestSettingsChat,
   runTaskAction,
+  saveDashboardSettingsYaml,
   sendChatMessage,
   sendDirectorCommand,
   startTask,
@@ -42,6 +44,33 @@ describe('Web UI public API response handling', () => {
     expect(error).toMatchObject({
       message: 'run already exists',
       status: 409,
+    });
+  });
+
+  it('preserves the settings draft rejection reason and the server reload guidance', async () => {
+    await initializeSession();
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({
+      error: 'Reload the settings.',
+      detail: { reason: 'protectedSettingsDraft' },
+    }), { status: 409 }));
+
+    await expect(saveDashboardSettingsYaml('config.yaml', null, { content: '', revision: 'revision' })).rejects.toMatchObject({
+      message: 'Reload the settings.',
+      status: 409,
+      detail: { reason: 'protectedSettingsDraft' },
+    });
+  });
+
+  it('preserves a history protection signal without a localization key', async () => {
+    await initializeSession();
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({
+      error: 'Proposal rejected.', detail: { reprotectHistory: true },
+    }), { status: 422 }));
+
+    await expect(requestSettingsChat('config.yaml', null, {
+      content: '', revision: 'revision', message: 'Review settings.', history: [],
+    }, new AbortController().signal)).rejects.toMatchObject({
+      message: 'Proposal rejected.', status: 422, detail: { reprotectHistory: true },
     });
   });
 

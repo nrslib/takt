@@ -38,6 +38,7 @@ export interface ResolvedInternalAgentOptions {
   readonly agentName?: string;
   readonly cwd: string;
   readonly projectCwd?: string;
+  readonly credentialProjectCwd?: string;
   readonly persona?: string;
   readonly workflowBundleResourceRoot?: string;
   readonly personaPath?: string;

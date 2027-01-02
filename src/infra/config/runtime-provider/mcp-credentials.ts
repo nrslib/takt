@@ -1,6 +1,7 @@
 import type { McpServerConfig } from '../../../core/models/workflow-provider-options.js';
+import { addSensitiveValue, maskKnownSensitiveValues, userPasswordComponent } from '../../../shared/utils/sensitive-text.js';
 import { warnLegacyCredentials } from '../credentials.js';
-import { isMcpCredentialKey, mcpCredentialArguments, mcpUrlCredentials } from './mcp-credential-fields.js';
+import { isMcpCredentialKey, mcpCredentialArguments, mcpUrlCredentials, type McpCredentialArgument } from './mcp-credential-fields.js';
 
 const executionCredentials = new WeakMap<McpServerConfig, {
   nativeEnv: Record<string, string>;
@@ -52,32 +53,54 @@ function containsLiteral(value: string, authorization = false): boolean {
   return parts.some((part) => !/^[ \t:]*$/u.test(part));
 }
 
+export function hasMcpCredentialLiteral(value: string, header?: string): boolean {
+  return containsLiteral(value, header !== undefined && AUTHORIZATION_HEADER.test(header));
+}
+
+export function mcpCredentialArgumentLiterals({ value, kind }: McpCredentialArgument): { value: string; key?: string }[] {
+  const header = kind === 'header' ? /^([!#$%&'*+.^_`|~A-Za-z0-9-]+):/u.exec(value) : null;
+  if (header === null) {
+    if (!containsLiteral(value)) return [];
+    if (kind === 'cookie') return [{ value, key: 'Cookie' }];
+    const password = kind === 'user-password' ? userPasswordComponent(value) : undefined;
+    return password !== undefined && containsLiteral(password) ? [{ value }, { value: password }] : [{ value }];
+  }
+  const key = header[1]!;
+  const literal = value.slice(header[0].length).trimStart();
+  return isMcpCredentialKey(key) && hasMcpCredentialLiteral(literal, key) ? [{ value: literal, key }] : [];
+}
+
 export function warnLegacyRuntimeCredentials(path: string, servers: Record<string, McpServerConfig>): void {
   const keys: string[] = [];
+  const values = new Set<string>();
+  function record(key: string, value: string): void {
+    keys.push(key);
+    addSensitiveValue(values, value);
+  }
   for (const [name, server] of Object.entries(servers)) {
     const prefix = `mcp.servers.${name}`;
     if ('command' in server) {
       for (const [key, value] of Object.entries(server.env ?? {})) {
-        if (isMcpCredentialKey(key) && containsLiteral(value)) keys.push(`${prefix}.env.${key}`);
+        if (isMcpCredentialKey(key) && containsLiteral(value)) record(`${prefix}.env.${key}`, value);
       }
-      for (const [index, { value, isHeader }] of mcpCredentialArguments(server.args ?? [])) {
-        const header = isHeader ? /^([!#$%&'*+.^_`|~A-Za-z0-9-]+):/u.exec(value) : null;
-        if (header !== null && !isMcpCredentialKey(header[1]!)) continue;
-        const credential = header === null ? value : value.slice(header[0].length).trimStart();
-        if (containsLiteral(credential, header !== null && AUTHORIZATION_HEADER.test(header[1]!))) {
-          keys.push(`${prefix}.args[${index}]`);
-        }
+      for (const [index, argument] of mcpCredentialArguments(server.args ?? [])) {
+        const literals = mcpCredentialArgumentLiterals(argument);
+        if (literals.length === 0) continue;
+        keys.push(`${prefix}.args[${index}]`);
+        for (const { value, key } of literals) addSensitiveValue(values, value, key);
       }
       continue;
     }
     for (const [key, value] of Object.entries(server.headers ?? {})) {
-      if (isMcpCredentialKey(key) && containsLiteral(value, AUTHORIZATION_HEADER.test(key))) {
-        keys.push(`${prefix}.headers.${key}`);
+      if (isMcpCredentialKey(key) && hasMcpCredentialLiteral(value, key)) {
+        record(`${prefix}.headers.${key}`, value);
       }
     }
     for (const { start, end, key } of mcpUrlCredentials(server.url, 'warning')) {
-      if (containsLiteral(server.url.slice(start, end))) keys.push(`${prefix}.url.${key}`);
+      const value = server.url.slice(start, end);
+      if (containsLiteral(value)) record(`${prefix}.url.${key}`, value);
     }
   }
-  warnLegacyCredentials(path, keys);
+  // A YAML alias can reuse a credential as a server name or map key.
+  warnLegacyCredentials(path, keys.map((key) => maskKnownSensitiveValues(key, values)));
 }

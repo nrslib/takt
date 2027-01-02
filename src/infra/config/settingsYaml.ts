@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
 import { lstat, mkdir, realpath } from 'node:fs/promises';
-import { dirname, isAbsolute, join, relative, sep } from 'node:path';
-import { parseDocument } from 'yaml';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { isScalar, parseDocument } from 'yaml';
 import { settingsYamlMapping, type SettingsYamlFile, type SettingsYamlSnapshot } from '../../core/models/settings-yaml.js';
 import { withFileLocks } from '../daemon/fileLocks.js';
 import { hasCode, readPrivateFile, writePrivateFile } from '../daemon/privateFile.js';
+import { CREDENTIALS_FILENAME } from './credentials.js';
 import { invalidateGlobalConfigCache } from './global/globalConfig.js';
 import { getProjectConfigDir } from './project/projectConfigPaths.js';
 import { invalidateResolvedConfigCache } from './resolutionCache.js';
@@ -18,6 +19,8 @@ export interface SettingsYamlTarget {
 export const MAX_SETTINGS_YAML_BYTES = 256 * 1024;
 
 export class SettingsYamlConflict extends Error {}
+export class SettingsYamlInputError extends Error {}
+export class SettingsYamlSyntaxError extends SettingsYamlInputError {}
 
 async function optionalRealpath(path: string): Promise<string | undefined> {
   try { return await realpath(path); }
@@ -32,6 +35,7 @@ async function readSettingsYamlSource(root: string, settings: SettingsYamlTarget
   const directory = await optionalRealpath(folder) ?? folder;
   const path = join(directory, settings.file);
   const target = await optionalRealpath(path) ?? path;
+  if (basename(target) === CREDENTIALS_FILENAME) throw new Error('Cannot use a credentials file as settings YAML');
   const subpath = relative(root, target);
   if (isAbsolute(subpath) || subpath === '..' || subpath.startsWith('..' + sep)) {
     throw new Error('Settings file is outside its configuration boundary');
@@ -52,25 +56,35 @@ export async function readSettingsYaml(settings: SettingsYamlTarget): Promise<Se
   return (await readSettingsYamlSource(await realpath(settings.directory), settings)).config;
 }
 
-export function parseSettingsYaml(content: string) {
-  const document = parseDocument(content);
+export function parseSettingsYaml(content: string, options?: { keepSourceTokens?: boolean; file?: SettingsYamlFile }) {
+  // The YAML parser suppresses MULTIPLE_DOCS when logLevel is silent.
+  const document = parseDocument(content, { keepSourceTokens: options?.keepSourceTokens, logLevel: 'error' });
   const error = document.errors[0];
   if (error !== undefined) {
     const line = error.linePos?.[0]?.line;
-    throw new Error(line === undefined ? 'YAML の構文を確認してください。' : `YAML の ${line} 行目付近に構文エラーがあります。`);
+    throw new SettingsYamlSyntaxError(line === undefined ? 'YAML の構文を確認してください。' : `YAML の ${line} 行目付近に構文エラーがあります。`);
   }
-  if (settingsYamlMapping(document.contents) === undefined) throw new Error('YAML の最上位には設定項目を並べてください。');
+  const runtimeNull = options?.file === 'runtime.yaml' && isScalar(document.contents) && document.contents.value === null;
+  if (!runtimeNull && settingsYamlMapping(document.contents) === undefined) {
+    throw new SettingsYamlInputError('YAML の最上位には設定項目を並べてください。');
+  }
   return document;
 }
 
 export async function updateSettingsYaml(settings: SettingsYamlTarget, lockDirectory: string, signal: AbortSignal,
-  edit: (snapshot: SettingsYamlSnapshot) => string): Promise<SettingsYamlSnapshot> {
+  edit: (snapshot: SettingsYamlSnapshot) => string | Promise<string>): Promise<SettingsYamlSnapshot> {
   const root = await realpath(settings.directory);
   return withFileLocks([join(lockDirectory, 'settings-yaml.lock')], signal, async () => {
     try {
       const source = await readSettingsYamlSource(root, settings);
-      const content = edit(source.config);
-      if (content === source.config.content) return source.config;
+      const content = await edit(source.config);
+      if (content === source.config.content) {
+        const current = await readSettingsYamlSource(root, settings);
+        if (current.target !== source.target || current.config.revision !== source.config.revision) {
+          throw new SettingsYamlConflict('Settings file changed');
+        }
+        return source.config;
+      }
       if (Buffer.byteLength(content, 'utf8') > MAX_SETTINGS_YAML_BYTES) throw new Error('Settings file exceeds capacity');
       await mkdir(dirname(source.target), { recursive: true });
       await writePrivateFile(source.target, content, signal, {

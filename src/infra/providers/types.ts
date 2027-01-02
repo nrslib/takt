@@ -30,6 +30,8 @@ export interface OpenCodeWorkspaceAccess {
 
 export interface ProviderCallOptions {
   projectCwd?: string;
+  /** Project used for credential resolution when execution is isolated elsewhere. */
+  credentialProjectCwd?: string;
   cwd: string;
   sessionDispatchGuard?: SessionDispatchGuard;
   /** Effective native override selected for this call. */

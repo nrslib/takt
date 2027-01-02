@@ -30,7 +30,7 @@ function toHeadlessOptions(options: ProviderCallOptions): ClaudeHeadlessCallOpti
       ? {}
       : { readonlyFileReadPaths: options.readonlyFileReadPaths }),
     model: options.model,
-    anthropicApiKey: options.anthropicApiKey ?? resolveAnthropicApiKey(options.projectCwd ?? options.cwd),
+    anthropicApiKey: options.anthropicApiKey ?? resolveAnthropicApiKey(options.credentialProjectCwd ?? options.projectCwd ?? options.cwd),
     baseUrl: claudeOptions?.baseUrl,
     effort: options.effort ?? claudeOptions?.effort,
     skillsEnabled,

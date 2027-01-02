@@ -19,6 +19,7 @@ import {
   resolveRuntimeProviderFileWithOrigins,
 } from '../infra/config/runtime-provider/loader.js';
 import { RUNTIME_PROVIDER_FILENAME } from '../infra/config/runtime-provider/constants.js';
+import { withoutDiagnosticLogging } from '../shared/utils/diagnostic-context.js';
 
 /**
  * Contracts covered (see plan.md 完了契約):
@@ -111,6 +112,38 @@ describe('runtime-provider loader', () => {
     } finally {
       warning.mockRestore();
     }
+  });
+
+  it('leaves migration warnings out of private diagnostic contexts', () => {
+    const warning = vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
+    const source = 'version: 1\nmcp: {servers: {local: {command: srv, env: {API_TOKEN: fixture-private}}}}\n';
+    try {
+      const parsed = withoutDiagnosticLogging(() => parseRuntimeProviderFile(RUNTIME_PROVIDER_FILENAME, source));
+      expect(parsed?.mcp?.servers?.local).toMatchObject({ env: { API_TOKEN: 'fixture-private' } });
+      expect(warning).not.toHaveBeenCalled();
+      parseRuntimeProviderFile(RUNTIME_PROVIDER_FILENAME, source);
+      expect(warning).toHaveBeenCalledOnce();
+    } finally {
+      warning.mockRestore();
+    }
+  });
+
+  it('omits a credential repeated through a YAML alias in a migration warning path', () => {
+    const warning = vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
+    const source = [
+      'version: 1', 'mcp:', '  servers:', '    local:', '      command: srv',
+      '      env: { API_TOKEN: &legacy fixture-secret-name }', '    *legacy :', '      command: srv',
+      '      env: { API_TOKEN: *legacy }', '',
+    ].join('\n');
+    try {
+      const parsed = parseRuntimeProviderFile(RUNTIME_PROVIDER_FILENAME, source);
+      expect(Object.keys(parsed?.mcp?.servers ?? {})).toEqual(['local', 'fixture-secret-name']);
+      expect(warning).toHaveBeenCalledOnce();
+      const [message] = warning.mock.calls[0]!;
+      expect(message).toContain('mcp.servers.local.env.API_TOKEN');
+      expect(message).toContain('mcp.servers.[REDACTED].env.API_TOKEN');
+      expect(message).not.toContain('fixture-secret-name');
+    } finally { warning.mockRestore(); }
   });
 
   it('uses the selected runtime file instead of project runtime.yaml while retaining global settings', () => {

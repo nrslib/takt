@@ -608,6 +608,23 @@ describe('compileRuntimeProviderEnvironment (auto routing)', () => {
     });
   });
 
+  it('shares a candidate across pools only when its routing tiers agree', () => {
+    const pool = (tier: 'low' | 'high') => ({ candidates: [{ profile: 'base', tier }], fallback_profile: 'base' });
+    const compile = (tier: 'low' | 'high') => compileRuntimeProviderEnvironment({
+      defaults: { profile: 'base' },
+      profiles: { base: { provider: 'mock', model: 'base-model' } },
+      auto_routing: { router_profile: 'base', pools: { p: pool('low'), q: pool(tier) } },
+    });
+
+    const config = compile('low').autoRouting;
+    expect(config?.candidates).toEqual([expect.objectContaining({ name: 'base', routingTier: 'low' })]);
+    expect(config?.candidatePools).toEqual({
+      p: { candidates: ['base'], fallback: 'base' },
+      q: { candidates: ['base'], fallback: 'base' },
+    });
+    expect(() => compile('high')).toThrow('runtime.yaml auto_routing profile "base" is used with conflicting tiers "low" and "high"');
+  });
+
   it('maps explicit persona, tag, and step pools while keeping an unassigned step on defaults', () => {
     const section: RuntimeProviderSection = {
       defaults: { profile: 'default' },
@@ -705,6 +722,21 @@ describe('compileRuntimeProviderEnvironment (auto routing)', () => {
       },
     };
     expect(() => compileRuntimeProviderEnvironment(section)).toThrow(/tier/);
+  });
+
+  it.each([
+    [{ pools: { p: { candidates: [{ profile: 'a', tier: 'low' }], fallback_profile: 'a' } } },
+      'runtime.yaml `provider.auto_routing` requires a `router_profile`'],
+    [{ router_profile: 'router', pools: { p: { candidates: [{ profile: 'a', tier: 'low' }] } } },
+      'runtime.yaml `provider.auto_routing.pools.p` requires a `fallback_profile`'],
+  ] satisfies Array<[NonNullable<RuntimeProviderSection['auto_routing']>, string]>)('preserves the runtime error for missing routing configuration %#', (autoRouting, message) => {
+    const compile = () => compileRuntimeProviderEnvironment({
+      defaults: { profile: 'a' },
+      profiles: { a: { provider: 'codex', model: 'm' }, router: { provider: 'codex', model: 'r' } },
+      auto_routing: autoRouting,
+    });
+
+    expect(compile).toThrow(message);
   });
 
   it('throws when a pool fallback_profile is not among the pool candidates', () => {

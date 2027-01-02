@@ -1,7 +1,9 @@
 import { useState } from 'react';
 import type { SettingsField } from '../../../../src/core/models/settings-yaml.js';
+import { t } from '../../../public/i18n.js';
 import { SettingHelp } from './setting-help.js';
 import { SettingsDialog } from './settings-dialog.js';
+import { settingsErrorMessage } from './settings-language.js';
 import { emptyYamlSetting, yamlSetting } from './yaml-fields.js';
 
 export function SettingValueDialog({ field, name, current, onCancel, onApply }: {
@@ -13,7 +15,7 @@ export function SettingValueDialog({ field, name, current, onCancel, onApply }: 
 }) {
   const kind = current !== undefined ? 'yaml' : field?.kind;
   const [input, setInput] = useState(current ?? (kind === 'yaml' ? emptyYamlSetting(name) : ''));
-  const [error, setError] = useState<string>();
+  const [error, setError] = useState<{ cause: unknown }>();
   const choices = kind === 'boolean' ? [true, false] : kind === 'choice' ? field?.choices : undefined;
   const choice = input === '' ? undefined : choices?.[Number(input)];
   const number = input === '' ? undefined : Number(input);
@@ -25,32 +27,32 @@ export function SettingValueDialog({ field, name, current, onCancel, onApply }: 
     if (!canApply) return;
     const content = kind === 'yaml' ? input : yamlSetting(name, choice !== undefined ? choice : kind === 'number' && number !== undefined ? number : input);
     try { onApply(content); }
-    catch (cause) { setError(cause instanceof Error ? cause.message : '設定項目を編集できませんでした。'); }
+    catch (cause) { setError({ cause }); }
   }
 
-  return <SettingsDialog title={current === undefined ? `${name} を追加` : `${name} の YAML を編集`} onCancel={onCancel}>
+  return <SettingsDialog title={t(current === undefined ? 'settings.addField' : 'settings.editNamedFieldYaml', { name })} onCancel={onCancel}>
     {field !== undefined && <SettingHelp field={field} />}
-    {kind === 'yaml' ? <label className="settings-dialog-field">項目の YAML
+    {kind === 'yaml' ? <label className="settings-dialog-field">{t('settings.fieldYaml')}
       <textarea data-initial-focus spellCheck={false} rows={8} value={input} onChange={(event) => setInput(event.target.value)} />
     </label>
-      : choices !== undefined ? <label className="settings-dialog-field">値
+      : choices !== undefined ? <label className="settings-dialog-field">{t('settings.fieldValue')}
         <select data-initial-focus value={input} onChange={(event) => setInput(event.target.value)}>
-          <option value="">選択してください</option>
+          <option value="">{t('settings.chooseFieldValue')}</option>
           {choices.map((value, index) => <option key={index} value={index}>{String(value)}</option>)}
         </select>
-      </label> : <label className="settings-dialog-field">値
+      </label> : <label className="settings-dialog-field">{t('settings.fieldValue')}
         <input data-initial-focus type={kind === 'number' ? 'number' : 'text'} autoComplete="off" spellCheck={false}
           min={field?.minimum} max={field?.maximum} step={field?.integer ? 1 : 'any'} value={input}
           onChange={(event) => setInput(event.target.value)} />
       </label>}
     {kind === 'yaml' && field !== undefined && field.nestedKeys.length > 0 && <details>
-      <summary>指定できるキー</summary>
+      <summary>{t('settings.allowedKeys')}</summary>
       <ul className="settings-dialog-schema">{field.nestedKeys.map((key) => <li key={key}><code>{key}</code></li>)}</ul>
     </details>}
-    {error !== undefined && <p className="settings-feedback" data-error="" role="alert">{error}</p>}
+    {error !== undefined && <p className="settings-feedback" data-error="" role="alert">{settingsErrorMessage(error.cause, 'settings.editFieldFailed')}</p>}
     <div className="scope settings-dialog-actions">
-      <button type="button" onClick={onCancel}>キャンセル</button>
-      <button type="button" className="primary" disabled={!canApply} onClick={apply}>適用</button>
+      <button type="button" onClick={onCancel}>{t('settings.cancel')}</button>
+      <button type="button" className="primary" disabled={!canApply} onClick={apply}>{t('settings.applyField')}</button>
     </div>
   </SettingsDialog>;
 }
