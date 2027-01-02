@@ -12,7 +12,7 @@ function fixture() {
   hooks.input.mockClear(); hooks.paste.mockClear();
   const options: Parameters<typeof useManagerInput>[0] = {
     images: { paste: { routeInput: vi.fn(() => false), flushPending: vi.fn(), captureClipboard: vi.fn() },
-      hasPending: () => false, defer: (action) => action(), resolve: async (text) => ({ text, ids: [] }), stop: async () => {} },
+      hasPending: () => false, defer: (action) => action(), resolve: async (text) => ({ text, ids: [], textWithoutImages: text }), stop: async () => {} },
     currentHandlers: { current: null },
     exiting: { current: false }, active: { current: true }, isRegistering: () => false, savingAnswer: { current: null }, editorRef: { current: createEditorState('answer') },
     edit: vi.fn(), submit: vi.fn(), abortTurn: vi.fn(), onExit: vi.fn(), browseTools: vi.fn(), contentWidth: 80, canApprove: () => true,

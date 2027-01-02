@@ -10,6 +10,8 @@ import type {
 import type { PermissionHandler, SkillPermissionHandler, AskUserQuestionHandler } from '../../core/workflow/types.js';
 import type { PreparedProviderMcp } from './mcp/types.js';
 import type { ContextWindowLimits } from './context-window.js';
+import type { SessionDispatchGuard } from '../../shared/types/session-dispatch.js';
+import type { Phase1SessionRetryPolicy } from '../../shared/types/phase1-recovery.js';
 
 export interface AgentSetup {
   name: string;
@@ -29,6 +31,7 @@ export interface OpenCodeWorkspaceAccess {
 export interface ProviderCallOptions {
   projectCwd?: string;
   cwd: string;
+  sessionDispatchGuard?: SessionDispatchGuard;
   /** Effective native override selected for this call. */
   contextWindow?: number;
   /** TAKT-owned external context directories OpenCode may read for this run. */
@@ -36,6 +39,7 @@ export interface ProviderCallOptions {
   openCodeWorkspaceAccess?: OpenCodeWorkspaceAccess;
   /** The caller owns session recovery; provider retries must not replay a turn. */
   callerManagedSession?: true;
+  sessionRetryPolicy?: Phase1SessionRetryPolicy;
   /** Keep supplied prepared MCP alive until the caller finishes all attempts. */
   callerManagedMcp?: true;
   /** Exact tool exposure, with ambient tools, skills and hooks disabled. */
@@ -103,6 +107,7 @@ export interface ProviderCompactSessionOptions {
   projectCwd?: string;
   cwd: string;
   sessionId: string;
+  validateSessionForDispatch?: SessionDispatchGuard['validate'];
   /** TAKT-owned external context directories OpenCode may read for this run. */
   openCodeExternalDirectories?: readonly string[];
   model?: string;
@@ -134,6 +139,8 @@ export interface ProviderAgent {
 }
 
 export interface Provider {
+  /** Checks and marks each resumed request at the provider's dispatch boundary. */
+  readonly validatesSessionAtDispatch?: true;
   supportsStructuredOutput: boolean;
   /** Prevents ordinary tool names from being treated as native final output. */
   readonly nativeStructuredOutputToolName?: string;

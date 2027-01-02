@@ -966,8 +966,8 @@ export async function createWebUiServer(options: {
           }
         } catch (error) {
           if (error instanceof HttpError) throw error;
-          const status = error instanceof DirectorDashboardError ? error.status : 503;
-          sendJson(response, status, { error: sanitizeSensitiveText(errorMessage(error)) });
+          const { status, code } = error instanceof DirectorDashboardError ? error : { status: 503, code: undefined };
+          sendJson(response, status, { error: sanitizeSensitiveText(errorMessage(error)), ...(code === undefined ? {} : { code }) });
         }
         return;
       }

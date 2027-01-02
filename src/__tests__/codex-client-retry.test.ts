@@ -22,6 +22,8 @@ import { captureCodexSdkExec } from '../infra/codex/codex-spawn-guard.js';
 import { runAgent } from '../agents/runner.js';
 import { enableRoutingTelemetry, invalidateGlobalConfigCache, loadGlobalConfig } from '../infra/config/global/globalConfig.js';
 import { getGlobalConfigDir, getGlobalConfigPath } from '../infra/config/paths.js';
+import { DebugLogger } from '../shared/utils/debug.js';
+import { phase1SessionRetryPolicy, runPhase1WithEmptyRecovery } from '../core/workflow/engine/phase1-empty-recovery.js';
 
 type MockEvent = Record<string, unknown>;
 type RunPlan =
@@ -731,6 +733,7 @@ describe('CodexClient retry', () => {
   });
 
   it.each([
+    "```text\nYou've hit your usage limit. Try again at 7:04 PM.\n```\n検証完了",
     "You've hit your usage limit. Here's how to fix the code, or try again later.",
     "The exact error is:\nYou've hit your usage limit. Try again later.",
     "The exact error is:\nYour workspace is out of credits. Add credits to continue.",
@@ -2839,6 +2842,86 @@ describe('CodexClient retry', () => {
     });
     expect(onStream.mock.calls.filter(([event]) => event.type === 'context_compacted')).toHaveLength(0);
   });
+
+  it.each([
+    { outcome: 'success', error: undefined, retry: undefined },
+    {
+      outcome: 'safety refusal',
+      error: /safety filter refused the request after 1 attempt\b/,
+      retry: { type: 'events', events: [
+        { type: 'thread.started', thread_id: 'thread-1' },
+        { type: 'item.completed', item: { id: 'refusal', type: 'agent_message',
+          text: 'This request was flagged for possible cybersecurity risk. To get authorized, join the Trusted Access for Cyber program.' } },
+        { type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } },
+      ] },
+    },
+    {
+      outcome: 'transient stream failure', error: /HTTP 429/,
+      retry: { type: 'events', events: [{ type: 'turn.failed', error: { message: 'HTTP 429: rate limit exceeded' } }] },
+    },
+    {
+      outcome: 'transient exception', error: /HTTP 429/,
+      retry: { type: 'throw', error: new Error('Codex Exec exited with code 1: HTTP 429: rate limit exceeded') },
+    },
+  ] satisfies { outcome: string; error?: RegExp; retry?: RunPlan }[])(
+    'sends Phase 1 once in a new thread after a rejected resume ($outcome)', async ({ error, retry }) => {
+      const sessionId = '00000000-0000-4000-8000-000000000099';
+      const success: RunPlan = { type: 'events', events: [
+        { type: 'thread.started', thread_id: 'thread-1' },
+        { type: 'item.completed', item: { id: 'answer', type: 'agent_message', text: 'Validation complete.' } },
+        { type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } },
+      ] };
+      runPlans = [{ type: 'events', events: [{ type: 'turn.failed', error: {
+        message: `Error: thread/resume: thread/resume failed: no rollout found for thread id ${sessionId} (code -32600)`,
+      } }] }];
+      if (retry !== undefined) runPlans.push(retry);
+      runPlans.push(success);
+      const discardSession = vi.fn(() => { attemptOrder.push('discard'); });
+      const writeLog = vi.spyOn(DebugLogger.getInstance(), 'writeLog');
+
+      try {
+        const result = await runPhase1WithEmptyRecovery({
+          instruction: 'Check validation.',
+          initialSessionId: sessionId,
+          discardSession,
+          execute: (attempt, observe) => runAgent(undefined, attempt.instruction, {
+            cwd: projectDirectory,
+            executionPhase: 1,
+            edit: false,
+            sessionId: attempt.sessionId,
+            validateSessionForDispatch: attempt.validateSessionForDispatch,
+            sessionRetryPolicy: phase1SessionRetryPolicy(attempt),
+            childProcessEnv: { CODEX_HOME: projectDirectory },
+            resolvedExecution: {
+              provider: 'codex', model: 'gpt-test', providerOptions: undefined, permissionMode: 'readonly',
+            },
+            onStream: observe,
+          }, attempt.recoveryContext),
+        });
+        expect(resumeThreadCalls.map((call) => call.threadId)).toEqual([sessionId]);
+        expect(discardSession).toHaveBeenCalledExactlyOnceWith(sessionId);
+        expect(startThreadCalls).toHaveLength(1);
+        expect(runStreamedInputs).toHaveLength(2);
+        expect(attemptOrder).toEqual(['provider', 'discard', 'provider']);
+        expect(result.finalAttempt.reason).toBe('resume_refusal_fresh');
+        expect(runStreamedInputs[1]).toContain('Failure reason: Codex rejected the saved session.');
+        expect(runStreamedInputs[1]).toContain('Progress notes: absent');
+        expect(runStreamedInputs[1]).toContain('No tool events observed.');
+        expect(runStreamedInputs[1]).toContain('Check the current state before acting.');
+        expect(runStreamedInputs[1]).toContain('Check validation.');
+        if (error === undefined) {
+          expect(result.response).toMatchObject({ status: 'done', sessionId: 'thread-1', content: 'Validation complete.' });
+        } else {
+          expect(result.response).toMatchObject({ status: 'error', error: expect.stringMatching(error) });
+          expect(result.recovery?.resumeRecoveryFailed).toBe(true);
+          expect(writeLog).toHaveBeenCalledWith('WARN', 'phase1-recovery',
+            'Phase 1 resume recovery failed to transfer the previous attempt', expect.objectContaining({ attempt: 2 }));
+        }
+      } finally {
+        writeLog.mockRestore();
+      }
+    },
+  );
 
   it('進捗メモ保存中の TypeError を provider エラーにせず、新規 session で Phase 1 を再実行しない', async () => {
     const failure = new TypeError('Cannot read properties of undefined');

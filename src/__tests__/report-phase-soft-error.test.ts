@@ -8,8 +8,8 @@ import { makeStep } from './test-helpers.js';
 import { normalizeRule } from '../infra/config/loaders/workflowRuleNormalizer.js';
 import { AGENT_FAILURE_CATEGORIES } from '../shared/types/agent-failure.js';
 
-vi.mock('../agents/agent-usecases.js', () => ({
-  executeAgent: vi.fn(),
+vi.mock('../agents/runner.js', () => ({
+  runAgent: vi.fn(),
 }));
 
 vi.mock('../core/workflow/phase-runner.js', async (importOriginal) => {
@@ -21,7 +21,7 @@ vi.mock('../core/workflow/phase-runner.js', async (importOriginal) => {
   };
 });
 
-import { executeAgent } from '../agents/agent-usecases.js';
+import { runAgent } from '../agents/runner.js';
 import {
   runReportPhase,
   ReportPhaseGenerationError,
@@ -185,7 +185,7 @@ function makeParallelStep(subStep: WorkflowStep): WorkflowStep {
 }
 
 function queueAgentResponse(response: AgentResponse): void {
-  vi.mocked(executeAgent).mockImplementationOnce(async (_persona, instruction, options) => {
+  vi.mocked(runAgent).mockImplementationOnce(async (_persona, instruction, options) => {
     options.onPromptResolved?.({
       systemPrompt: 'system prompt',
       userInstruction: instruction,

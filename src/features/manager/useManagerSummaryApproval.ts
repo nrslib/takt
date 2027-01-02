@@ -11,9 +11,10 @@ export function moveGoalProposalChoice(choice: GoalProposalChoice, up: boolean):
   return choices[Math.max(0, Math.min(choices.length - 1, index))]!;
 }
 
-export function useManagerSummaryApproval({ dismissSummary, discussProposal }: {
+export function useManagerSummaryApproval({ dismissSummary, discussProposal, onClose }: {
   dismissSummary: (proposal: PendingSummary) => Promise<void>;
   discussProposal: (proposal: PendingSummary) => void;
+  onClose: () => void;
 }) {
   const selected = useRef<GoalProposalChoice>('dismiss');
   const choiceNavigated = useRef(false);
@@ -31,6 +32,7 @@ export function useManagerSummaryApproval({ dismissSummary, discussProposal }: {
     updateIssueChoice(choice);
   };
   const setPending = (proposal: PendingSummary | null): void => {
+    if (proposal === null) onClose();
     if (proposal?.proposalId !== pending?.proposalId || proposal?.revision !== pending?.revision) setIssueChoice(null);
     updatePending(proposal);
   };

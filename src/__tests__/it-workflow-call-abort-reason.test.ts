@@ -193,6 +193,7 @@ ${form === 'parallel' ? `  - name: reviewers
           'worker',
           expect.any(String),
           expect.objectContaining({ workflowMeta: expect.objectContaining({ currentStep: 'leaf' }) }),
+          undefined,
         ]);
         expect(providerErrorFreshRetry).toEqual([
           'worker',
@@ -201,6 +202,7 @@ ${form === 'parallel' ? `  - name: reviewers
             workflowMeta: expect.objectContaining({ currentStep: 'leaf' }),
             sessionId: undefined,
           }),
+          expect.objectContaining({ failureReason: 'child failure', tools: [] }),
         ]);
         expect(phaseStarted.mock.calls.map(([phaseStep, phase, phaseName, , , phaseExecutionId]) => ({
           step: phaseStep.name, phase, phaseName, phaseExecutionId,

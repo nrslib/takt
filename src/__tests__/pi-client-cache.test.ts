@@ -176,6 +176,7 @@ const mocks = vi.hoisted(() => {
       getModels: vi.fn(() => [{ provider: 'test', id: 'model' }]),
       registerProvider: vi.fn(),
       registerNativeProvider: vi.fn(),
+      streamSimple: vi.fn(),
     })),
     resourceLoader: vi.fn(function (options: unknown) {
       loadedExtensions = extensionsFromLoaderOptions(options);
@@ -254,6 +255,7 @@ vi.mock('@earendil-works/pi-coding-agent', () => ({
 }));
 
 vi.mock('@earendil-works/pi-ai', () => ({
+  PI_AI_VERSION: '1.10.0',
   InMemoryCredentialStore: class {
     async modify(_providerId: string, action: (current: undefined) => Promise<unknown>) {
       return action(undefined);

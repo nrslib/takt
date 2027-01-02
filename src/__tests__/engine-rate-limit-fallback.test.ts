@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { existsSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { AgentResponse, AutoRoutingConfig, WorkflowConfig } from '../core/models/index.js';
+import type { AgentResponse, AutoRoutingConfig, TeamLeaderWorkflowStep, WorkflowConfig } from '../core/models/index.js';
+import { buildPartScopedSessionKey } from '../core/workflow/engine/team-leader-part-runner.js';
 import { RATE_LIMIT_ERROR_MESSAGE } from '../core/models/response.js';
 import type { RoutingModelInput } from '../core/workflow/auto-routing/contracts.js';
 import type { ProviderType } from '../shared/types/provider.js';
@@ -251,6 +252,88 @@ describe('WorkflowEngine rate limit fallback', () => {
       rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it.each([
+    ...(['none', 'part', 'report'] as const).map((rateLimitAt) => ({ rateLimitAt,
+      savedSession: 'previous-session', freshStatus: 'done' as const, freshSessionId: 'fresh-session' as string | undefined })),
+    ...(['previous-session', 'attempt-session'] as const).flatMap((savedSession) => [
+      { rateLimitAt: 'none' as const, savedSession, freshStatus: 'done' as const, freshSessionId: undefined },
+      { rateLimitAt: 'none' as const, savedSession, freshStatus: 'error' as const, freshSessionId: undefined },
+    ]),
+    { rateLimitAt: 'none' as const, savedSession: 'attempt-session', freshStatus: 'done' as const, freshSessionId: 'fresh-session' },
+  ])(
+    'keeps refused attempt sessions separate from saved Team Leader sessions ($rateLimitAt, $savedSession, $freshStatus, $freshSessionId)',
+    async ({ rateLimitAt, savedSession, freshStatus, freshSessionId }) => {
+      const config = teamLeaderStepConfig();
+      const step = config.steps[0] as TeamLeaderWorkflowStep;
+      step.companion = { fixed: ['reviewer'], pool: [] };
+      step.outputContracts = [{ name: 'implement.md', format: 'markdown' }];
+      config.companions = { reviewer: { name: 'reviewer', description: 'Review',
+        instruction: 'Review the change', instructionRef: 'reviewer', intervalMs: 60_000 } };
+      const key = buildPartScopedSessionKey({ name: 'implement.part-1', personaDisplayName: 'coder', instruction: 'Implement API' }, { provider: 'codex', model: 'test' });
+      const partSessions: Array<string | undefined> = [];
+      let savedAtRefusal: string | undefined;
+      let companionCalls = 0;
+      const parts = [{ id: 'part-1', title: 'API', instruction: 'Implement API' },
+        { id: 'part-2', title: 'Tests', instruction: 'Add tests' }];
+      vi.mocked(runAgent).mockImplementation(async (persona, instruction, options) => {
+        options.onPromptResolved?.({ systemPrompt: String(persona), userInstruction: instruction });
+        if (options.internalAgentName === 'reviewer') {
+          return makeResponse({ structuredOutput: { findings: companionCalls++ === 0
+            ? [{ severity: 'must_fix', file: 'input.ts', line: 1, finding: 'Check the retry boundary' }] : [], notes: null } });
+        }
+        const properties = options.outputSchema?.properties as Record<string, unknown> | undefined;
+        if (properties?.done !== undefined) return makeResponse({ structuredOutput: { done: true, reasoning: 'complete', parts: [] } });
+        if (properties?.parts !== undefined) return makeResponse({ structuredOutput: { parts } });
+        if (options.workflowMeta?.currentStep === 'implement.part-2') {
+          return rateLimitAt === 'part' ? makeRateLimitedResponse('codex') : makeResponse({ content: 'Tests done' });
+        }
+        partSessions.push(options.sessionId);
+        if (partSessions.length === 1) return makeResponse({ content: 'Attempt output', sessionId: 'attempt-session' });
+        if (partSessions.length === 2) {
+          savedAtRefusal = engine.getState().personaSessions.get(key);
+          return makeResponse({ status: 'error', content: '', error: 'part continuation refused', sessionId: undefined,
+            failureCategory: 'session_continuation_unsupported' });
+        }
+        return makeResponse({ status: freshStatus, content: freshStatus === 'done' ? 'Recovered output' : '',
+          error: freshStatus === 'error' ? 'Fresh provider failed' : undefined, sessionId: freshSessionId });
+      });
+      if (rateLimitAt === 'report') vi.mocked(runReportPhase).mockResolvedValueOnce({
+        rateLimited: true, response: makeRateLimitedResponse('codex'), providerInfo: { provider: 'codex', model: 'test' },
+      });
+      const updates = vi.fn();
+      const engine = new WorkflowEngine(config, tmpDir, 'test task', createEngineOptions(tmpDir, {
+        provider: 'codex', model: 'test', initialSessions: { [key]: savedSession }, onSessionUpdate: updates,
+        companionEnabled: true, companionReviewMode: 'completion', companionFixPolicy: 'single',
+        companionProviders: { reviewer: { provider: 'codex', model: 'test' } },
+        companionDiffReader: {
+          readBaselineSha: async () => 'baseline',
+          readDiff: async () => ({ status: 'ok', snapshot: { digest: 'review-input', changedLines: 1,
+            content: '+review', changedFiles: ['input.ts'], fileFingerprints: { 'input.ts': 'file-1' },
+            hunkFingerprints: { 'input.ts:1-1': 'hunk-1' }, omittedBytes: 0, truncated: false } }),
+        },
+      }));
+      try {
+        await engine.runSingleIteration();
+        expect(partSessions).toEqual([undefined, 'attempt-session', undefined]);
+        expect(savedAtRefusal).toBe(savedSession);
+        const state = engine.getState();
+        expect(state.personaSessions.get(key)).toBe(rateLimitAt !== 'none' ? savedSession
+          : freshSessionId ?? (savedSession === 'attempt-session' ? undefined : savedSession));
+        expect([...state.personaSessions.values()]).not.toContain('attempt-session');
+        if (rateLimitAt === 'none') {
+          expect(updates.mock.calls.filter(([sessionKey, sessionId]) => sessionKey === key && sessionId === undefined))
+            .toHaveLength(savedSession === 'attempt-session' ? 1 : 0);
+          if (freshSessionId !== undefined) expect(updates).toHaveBeenCalledWith(key, freshSessionId);
+        }
+        if (rateLimitAt !== 'none') {
+          await engine.runSingleIteration();
+          expect(partSessions[3]).toBeUndefined();
+          expect(partSessions.slice(3)).not.toContain('attempt-session');
+        }
+      } finally { engine.removeAllListeners(); }
+    },
+  );
 
   it('switch_chain がある場合は iteration を二重消費せず同一 step を fallback provider で再実行する', async () => {
     // Given

@@ -158,6 +158,11 @@ it.each(['mock', 'codex'] as const)('accepts new proposal lists only in the expl
   expect(parseDirectorResponse({ ...response, structuredOutput: wire }, provider, undefined, true))
     .toEqual({ message: wire.message, summary: null, proposalAction: { kind: 'create_batch', summaries: drafts } });
   expect(() => parseDirectorResponse({ ...response, structuredOutput: wire }, provider)).toThrow();
+  const single = { message: 'One proposal', proposalAction: { kind: 'create' }, summary: wire.summary[0] };
+  expect(() => validateStructuredOutputAgainstSchema(single, batchSchema)).toThrow();
+  expect(() => parseDirectorResponse({ ...response, structuredOutput: single }, provider, undefined, true)).toThrow();
+  expect(parseDirectorResponse({ ...response, structuredOutput: single }, provider))
+    .toMatchObject({ proposalAction: { kind: 'create' }, summary });
   expect(() => parseDirectorResponse({ ...response, structuredOutput: { ...wire, summary: [...wire.summary, { ...summary, repositoryDirectory: 'relative' }] } },
     provider, undefined, true)).toThrow();
   expect(() => parseDirectorResponse({ ...response, structuredOutput: { ...wire, summary: [] } }, provider, undefined, true)).toThrow();

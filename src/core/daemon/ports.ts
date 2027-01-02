@@ -4,6 +4,7 @@ import type { DaemonStateRequest, DaemonStateReply } from './processProtocol.js'
 import type { ConversationSnapshot, RuntimeMessage, TurnIdentity, TurnOutcome, TurnResult, TurnStart } from './messages.js';
 import type { ConversationHistoryCursor, HistoryPageStatus, WebConversationHistory } from '../../shared/conversations/history.js';
 import type { ConversationProgress } from '../../shared/types/conversation-activity.js';
+import type { GoalProposalRequest } from '../../shared/types/goal-proposal-request.js';
 
 /** A′ が提供し、D/C/E が受付・制御に使う。invalid な入力の検証は adapter が担う。 */
 export interface DaemonIngress {
@@ -59,6 +60,7 @@ export interface TurnQueues {
 
 // 確定前の結果は apply が配送するため、読み取りでは settled の結果だけを返す。
 export type ConversationTurn = { operationId: string; message?: string; acceptedSequence: number; pending: boolean;
+  goalProposalRequest?: GoalProposalRequest; proposalImages?: readonly string[];
   outcome?: TurnOutcome; retainResultAfterClear?: true; suppressProposalNotice?: true };
 
 export type ConversationTurnPage<T> = { status: HistoryPageStatus; entries: readonly T[]; hasOlder: boolean; clearedThrough?: number };
