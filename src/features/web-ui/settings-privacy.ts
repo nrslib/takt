@@ -7,7 +7,7 @@ import { PROVIDER_CREDENTIAL_FIELDS } from '../../infra/config/credentials.js';
 import { isMcpCredentialKey, mcpCredentialArguments, mcpUrlCredentials, parseMcpFlag } from '../../infra/config/runtime-provider/mcp-credential-fields.js';
 import { hasMcpCredentialLiteral, mcpCredentialArgumentLiterals } from '../../infra/config/runtime-provider/mcp-credentials.js';
 import { MAX_SETTINGS_YAML_BYTES, parseSettingsYaml, SettingsYamlInputError, SettingsYamlSyntaxError } from '../../infra/config/settingsYaml.js';
-import { addSensitiveValue, knownValueRanges, maskKnownSensitiveValues, maskSensitiveRanges, REDACTED_VALUE, substringSensitiveRanges } from '../../shared/utils/sensitive-text.js';
+import { addSensitiveValue, knownValueRanges, maskKnownSensitiveValues, maskSensitiveRanges, REDACTED_VALUE, stripMatchingQuotes, substringSensitiveRanges } from '../../shared/utils/sensitive-text.js';
 import { LOCAL_PATH_MASK } from '../../shared/utils/redaction-markers.js';
 import { isDeclaredSettingsKey } from './settings-fields.js';
 
@@ -59,13 +59,20 @@ function isSettingsCredentialUrl(file: SettingsYamlFile, path: SettingsPath): bo
     : path.length === 5 && path[0] === 'provider' && path[1] === 'profiles' && typeof path[2] === 'string' && path[3] === 'options';
 }
 
+function mcpArgumentValue(value: string): string {
+  const argument = stripMatchingQuotes(value.trim());
+  const inline = parseMcpFlag(argument)?.inlineValue;
+  const payload = inline === undefined ? argument : stripMatchingQuotes(inline.trim());
+  return stripMatchingQuotes(payload.replace(/^[a-z_][a-z0-9_]*=/iu, '').trim());
+}
+
 function mcpConnectionUrl(file: SettingsYamlFile, path: SettingsPath, value: string): string | undefined {
   const field = path.at(-1);
   const kind = path.at(-2);
   const argument = kind === 'args' && typeof field === 'number';
   if (!argument && (kind !== 'env' || typeof field !== 'string')) return undefined;
   if (!isMcpField(file, path.slice(0, -1))) return undefined;
-  const url = (argument ? parseMcpFlag(value)?.inlineValue ?? value : value).trim();
+  const url = argument ? mcpArgumentValue(value) : value.trim();
   // Connection URLs can omit the host, for example when using a Unix socket.
   return /^[a-z][a-z0-9+.-]*:\/\//iu.test(url) ? url : undefined;
 }

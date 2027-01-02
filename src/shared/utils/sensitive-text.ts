@@ -307,7 +307,7 @@ function addCookieValues(values: Set<string>, value: string): void {
   }
 }
 
-function stripMatchingQuotes(value: string): string {
+export function stripMatchingQuotes(value: string): string {
   if (value.length >= 4 && value.startsWith('\\"') && value.endsWith('\\"')) {
     return value.slice(2, -2);
   }

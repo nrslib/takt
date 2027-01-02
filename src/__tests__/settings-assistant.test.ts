@@ -605,8 +605,11 @@ describe('settings privacy', () => {
     const publicUrl = 'https://mcp.invalid/public?view=compact';
     const reference = 'https://mcp.invalid/mcp?token=${FIXTURE_TOKEN}';
     const urlLikeNote = 'note: ?token=ordinary-fixture';
+    const assignmentNote = '--label=MESSAGE=see https://mcp.invalid/mcp?password=ordinary-fixture';
+    const assignmentReference = '--env=DATABASE_URL=postgresql:///db?password=${FIXTURE_TOKEN}';
     const copies = ['fixture-arg+part', 'fixture-inline-fragment', 'fixture-env+part', 'fixture-overlap', 'fixture-env-overlap',
-      'fixture-socket-arg+part', 'fixture-socket-env+part'];
+      'fixture-socket-arg+part', 'fixture-socket-env+part', 'fixture-assignment+part', 'fixture-option-assignment',
+      'fixture-quoted-assignment', 'fixture-quoted-option'];
     const document = parseDocument(original);
     document.setIn(server, {
       command: 'demo',
@@ -616,6 +619,11 @@ describe('settings privacy', () => {
         '--token=https://mcp.invalid/mcp?token=fixture-overlap',
         '--mode', publicUrl, reference, urlLikeNote, '[REDACTED]',
         'postgresql:///db?password=fixture-socket-arg%2Bpart',
+        'DATABASE_URL=postgresql://app:fixture-assignment%2Bpart@mcp.invalid/db',
+        '--env=DATABASE_URL=postgresql:///db?password=fixture-option-assignment',
+        '--env', 'DATABASE_URL="postgresql:///db?password=fixture-quoted-assignment"',
+        '--setting="ENDPOINT=https://mcp.invalid/mcp?token=fixture-quoted-option"',
+        assignmentNote, assignmentReference,
       ],
       env: {
         ENDPOINT: 'postgresql://app:fixture-env%2bpart@mcp.invalid/db',
@@ -636,7 +644,7 @@ describe('settings privacy', () => {
     const protectedServer = file === 'runtime.yaml' ? parsed.mcp.servers.demo : parsed.mcp_servers.demo;
     expect.soft(protectedServer.args).toEqual([
       'package-fixture', '[REDACTED]', '[REDACTED]', '[REDACTED]', '--mode', publicUrl, reference, urlLikeNote, '[REDACTED]',
-      '[REDACTED]',
+      '[REDACTED]', '[REDACTED]', '[REDACTED]', '--env', '[REDACTED]', '[REDACTED]', assignmentNote, assignmentReference,
     ]);
     expect.soft(protectedServer.env).toEqual({
       ENDPOINT: '[REDACTED]', SOCKET_ENDPOINT: '[REDACTED]', SERVICE_TOKEN: '[REDACTED]',
@@ -645,7 +653,8 @@ describe('settings privacy', () => {
       ENV_COPY: expect.stringMatching(/^\[REDACTED:copy:/u),
     });
     expect(protectedDraft.getIn(copyPath)).toMatch(/^\[REDACTED:copy:/u);
-    expect(JSON.stringify(projectModelValues(content, file, new Set()))).not.toMatch(/fixture-(?:arg|inline|env|overlap|socket)/u);
+    const sentinels = /fixture-(?:arg|inline|env|overlap|socket|assignment|option|quoted)/u;
+    expect(JSON.stringify(projectModelValues(content, file, new Set()))).not.toMatch(sentinels);
 
     const credentials = settingsCredentialValues([[file, source]]);
     for (const copy of copies) {
@@ -662,7 +671,7 @@ describe('settings privacy', () => {
     }, new Set(), credentials);
     const mcpKey = file === 'runtime.yaml' ? 'mcp' : 'mcp_servers';
     expect(savedSettings[file].fields[mcpKey]).toMatchObject({ global: parsed[mcpKey] });
-    expect(JSON.stringify(savedSettings)).not.toMatch(/fixture-(?:arg|inline|env|overlap|socket)/u);
+    expect(JSON.stringify(savedSettings)).not.toMatch(sentinels);
     const proposal = applySettingsYamlPatch(content, { op: 'replace', path: enabled, value: false }, file);
     expect(restoreSettingsYaml(source, proposal.content, file)).toBe(source.replace('enabled: true', 'enabled: false'));
     const relocated = parseDocument(content);
