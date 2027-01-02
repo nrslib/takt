@@ -1038,7 +1038,7 @@ workflow 的 `promotion` 只能推进 `runtime.yaml` 选择的 target ladder，�
 
 ### OpenCode v2 CLI
 
-OpenCode provider 通过 `opencode serve` 启动私有服务，并使用 SDK 连接。请安装 OpenCode v2 CLI，再运行 `takt install opencode` 安装 SDK。已使用 CLI 2.0.18 与 client/plugin 2.2.5 验证服务启动、提示词发送和基本工具调用。TAKT 会在服务启动前检查 CLI 主版本。`TAKT_OPENCODE_PATH` 可指定可执行文件，默认是 `PATH` 上的 `opencode`。更换可执行文件后请重启 TAKT。
+OpenCode provider 通过 `opencode serve` 启动私有服务，并使用 SDK 连接。请安装 OpenCode v2 CLI，再运行 `takt install opencode` 安装 SDK。已使用 CLI 2.7.0 与 client/plugin 2.7.0 验证服务启动、提示词发送和基本工具调用。TAKT 会在服务启动前检查 CLI 主版本。`TAKT_OPENCODE_PATH` 可指定可执行文件，默认是 `PATH` 上的 `opencode`。更换可执行文件后请重启 TAKT。
 
 在 v2 中，随包提供的 plugin 负责应用工具权限。plugin 不可用时，TAKT 会在执行前报错。执行时使用配置的工具列表和获准的 MCP 设置，响应返回后按 schema 校验结构化输出。
 
@@ -1402,7 +1402,7 @@ OpenCode 的远程 MCP 服务器只要有一个认证请求头从 `credentials.y
 
 调用至少授权一个中继目标时，才会应用受保护启动的限制。仅通过环境变量进行认证的服务器可以直接连接，即使同一分配中包含未获授权且使用文件凭据的服务器。
 
-此中继支持 OpenCode 2.0.18 和 2.2.5。TAKT 检查 `OPENCODE_CONFIG_DIR` 中的 `opencode.json` 和 `opencode.jsonc` 后，将设置交给 OpenCode。提供商设置和已有的 MCP 定义仍然可用。目录的相对路径以启动 OpenCode 时的工作目录为基准，配置中的相对文件引用以原来的配置目录为基准。`model` 可以是 `provider/model` 格式的字符串，也可以是包含 `providerID` 和 `model` 的对象。TAKT 中显式指定的模型优先。`runtime.yaml` 和配置目录中定义的本地 MCP 服务器接收的 OpenCode 服务器密码和中继启动标记均为空值。
+此中继支持 OpenCode 2.0.18、2.2.5 和 2.7.0。TAKT 检查 `OPENCODE_CONFIG_DIR` 中的 `opencode.json` 和 `opencode.jsonc` 后，将设置交给 OpenCode。提供商设置和已有的 MCP 定义仍然可用。目录的相对路径以启动 OpenCode 时的工作目录为基准，配置中的相对文件引用以原来的配置目录为基准。`model` 可以是 `provider/model` 格式的字符串，也可以是包含 `providerID` 和 `model` 的对象。TAKT 中显式指定的模型优先。`runtime.yaml` 和配置目录中定义的本地 MCP 服务器接收的 OpenCode 服务器密码和中继启动标记均为空值。
 
 如果配置目录中的 MCP 与已获授权的中继目标同名，则优先使用 `runtime.yaml` 中的定义。中继仅向 `runtime.yaml` 中配置的 HTTP(S) 目标发送来自凭据文件的认证请求头。
 

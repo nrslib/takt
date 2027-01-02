@@ -1,5 +1,5 @@
 import { statSync } from 'node:fs';
-import { createRequire, findPackageJSON } from 'node:module';
+import * as nodeModule from 'node:module';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -30,11 +30,11 @@ export function resolveCodexSdkCli(codexPathOverride: string | undefined, manage
   };
   const target = targets[`${platform}-${process.arch}`];
   if (target === undefined) throw new Error(`Unsupported Codex platform: ${platform} (${process.arch})`);
-  const sdkPackageJson = findPackageJSON('@openai/codex-sdk', managedDirectory === undefined
+  const sdkPackageJson = nodeModule.findPackageJSON('@openai/codex-sdk', managedDirectory === undefined
     ? import.meta.url : pathToFileURL(join(managedDirectory, 'package.json')));
   if (sdkPackageJson === undefined) throw new Error('Unable to locate the Codex SDK package');
-  const sdkRequire = createRequire(join(dirname(sdkPackageJson), 'dist', 'index.js'));
-  const codexRequire = createRequire(sdkRequire.resolve('@openai/codex/package.json'));
+  const sdkRequire = nodeModule.createRequire(join(dirname(sdkPackageJson), 'dist', 'index.js'));
+  const codexRequire = nodeModule.createRequire(sdkRequire.resolve('@openai/codex/package.json'));
   const packageRoot = join(dirname(codexRequire.resolve(`${target.package}/package.json`)), 'vendor', target.triple);
   const binary = platform === 'win32' ? 'codex.exe' : 'codex';
   const executablePath = join(packageRoot, 'bin', binary);

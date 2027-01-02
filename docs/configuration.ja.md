@@ -1194,7 +1194,7 @@ model: opus     # すべての step のデフォルトモデル（上書きさ�
 
 ### OpenCode v2 CLI
 
-OpenCode プロバイダーは `opencode serve` で専用サーバーを起動し、SDK で接続します。OpenCode v2 CLI を導入し、`takt install opencode` で SDK を入れてください。CLI 2.0.18 と client/plugin 2.2.5 の組み合わせでサーバーの起動、プロンプトの送信、基本的なツール呼び出しを確認しています。サーバーの起動前に CLI のメジャーバージョンを検査します。実行ファイルは `TAKT_OPENCODE_PATH` で指定できます。既定は `PATH` 上の `opencode` です。実行ファイルを切り替えたら TAKT を起動し直してください。
+OpenCode プロバイダーは `opencode serve` で専用サーバーを起動し、SDK で接続します。OpenCode v2 CLI を導入し、`takt install opencode` で SDK を入れてください。CLI 2.7.0 と client/plugin 2.7.0 の組み合わせでサーバーの起動、プロンプトの送信、基本的なツール呼び出しを確認しています。サーバーの起動前に CLI のメジャーバージョンを検査します。実行ファイルは `TAKT_OPENCODE_PATH` で指定できます。既定は `PATH` 上の `opencode` です。実行ファイルを切り替えたら TAKT を起動し直してください。
 
 v2 のツール権限は同梱 plugin で適用します。plugin を利用できない場合は実行前にエラーになります。TAKT が指定したツール一覧と MCP の許可設定が実行に使われます。構造化出力は応答を schema で検証します。
 
@@ -1614,7 +1614,7 @@ OpenCode のリモート MCP 認証ヘッダーのうち1つでも `credentials.
 
 保護付き起動の制限は、呼び出しで認可された中継先がある場合に適用します。環境変数だけで認証するサーバーは、同じ割り当てに未許可のファイル認証サーバーがあっても直接接続できます。
 
-この中継は OpenCode 2.0.18 と 2.2.5 に対応します。TAKT は `OPENCODE_CONFIG_DIR` の `opencode.json` と `opencode.jsonc` を検査してから OpenCode に渡します。プロバイダー設定や既存の MCP 定義も利用できます。ディレクトリの相対パスは OpenCode の起動時の作業ディレクトリを基準に解決し、設定内の相対ファイル参照は元の設定ディレクトリを基準に解決します。`model` は `provider/model` 形式の文字列か、`providerID` と `model` を持つオブジェクトで指定できます。TAKT にモデルの明示指定がある場合はそちらを優先します。`runtime.yaml` と設定ディレクトリのどちらで定義したローカル MCP にも、OpenCode サーバーのパスワードと中継の起動フラグは空の値で渡します。
+この中継は OpenCode 2.0.18、2.2.5、2.7.0 に対応します。TAKT は `OPENCODE_CONFIG_DIR` の `opencode.json` と `opencode.jsonc` を検査してから OpenCode に渡します。プロバイダー設定や既存の MCP 定義も利用できます。ディレクトリの相対パスは OpenCode の起動時の作業ディレクトリを基準に解決し、設定内の相対ファイル参照は元の設定ディレクトリを基準に解決します。`model` は `provider/model` 形式の文字列か、`providerID` と `model` を持つオブジェクトで指定できます。TAKT にモデルの明示指定がある場合はそちらを優先します。`runtime.yaml` と設定ディレクトリのどちらで定義したローカル MCP にも、OpenCode サーバーのパスワードと中継の起動フラグは空の値で渡します。
 
 設定ディレクトリ内の MCP が認可済みの中継対象と同名の場合、`runtime.yaml` の定義が優先されます。中継はファイル由来の認証ヘッダーを `runtime.yaml` で設定した HTTP(S) 宛先だけに送ります。
 
