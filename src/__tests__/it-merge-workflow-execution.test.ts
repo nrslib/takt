@@ -138,6 +138,7 @@ interface Scenario {
   rerunFails?: boolean;
   rerunFailure?: { verdict: 'defect' | 'external' | 'insufficient_evidence'; summary: string };
   recoveryReviewRejects?: boolean;
+  ciFixSource?: string;
   commentFails?: boolean;
   recoveredMergeable?: string;
   headChangesDuringInvestigation?: boolean;
@@ -285,7 +286,7 @@ describe('Builtin PR merge workflow execution', () => {
     const recoveryPrompts: Array<{ step: string; prompt: string; requiredPermissionMode: string | undefined; cwd: string | undefined }> = [];
     const cloneCwd = join(project, 'clone');
     mkdirSync(cloneCwd);
-    if (scenario.largeCiLogs) {
+    if (scenario.largeCiLogs || scenario.ciFixSource !== undefined) {
       const git = (...args: string[]) => execFileSync('git', args, { cwd: cloneCwd, stdio: 'pipe',
         env: { ...process.env, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_SYSTEM: devNull,
           GIT_AUTHOR_NAME: 'TAKT test', GIT_AUTHOR_EMAIL: 'takt-test@example.invalid',
@@ -345,6 +346,9 @@ describe('Builtin PR merge workflow execution', () => {
           calls.push(`agent:${step}`);
           if (step === 'investigate_ci' && scenario.headChangesDuringInvestigation) remoteHeadOverride = 'f'.repeat(40);
           if (step === 'investigate_ci' && scenario.ciSucceedsDuringInvestigation) ciRecovered = true;
+          if (step === 'fix_ci' && scenario.ciFixSource !== undefined) {
+            writeFileSync(join(cloneCwd, 'changed.ts'), scenario.ciFixSource);
+          }
           recoveryPrompts.push({ step: step!, prompt,
             requiredPermissionMode: options.permissionResolution?.requiredPermissionMode, cwd: options.cwd });
         }
@@ -1711,6 +1715,7 @@ describe('Builtin PR merge workflow execution', () => {
       verdict: 'defect' as const, summary,
     });
     const external = { verdict: 'external' as const, summary: 'GitHub Actions runner outage confirmed by job log' };
+    const emptyCatch = 'const input = 1;\ntry { run(input) } catch {}\n';
 
     async function runRecovery(scenario: Scenario) {
       const h = harness(name, scenario, language);
@@ -1748,6 +1753,41 @@ describe('Builtin PR merge workflow execution', () => {
         external?: Array<{ name: string }>;
         unavailable: Array<{ reason: string }>;
       };
+    }
+
+    function expectCiFixMachineCheck(h: Awaited<ReturnType<typeof runRecovery>>, status: 'PASS' | 'FAIL') {
+      const checkId = 'ai-antipattern/empty-catch';
+      const { attempts } = JSON.parse(readFileSync(join(h.reportDirectory, '..', 'machine-checks', 'summary.json'), 'utf8')) as {
+        attempts: Array<{ step: string; check_id: string; result: string }>;
+      };
+      const checkAttempts = attempts.filter(({ check_id, step }) =>
+        check_id === checkId && (step === 'fix_ci' || step === 'review_ci_fix'));
+      expect(checkAttempts).toMatchObject([
+        { check_id: checkId, step: 'fix_ci', status, enforcement: 'advisory', attempt: 1, exhausted: false },
+      ]);
+      const resultPath = checkAttempts[0]!.result;
+      const result = JSON.parse(readFileSync(join(h.cloneCwd, resultPath), 'utf8')) as { findings: unknown[] };
+      expect(result).toMatchObject({
+        check_id: checkId,
+        step: 'fix_ci',
+        status,
+        findings: status === 'FAIL'
+          ? [{ path: 'changed.ts', line: 2, message: expect.stringMatching(/empty.*catch|catch.*empty/i) }]
+          : [],
+      });
+
+      const reviews = h.recoveryPrompts.filter(({ step }) => step === 'review_ci_fix');
+      expect(reviews).toHaveLength(1);
+      const evidence = /^<takt-machine-check-results>\r?\n([\s\S]*?)\r?\n<\/takt-machine-check-results>$/m.exec(reviews[0]!.prompt)?.[1];
+      if (evidence === undefined) throw new Error('The saved CI fix attempt is missing from the review prompt');
+      const attempt = {
+        stepName: 'fix_ci', status, enforcement: 'advisory', attempt: 1, resultPath, findings: result.findings,
+      };
+      expect(JSON.parse(evidence)).toMatchObject({
+        current_step: 'review_ci_fix',
+        current_results: [{ check_id: checkId, status: 'NOT_RUN', attempts: [] }],
+        upstream_results: [{ check_id: checkId, status, attempts: [attempt], latest_result: attempt }],
+      });
     }
 
     function expectStopped(h: Awaited<ReturnType<typeof runRecovery>>, rounds: number, reruns: number) {
@@ -1791,6 +1831,20 @@ describe('Builtin PR merge workflow execution', () => {
       expect(h.comments[0]).toContain('c'.repeat(40));
       expect(h.rerunPrCi).not.toHaveBeenCalled();
       expect(h.calls.filter((call) => call.startsWith('call:'))).toHaveLength(0);
+    });
+
+    it.each([
+      { status: 'FAIL', source: emptyCatch },
+      { status: 'PASS', source: emptyCatch.replace('catch {}', 'catch { /* intentional */ }') },
+    ] as const)('CI修正後の検査結果 $status をレビューに渡して承認後に完了する', async ({ status, source }) => {
+      const h = await runRecovery({ ciFailures: [defect()], ciFixSource: source });
+
+      expectCiFixMachineCheck(h, status);
+      expect(h.state.status).toBe('completed');
+      expect(h.state.currentStep).toBe(name === 'merge-prepare' ? 'prepared' : 'merged');
+      expect(h.calls.filter((call) => call === 'commit_and_push')).toHaveLength(2);
+      expect(h.calls.indexOf('agent:review_ci_fix')).toBeLessThan(h.calls.lastIndexOf('commit_and_push'));
+      expect(h.calls.filter((call) => call === 'merge_pr')).toHaveLength(mergesOnSuccess);
     });
 
     it('外部の失敗チェックが混ざっても診断できた欠陥はci_stoppedへ落ちず修正へ進む', async () => {
@@ -2007,11 +2061,12 @@ describe('Builtin PR merge workflow execution', () => {
     });
 
     it('根本修正のレビューがREJECTならその変更をpushせずマージしない', async () => {
-      const h = await runRecovery({ ciFailures: [defect()], recoveryReviewRejects: true });
-      expect(h.calls).toContain('agent:review_ci_fix');
+      const h = await runRecovery({ ciFailures: [defect()], ciFixSource: emptyCatch, recoveryReviewRejects: true });
+      expectCiFixMachineCheck(h, 'FAIL');
       expect(h.calls.filter((call) => call === 'commit_and_push')).toHaveLength(1);
       expect(h.calls).not.toContain('merge_pr');
       expect(h.state.status).toBe('aborted');
+      expect(h.state.currentStep).toBe('ci_stopped');
     });
 
     it.each((['ci_stopped', 'ci_push_failed'] as const).flatMap((terminal) =>

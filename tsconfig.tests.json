@@ -16,6 +16,7 @@
     "tsBuildInfoFile": ".tmp/tsconfig.tests.tsbuildinfo"
   },
   "files": [
+    "builtins/checks/ai-antipattern/empty-catch/scripts/js/check.mjs",
     "builtins/checks/ai-antipattern/redundant-optional-call/scripts/js/check.mjs"
   ],
   "include": [
@@ -283,6 +284,7 @@
     "src/__tests__/e2e-helpers.test.ts",
     "src/__tests__/e2e-terminal-output.test.ts",
     "src/__tests__/e2e-test-repo-cleanup.test.ts",
+    "src/__tests__/empty-catch.test.ts",
     "src/__tests__/engine-abort.test.ts",
     "src/__tests__/engine-auto-routing.test.ts",
     "src/__tests__/engine-blocked.test.ts",
@@ -749,6 +751,7 @@
     "src/__tests__/operationFeedback.test.ts",
     "src/__tests__/options-builder.test.ts",
     "src/__tests__/owned-process.test.ts",
+    "src/__tests__/package-public-boundary.test.ts",
     "src/__tests__/parallel-logger.test.ts",
     "src/__tests__/parallel-runner-terminal-status.test.ts",
     "src/__tests__/pathBoundary.test.ts",

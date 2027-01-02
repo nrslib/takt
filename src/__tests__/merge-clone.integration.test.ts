@@ -8,6 +8,7 @@ import type { WorkflowExecutionEvent } from '../features/tasks/execute/types.js'
 import type { WorkflowResumePoint } from '../core/models/workflow-types.js';
 import type { runSyncConflictResolver } from '../infra/service/runSyncConflictResolver.js';
 import * as slackWebhook from '../shared/utils/slackWebhook.js';
+import { loadTemplate } from '../shared/prompts/index.js';
 import type { runCaccia } from '../features/caccia/index.js';
 
 const mocks = vi.hoisted(() => ({ details: vi.fn(), status: vi.fn(), workflow: vi.fn(), logError: vi.fn(), agent: vi.fn(), comment: vi.fn(), merge: vi.fn(), resolver: vi.fn(),
@@ -55,6 +56,7 @@ import { workflowAgent, finalReviewAgent } from './helpers/merge-agents.js';
 import { issueTellableRunningTask } from '../features/tasks/liveIntervention.js';
 import { WorkflowResultsStore } from '../core/workflow/run/workflow-results.js';
 import { buildRunPaths } from '../core/workflow/run/run-paths.js';
+import { loadRunSessionPage } from '../features/interactive/runSessionReader.js';
 import { LiveInterventionFileStore } from '../infra/workflow/live-intervention-store.js';
 import { stageTaskSpecForExecution } from '../features/tasks/execute/taskSpecContext.js';
 import { executeRunTaskAndCompleteWithDetails } from '../features/tasks/execute/runTaskExecution.js';
@@ -77,6 +79,7 @@ import { invalidateAllResolvedConfigCache } from '../infra/config/index.js';
 import { deferred } from './helpers/controlledDaemon.js';
 import { FileAsyncLock } from '../infra/daemon/lock.js';
 import { installDaemonErrorLog } from '../infra/daemon/diagnostics.js';
+import * as daemonFiles from '../infra/daemon/privateFile.js';
 import { assertGoalAgreementLockPath } from '../infra/goals/goal-paths.js';
 import { acquireFileLock } from '../infra/fs/file-lock.js';
 import { withGoalExecutionLock } from '../infra/goals/execution-lock.js';
@@ -1583,6 +1586,64 @@ exec "$TAKT_TEST_REAL_GIT" "$@"
       return { goal, runner, queued };
     }
 
+    it.each(['current', 'older', 'corrected'] as const)('hands submitted run report evidence to the final review: %s', async scenario => {
+      const { goal, runner } = await queuedGoal('prepare');
+      const language = scenario === 'current' ? 'ja' : 'en';
+      writeFileSync(join(project, '.takt', 'config.yaml'),
+        'provider: mock\nlanguage: ' + language + '\nmanager:\n  final_review:\n    enabled: true\n');
+      invalidateAllResolvedConfigCache();
+      const runSlug = 'accepted-verification';
+      const paths = buildRunPaths(project, runSlug);
+      mkdirSync(paths.reportsAbs, { recursive: true });
+      const reportName = 'verification.md';
+      const verified = 'Goal registered in the TUI and loaded after restart. The targeted test passed. Required CI was pending at submission.';
+      writeFileSync(join(paths.reportsAbs, reportName), verified);
+      writeFileSync(paths.metaAbs, JSON.stringify({
+        task: 'Verify goal persistence', workflow: 'implementation', runSlug, status: 'completed',
+        runRoot: paths.runRootRel, reportDirectory: paths.reportsRel,
+        contextDirectory: paths.contextRel, logsDirectory: paths.logsRel, startTime: new Date().toISOString(),
+      }));
+      const { report } = loadRunSessionPage(project, runSlug, { view: 'report', report: reportName, maxBytes: 1024 });
+      expect(report).toMatchObject({ content: verified });
+      const summary = 'Run ' + runSlug + '/' + reportName + ': ' + (report as { content: string }).content;
+      const store = new GoalStore(project);
+      const goalSha = scenario === 'older' ? baseHead : prHead;
+      await store.update(goal.id, current => ({
+        ...current, completion: { ...goal.completion, goalSha, summary },
+      }));
+      finalReviewAgent.mockResolvedValue({
+        persona: 'manager-final-review', status: 'done', content: '', timestamp: new Date(),
+        structuredOutput: { decision: 'approve', reason: 'Matches requirements' },
+      });
+      const corrected = 'Corrected run scope: ' + summary;
+      mocks.workflow.mockImplementation(async (request: WorkflowExecutionRequest) => {
+        if (scenario === 'corrected') {
+          await request.finalReview!.run(123, prHead, head => head);
+          await store.update(goal.id, current => ({ ...current, completion: { ...goal.completion, summary: corrected } }));
+        }
+        return { success: true, preparedPrHeadSha: prHead };
+      });
+
+      const task = runner.claimNextTasks(1)[0]!;
+      const result = await executePersistedPrMergeTask(task, runner, project, undefined, { outputMode: 'silent' });
+
+      expect(result).toMatchObject({ success: true, outcome: 'prepared' });
+      expect(finalReviewAgent).toHaveBeenCalledTimes(scenario === 'corrected' ? 2 : 1);
+      const [, input, options] = finalReviewAgent.mock.calls[0]!;
+      expect(options.internalSystemPrompt).toContain(loadTemplate('parts/manager_final_review_boundary', language).trim());
+      const firstInput = JSON.parse(input);
+      if (scenario === 'older') {
+        expect(firstInput).not.toHaveProperty('verificationEvidence');
+        return;
+      }
+      expect(firstInput).toMatchObject({ verificationEvidence: { goalSha: prHead, summary, truncated: false } });
+      if (scenario === 'corrected') {
+        expect(JSON.parse(finalReviewAgent.mock.calls[1]![1])).toMatchObject({
+          verificationEvidence: { goalSha: prHead, summary: corrected, truncated: false },
+        });
+      }
+    });
+
     async function contendForAgreement<T>(goalId: string, heldFor: number, backoff: number, start: (signal: AbortSignal) => Promise<T>,
       beforeRelease?: (signal: AbortSignal) => Promise<void>) {
       const path = await assertGoalAgreementLockPath(project, goalId);
@@ -1590,45 +1651,71 @@ exec "$TAKT_TEST_REAL_GIT" "$@"
       let unlock: (() => Promise<void>) | undefined = await new FileAsyncLock().acquire(path, {
         signal: abort.signal, timeoutMs: 5_000,
       });
-      const waiting = deferred<void>();
+      let waiting = deferred<void>();
       const acquire = FileAsyncLock.prototype.acquire;
       const acquisition = vi.spyOn(FileAsyncLock.prototype, 'acquire').mockImplementation(function (this: FileAsyncLock, file, options) {
         const pending = acquire.call(this, file, options);
         if (file === path) waiting.resolve();
         return pending;
       });
-      const log = vi.fn(async (_message: string) => {});
+      let retry = deferred<void>();
+      const log = vi.fn(async (message: string) => {
+        if (message.startsWith('Daemon storage goal-agreement ') && message.includes('outcome=retry')) retry.resolve();
+      });
       const restoreLog = installDaemonErrorLog(log, log);
       const finished = vi.fn();
+      const readPrivateFile = daemonFiles.readPrivateFile;
+      let ownerObserved = deferred<void>();
+      const readOwner = vi.spyOn(daemonFiles, 'readPrivateFile').mockImplementation(async (file, ...args) => {
+        const content = await readPrivateFile(file, ...args);
+        if (file === path) ownerObserved.resolve();
+        return content;
+      });
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
       const pending = start(abort.signal);
       void pending.then(finished, finished);
       try {
         await Promise.race([waiting.promise, pending]);
-        if (heldFor === 94_000) {
-          await vi.advanceTimersByTimeAsync(93_999);
+        const exhausted = heldFor === 94_000;
+        const backoffs = exhausted || backoff === 3_000 ? [1_000, 3_000] : backoff === 0 ? [] : [backoff];
+        for (const [index, delay] of backoffs.entries()) {
+          retry = deferred<void>();
+          await vi.advanceTimersByTimeAsync(30_000);
+          // The owner check uses real filesystem I/O and a real promise timer.
+          await Promise.race([retry.promise, pending]);
+          if (!exhausted && index === backoffs.length - 1) {
+            await unlock!();
+            unlock = undefined;
+          }
+          waiting = deferred<void>();
+          await vi.advanceTimersByTimeAsync(delay - 1);
+          expect(finished).not.toHaveBeenCalled();
+          expect(acquisition.mock.calls.filter(([file]) => file === path)).toHaveLength(index + 1);
+          await vi.advanceTimersByTimeAsync(1);
+          await Promise.race([waiting.promise, pending]);
+        }
+        if (exhausted) {
+          await vi.advanceTimersByTimeAsync(29_999);
+          ownerObserved = deferred<void>();
+          await Promise.race([ownerObserved.promise, pending]);
+          await vi.advanceTimersByTimeAsync(0);
           expect(finished).not.toHaveBeenCalled();
           await vi.advanceTimersByTimeAsync(1);
           await expect(pending).rejects.toMatchObject({ name: 'TimeoutError', message: 'I/O deadline exceeded' });
           return { messages: log.mock.calls.flat() };
         }
-
-        await vi.advanceTimersByTimeAsync(heldFor);
-        await beforeRelease?.(abort.signal);
-        await unlock();
-        unlock = undefined;
-        if (backoff > 0) {
-          const previousAttempts = heldFor === 30_000 ? 1 : 2;
-          await vi.advanceTimersByTimeAsync(backoff - 1);
-          expect(finished).not.toHaveBeenCalled();
-          expect(acquisition.mock.calls.filter(([file]) => file === path)).toHaveLength(previousAttempts);
-          await vi.advanceTimersByTimeAsync(1);
+        if (unlock !== undefined) {
+          await vi.advanceTimersByTimeAsync(heldFor);
+          await beforeRelease?.(abort.signal);
+          await unlock();
+          unlock = undefined;
         }
         return { result: await pending, messages: log.mock.calls.flat() };
       } finally {
         abort.abort();
         vi.useRealTimers();
         acquisition.mockRestore();
+        readOwner.mockRestore();
         restoreLog();
         await unlock?.();
         await pending.catch(() => undefined);
@@ -1906,7 +1993,7 @@ exec "$TAKT_TEST_REAL_GIT" "$@"
       expect(comment).toHaveBeenCalledTimes(label === 'prepared' ? 0 : 1);
     });
 
-    it.each(['reject', 'custom_ci_pending', 'custom_ci_after_comment', 'failure_comment', 'agreement', 'base_branch', 'merge_base', 'ci', 'changes_requested'] as const)(
+    it.each(['reject', 'custom_ci_pending', 'custom_ci_after_comment', 'failure_comment', 'agreement', 'evidence', 'base_branch', 'merge_base', 'ci', 'changes_requested'] as const)(
       'revalidates the goal PR before a custom workflow publishes its final effect: %s', async scenario => {
         const preparing = scenario === 'reject' || scenario === 'failure_comment' || scenario.startsWith('custom_ci_');
         const workflow = join(project, 'publish.yaml');
@@ -1936,6 +2023,11 @@ exec "$TAKT_TEST_REAL_GIT" "$@"
               ...current, objective: 'Updated objective', acceptanceCriteriaVersion: current.acceptanceCriteriaVersion + 1,
             }));
           }
+          if (scenario === 'evidence') {
+            await new GoalStore(project).update(goal.id, current => ({
+              ...current, completion: { ...goal.completion, summary: 'Verification corrected during review' },
+            }));
+          }
           if (scenario === 'base_branch') {
             const details = await mocks.details();
             mocks.details.mockResolvedValue({ ...details, baseBranch: 'release' });
@@ -1956,6 +2048,7 @@ exec "$TAKT_TEST_REAL_GIT" "$@"
           expect(result.completion?.preparedPrHeadSha).toBeUndefined();
         } else {
           expect(result).toMatchObject({ success: false, outcome: 'unresolved' });
+          if (scenario === 'evidence') expect(result.completion?.failureReason).toContain('Goal verification evidence changed');
         }
         expect(finalReviewAgent).toHaveBeenCalledTimes(scenario === 'failure_comment' ? 0 : 1);
         expect(comment).toHaveBeenCalledTimes(scenario === 'failure_comment' || scenario === 'custom_ci_after_comment' ? 1 : 0);
@@ -2218,6 +2311,9 @@ exec "$TAKT_TEST_REAL_GIT" "$@"
           requirements: { objective: goal.objective, acceptanceCriteria: goal.acceptanceCriteria,
             constraints: goal.constraints, outOfScope: goal.outOfScope },
           diff: git(fork, 'diff', `${baseHead}...${preparedHead}`) + '\n',
+          ...(goal.completion.goalSha === preparedHead && {
+            verificationEvidence: { goalSha: preparedHead, summary: goal.completion.summary, truncated: false },
+          }),
         });
         expect(options).toMatchObject({
           internalAgentName: 'manager-final-review', internalAgentIsolation: 'strict-readonly',
@@ -2225,6 +2321,7 @@ exec "$TAKT_TEST_REAL_GIT" "$@"
         });
         expect(options.sessionId).toBeUndefined();
         if (customReview) {
+          expect(options.internalSystemPrompt).toContain(loadTemplate('parts/manager_final_review_boundary', 'en').trim());
           for (const kind of ['personas', 'policies', 'knowledge', 'instructions']) {
             expect(options.internalSystemPrompt).toContain(`Review fixture for ${kind}`);
           }

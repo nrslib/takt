@@ -4980,6 +4980,7 @@ describe('goal completion without a pull request through manager MCP', () => {
   }, 30_000);
 
   afterEach(async () => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
     rmSync(cwd, { recursive: true, force: true });
     await setImmediate();
@@ -5882,7 +5883,7 @@ describe('goal completion without a pull request through manager MCP', () => {
     const lock = join(cwd, '.takt', `goal-agreement-${goalId}.lock`);
     const run = vi.spyOn(goalGit, 'runGoalGit');
     await withServer(cwd, 'manager', async (client) => {
-      const { result, times } = await whileDaemonSaveLockIsHeld(lock, 31_000, () => complete(client));
+      const { result, times } = await whileDaemonSaveLockIsHeld(lock, 31_000, () => complete(client), 'goal-agreement');
 
       expect(times).toEqual([0, 31_000]);
       expect(result.isError, firstTextContent(result.content)).toBeUndefined();
@@ -6090,7 +6091,8 @@ describe('goal completion without a pull request through manager MCP', () => {
     const lock = join(cwd, '.takt', `goal-agreement-${goalId}.lock`);
     await withServer(cwd, 'manager', async (client) => {
       const { result, times } = await whileDaemonSaveLockIsHeld(lock, 94_000,
-        () => client.callTool({ name: 'takt_complete_goal', arguments: { cwd, goalId, expectedSha: sha, summary } }, undefined, { timeout: 120_000 }));
+        () => client.callTool({ name: 'takt_complete_goal', arguments: { cwd, goalId, expectedSha: sha, summary } }, undefined, { timeout: 120_000 }),
+        'goal-agreement');
       expect(times).toEqual([0, 31_000, 64_000]);
       expect(result.isError).toBe(true);
       expect(firstTextContent(result.content)).toContain('I/O deadline exceeded');

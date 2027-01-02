@@ -567,6 +567,8 @@ export interface WorkflowEngineOptions extends PrMergeOptions {
   /** Saved goal specifications staged at the run boundary; inherited by child workflows. */
   goalSpecificationPaths?: readonly string[];
   stagedQuintReplay?: import('../models/machine-check-types.js').StagedQuintReplay;
+  /** Guidance indexed from the resolved execution bundle for restoring saved machine check attempts. */
+  machineCheckGuidanceByDefinition?: ReadonlyMap<string, import('../models/machine-check-types.js').MachineCheckGuidance>;
   toolDisplayMode?: ToolActivityDisplayMode;
   streamQuiet?: boolean;
   abortSignal?: AbortSignal;

@@ -7,6 +7,7 @@ import { resolveTaskPrExecutionContext } from './prExecutionContext.js';
 import { ciAccepted } from '../../../core/workflow/system/pr-ci-policy.js';
 import { WorkflowEngine, createDenyAskUserQuestionHandler } from '../../../core/workflow/index.js';
 import { hasCacciaEffect } from '../../../core/workflow/workflow-step-traversal.js';
+import { collectMachineCheckDefinitionGuidance } from '../../../core/workflow/machine-checks/guidance.js';
 import { getAllParallelSubSteps } from '../../../core/models/index.js';
 import { workflowEntryMatchesWorkflow } from '../../../core/workflow/workflow-reference.js';
 import { ManagedProviderInstallRequiredError } from '../../../infra/managed-providers/loader.js';
@@ -524,6 +525,7 @@ async function executeWorkflowInternal(
         projectCwd: options.projectCwd,
         goalSpecificationPaths: goalSpecifications.paths,
         stagedQuintReplay: goalSpecifications.quintReplay,
+        machineCheckGuidanceByDefinition: collectMachineCheckDefinitionGuidance(executionBundle.workflows),
         ...(liveIntervention === undefined ? {} : {
           liveIntervention,
           onLiveInterventionWarning: (count: number) => {

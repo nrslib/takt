@@ -65,10 +65,18 @@ GitHub Actions の CI（`ci.yml`）が実行する E2E は `test:e2e:mock` の�
   - 目的: ProjectRoot 内に生成した `scripts/takt/check.mjs` を `node ./scripts/takt/check.mjs` で実行し、構造化証跡を使う実 workflow の状態遷移を確認。再試行シナリオで生成ファイルと、証跡に記録された command・初回終了コードも確認する。
   - LLM: 呼び出さない（mock provider と隔離した scenario を使用）。
   - workflow 実行時は、親プロセスの `TAKT_WORKFLOW_MACHINE_CHECKS` と `TAKT_WORKFLOW_MACHINE_CHECKS_CUSTOM_SCRIPTS` を子 CLI の環境から除外し、fixture の設定とケース固有の `extraEnv` を使う。
-  - TypeScript の読み込み回数は実 CLI プロセスの Node.js module hook で計測する。machine checks 未設定の workflow のプレビューと通常実行、標準 workflow の読み込み（`takt workflow inspect default`）、適用外の builtin check は0回。通常実行では TypeScript ファイルの変更と run の完了も確認する。TypeScript の変更を builtin check が検査し、対象の構文を検出する場合は1回。
+  - 通常ステップの `required_permission_mode: edit` と Team Leader の `part_permission_mode: edit` で、TypeScript 編集後に同梱の空 `catch` 検査が `advisory` の `FAIL` を1試行記録する。パス・行・理由がポリシー参照のない `required_permission_mode: readonly` のレビューに渡り、run が完了する。従来の `edit` 宣言のケースも実行し、権限モードを指定したケースでは mock provider の呼び出しログで作業フェーズの権限を確認する。Python だけの変更では `NOT_APPLICABLE` を記録する。プロジェクトで対象の検査を `required`、試行上限1、上限到達後に継続と指定した場合は、その設定で1試行だけ記録する。
+  - TypeScript の `try` と同じ行にある定数だけを変えると、既存の空 `catch` は除外されて `PASS` になる。既存の空 `catch` があるファイルに別の空 `catch` を追加した場合は、追加した節の位置と理由だけを `FAIL` に記録する。どちらも保存結果が readonly レビューの作業・レポート両フェーズに渡り、run が完了する。
+  - 日英の同梱 `simple-backend` では、差分がない `write_tests` の結果を `previous_results`、空の `catch` を検出した `implement` の結果を `upstream_results` で確認する。先行検査のガイダンスと CLI の正常終了も確認する。TypeScript の差分に文字列やコメントの例示、コメントや空文を含む `catch` だけがある場合は `PASS` と検出0件を確認する。
+  - 日英の同梱 `simple-mini` では `implement` と `fix` で別々の行に空 `catch` を作る。継承環境に `TAKT_LANGUAGE`、`TAKT_ENABLE_BUILTIN_WORKFLOWS`、`TAKT_DISABLED_BUILTINS` を1つずつ設定し、子 CLI ではこれらを除外して一時設定で指定した言語の同梱ワークフローを使う。各ステップで `advisory` の `FAIL` が1試行だけ記録されることを確認し、初回レビューと再レビューそれぞれの `upstream_results` を対応する `result.json` と照合する。CLI の終了コードと `meta.json` で完了も確認する。
+  - 同名のカスタムコマンドをプロジェクトとグローバルに個別に置き、明示参照がある編集ステップだけでコマンドが1回動くことを実行記録で確認する。ディレクトリ定義の場合は共通と TypeScript 向けの guidance が対応する試行結果とともにレビューに届く。明示参照がない編集ステップでは同梱検査を実行し、そのレビューにカスタムの guidance が残らないことを確認する。グローバルで許可していてもプロジェクトが拒否した場合は、CLI の許可エラーと実行記録が生成されないことを確認する。
+  - 日英のレビューで `ai-antipattern` ポリシーを使い、同名のカスタムコマンドが1回だけ実行され、その終了コードと失敗理由が `upstream_results` に届くことを確認する。レビュー入力とレビューが参照するポリシーも調べ、その `FAIL` が空の `catch` の検出として説明されていないことを確認する。
+  - 初回レビューの入力からガイダンスの引用区画を読み取り、同じ検査 ID の先行結果と現在の検査、後続する別 ID、先行結果のないポリシー参照を区別できることを確認する。共通本文と TypeScript 向け本文の Markdown 見出しは区画の内側に残り、検証済みの差分を参照する区画では対応する説明が `Machine Checked` の表示に置き換わる。
+  - TypeScript の読み込み回数は実 CLI プロセスの Node.js module hook で計測する。プレビュー、標準 workflow の読み込み（`takt workflow inspect default`）、対応言語の変更がない実行では0回。TypeScript の差分を同梱検査が検査する場合は1回。
   - 内容: 修正後の再検査 PASS、advisory FAIL の非再試行、`max_attempts` 到達後の abort / continue、存在しない `cwd` による required ERROR の即時 abort、script を実行しない NOT_APPLICABLE を確認する。Phase 2 のプロンプトはフェーズの明示とレポート契約の文言で特定し、対応する `result.json` への参照を確認する。
-  - attempt 成果物の読取: 再試行 mock は初回 FAIL の `result.json` を読み、修正後の Phase 2 mock は `file_condition.parent_directory` で指定した最終試行の `stdout.log` の内容を読めた場合にレポートを返す。再試行プロンプトでは初回の result / stdout / stderr のパスを照合する。advisory FAIL と NOT_APPLICABLE の Phase 2 mock は対応する `result.json` を読む。required ERROR と exhausted abort では、最終試行の `result.json` を読み、`meta.json` の `machine_check` kind・check ID・attempt・result/log/summary 参照を検証する。
-  - summary とパスの確認: machine check を実行するケースでは `.takt/runs/<run>/machine-checks/summary.json` を読み、状態を確認する。exhausted continue では Phase 2 mock も `summary.json` を読み、プロンプトに最終試行の `result.json` のパスが渡ることを確認する。exhausted continue と TypeScript 読み込み回数を測る builtin check のケースでは、attempt 成果物の内容は読まない。
+  - attempt 成果物の読取: 再試行 mock は初回 FAIL の `result.json` を読み、修正後の Phase 2 mock は `file_condition.parent_directory` で指定した最終試行の `stdout.log` の内容を読めた場合にレポートを返す。再試行プロンプトでは初回の result / stdout / stderr のパスを照合する。advisory FAIL と NOT_APPLICABLE の Phase 2 mock は `summary.json` を読み、テストは検査 ID に対応する `result.json` の内容を確認する。required ERROR と exhausted abort では、最終試行の `result.json` を読み、`meta.json` の `machine_check` kind・check ID・attempt・result/log/summary 参照を検証する。
+  - summary とパスの確認: machine check を実行するケースでは `.takt/runs/<run>/machine-checks/summary.json` を読み、状態を確認する。exhausted continue では Phase 2 mock も `summary.json` を読み、プロンプトに最終試行の `result.json` のパスが渡ることを確認する。
+  - このスイートの隔離設定では成果まとめを無効化し、機械検査が使うワークフローのプロンプトを計測する。
   - 対象だけの実行: 先に `npm run build` を実行し、`npm run test:e2e:mock:serial -- e2e/specs/machine-checks.e2e.ts` を使用する。
 - Add task and run（`e2e/specs/add-and-run.e2e.ts`）
   - 目的: `.takt/tasks.yaml` に pending タスクを配置し、`takt run` が実行できることを確認。
@@ -193,7 +201,7 @@ GitHub Actions の CI（`ci.yml`）が実行する E2E は `test:e2e:mock` の�
   - 手順（ユーザー行動/コマンド）:
     - `runtime.yaml`で`loop_analysis.enabled: true`と`output: file`を設定する。
     - mock workflowを実行し、元のCLIプロセスの終了を確認する。
-    - 固定時間の待機は使わず、分析runの完了と、公開されている最新のレポートへの出典の追記を監視し、`loop-analysis.md`が1件保存されることを確認する。`.takt-report-internal`配下の実行記録・固定版は検索対象から除外する。判定用mockは現在の構造化応答形式を返す。
+    - 固定時間の待機は使わず、分析runの完了と、公開されている最新のレポートへの出典の追記を監視し、`loop-analysis.md`が1件保存されることを確認する。`.takt-report-internal`配下の実行記録・固定版と公開前の`.workflow-bundle-*`ディレクトリは検索対象から除外し、走査中に消えたディレクトリの`ENOENT`は空結果として扱う。判定用mockは現在の構造化応答形式を返す。
     - 同じ fixture を未指定、`--runtime-assignment cost`、空文字名（`--runtime-assignment ""`）、空白名（`--runtime-assignment "  "`）で実行し、元の workflow と分析 agent の呼出しログがそれぞれ `unselected-model`、`analysis-cost-model`、`analysis-empty-model`、`analysis-spaces-model` を使うことを確認する。provider の注入は無効にし、親 CLI 終了後に保存された分析レポートの本文も確認する。
 - Exec mode（`e2e/specs/exec.e2e.ts`）
   - 目的: `takt exec` がプリセット一覧、前回設定の自動利用、`/setup`、`/go` から生成 workflow 実行まで動作することを確認。

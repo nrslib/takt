@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, type Dirent } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -12,16 +12,30 @@ import { waitFor } from '../helpers/wait.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
-function findCompletedLoopAnalysisReports(directory: string): string[] {
+type DirectoryReader = (directory: string) => Dirent[];
+
+function findCompletedLoopAnalysisReports(
+  directory: string,
+  readDirectory: DirectoryReader = (path) => readdirSync(path, { withFileTypes: true }),
+): string[] {
   if (!existsSync(directory)) {
     return [];
   }
   const reports: string[] = [];
-  for (const entry of readdirSync(directory, { withFileTypes: true })) {
-    if (entry.name === '.takt-report-internal') continue;
+  let entries: Dirent[];
+  try {
+    entries = readDirectory(directory);
+  } catch (error) {
+    if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT') {
+      return [];
+    }
+    throw error;
+  }
+  for (const entry of entries) {
+    if (entry.name === '.takt-report-internal' || entry.name.startsWith('.workflow-bundle-')) continue;
     const path = join(directory, entry.name);
     if (entry.isDirectory()) {
-      reports.push(...findCompletedLoopAnalysisReports(path));
+      reports.push(...findCompletedLoopAnalysisReports(path, readDirectory));
     } else if (entry.name === 'loop-analysis.md') {
       const metaPath = join(dirname(dirname(path)), 'meta.json');
       if (!existsSync(metaPath)) continue;
@@ -58,6 +72,34 @@ describe('E2E: detached loop analysis worker (mock)', () => {
   afterEach(() => {
     try { repo.cleanup(); } catch { /* best-effort */ }
     try { isolatedEnv.cleanup(); } catch { /* best-effort */ }
+  });
+
+  it('ignores in-progress workflow bundles and directories that disappear during report search', () => {
+    const runsDirectory = join(repo.path, '.takt', 'runs');
+    const runDirectory = join(runsDirectory, 'source-run');
+    const temporaryBundleDirectory = join(runDirectory, '.workflow-bundle-in-progress');
+    const disappearedDirectory = join(runsDirectory, 'disappeared-run');
+    const resourcesDirectory = join(temporaryBundleDirectory, 'resources');
+    mkdirSync(resourcesDirectory, { recursive: true });
+    mkdirSync(disappearedDirectory, { recursive: true });
+    writeFileSync(join(temporaryBundleDirectory, 'meta.json'), JSON.stringify({ status: 'completed' }));
+    writeFileSync(
+      join(resourcesDirectory, 'loop-analysis.md'),
+      '# Loop Analysis Report\n\nsource run: source-run\n',
+    );
+
+    const visitedDirectories: string[] = [];
+    const readDirectory: DirectoryReader = (path) => {
+      visitedDirectories.push(path);
+      if (path === disappearedDirectory) {
+        throw Object.assign(new Error('Directory disappeared during report search'), { code: 'ENOENT' });
+      }
+      return readdirSync(path, { withFileTypes: true });
+    };
+
+    expect(findCompletedLoopAnalysisReports(runsDirectory, readDirectory)).toEqual([]);
+    expect(visitedDirectories).toContain(disappearedDirectory);
+    expect(visitedDirectories).not.toContain(temporaryBundleDirectory);
   });
 
   it('should save the analysis report after the source CLI process exits', async () => {

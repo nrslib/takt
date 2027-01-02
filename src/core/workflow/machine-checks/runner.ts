@@ -13,6 +13,7 @@ import { machineCheckFingerprint, type MachineCheckAttemptTracker, type MachineC
 import { evaluateMachineCheckApplicability, type MachineCheckApplicabilityResult } from './applicability.js';
 import { runCommandMachineCheck, type MachineCheckExecutionResult } from './command.js';
 import { prepareQuintReplay } from './quint-replay.js';
+import { machineCheckDefinitionGuidance } from './guidance.js';
 import {
   MachineCheckAttemptReservationConflictError,
   appendEvidenceSaveFailureReason,
@@ -29,9 +30,9 @@ export type MachineCheckRunResult =
   | { readonly ok: true; readonly evidence?: readonly MachineCheckEvidence[] }
   | { readonly ok: false; readonly response: AgentResponse };
 
-type MachineCheckExecution = MachineCheckExecutionResult & {
-  readonly sourceFingerprint?: string;
-  readonly sourceExtensions?: readonly string[];
+type SourceProof = Pick<MachineCheckEvidence, 'sourceFingerprint' | 'sourceFingerprintUsesTaskDiff' | 'sourceExtensions'>;
+
+type MachineCheckExecution = MachineCheckExecutionResult & SourceProof & {
   readonly implementations?: readonly ImplementationResult[];
 };
 
@@ -128,13 +129,13 @@ async function executeMachineCheck(
       });
     }
     const { runBuiltinMachineCheck } = await import('./builtin.js');
-    const { findings, sourceFingerprint } = await runBuiltinMachineCheck(executor.check, scope, options.signal);
+    const { findings, ...proof } = await runBuiltinMachineCheck(executor.check, scope, options.signal);
     const status = findings.length > 0 ? 'FAIL' : 'PASS';
     return {
       status,
       findings,
       cwd: repositoryRoot,
-      ...(status === 'PASS' && enforcement === 'required' ? { sourceFingerprint } : {}),
+      ...(status === 'PASS' && enforcement === 'required' ? proof : {}),
     };
   } catch (error) {
     options.signal?.throwIfAborted();
@@ -162,7 +163,7 @@ async function executeImplementations(
 ): Promise<MachineCheckExecution> {
   const results: ImplementationResult[] = [];
   const executions: MachineCheckExecution[] = [];
-  let proof: Pick<MachineCheckExecution, 'sourceFingerprint' | 'sourceExtensions'> = {};
+  let proof: SourceProof = {};
   for (const implementation of implementations) {
     options.signal?.throwIfAborted();
     const execution = await executeMachineCheck(
@@ -174,7 +175,11 @@ async function executeImplementations(
       implementation.bundledScript,
     );
     if (execution.sourceFingerprint !== undefined) {
-      proof = { sourceFingerprint: execution.sourceFingerprint, sourceExtensions: implementation.extensions };
+      proof = {
+        sourceFingerprint: execution.sourceFingerprint,
+        sourceFingerprintUsesTaskDiff: execution.sourceFingerprintUsesTaskDiff,
+        sourceExtensions: implementation.extensions,
+      };
     }
     const { status, reason, exitCode } = execution;
     results.push({
@@ -347,6 +352,7 @@ export async function runMachineChecks(options: RunMachineChecksOptions): Promis
     const exhausted = check.enforcement === 'required'
       && execution.status === 'FAIL'
       && options.attempts.recordFailure(options.entry, check.uses) >= check.maxAttempts;
+    const definitionGuidance = machineCheckDefinitionGuidance(check.definition);
     let evidence = sanitizeMachineCheckEvidenceDetails({
       uses: check.uses,
       displayUses,
@@ -354,6 +360,7 @@ export async function runMachineChecks(options: RunMachineChecksOptions): Promis
       artifactStepId: machineCheckFingerprint(options.entry.stepName),
       entrySequence,
       branchAncestry: options.entry.branchAncestry.map(({ parallel, occurrence, branch }) => ({ parallel, occurrence, branch })),
+      ...(check.appliedByDefault === undefined ? {} : { appliedByDefault: check.appliedByDefault }),
       enforcement: check.enforcement,
       onExhausted: check.onExhausted,
       status: execution.status,
@@ -365,10 +372,12 @@ export async function runMachineChecks(options: RunMachineChecksOptions): Promis
       startedAt,
       completedAt: new Date().toISOString(),
       findings: execution.findings.map((finding): MachineCheckFinding => ({ ...finding })),
+      ...(definitionGuidance === undefined ? {} : { definitionGuidance }),
       ...(execution.reason === undefined ? {} : { reason: execution.reason }),
       ...(execution.exitCode === undefined ? {} : { exitCode: execution.exitCode }),
       ...(inputPath === undefined ? {} : { inputPath }),
       ...(execution.sourceFingerprint === undefined ? {} : { sourceFingerprint: execution.sourceFingerprint }),
+      ...(execution.sourceFingerprintUsesTaskDiff === true ? { sourceFingerprintUsesTaskDiff: true } : {}),
       ...(execution.sourceExtensions === undefined ? {} : { sourceExtensions: execution.sourceExtensions }),
     });
     try {
